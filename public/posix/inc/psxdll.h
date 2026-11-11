@@ -108,12 +108,12 @@ typedef struct _TEB {
     PPEB ProcessEnvironmentBlock;
 } TEB, *PTEB;
 
-FORCEINLINE NTAPI PTEB NtCurrentTeb(VOID)
+FORCEINLINE NTAPI DECLSPEC_NOFPU PTEB NtCurrentTeb(VOID)
 {
     return (PVOID)NtCurrentTib();
 }
 
-FORCEINLINE NTAPI PPEB NtCurrentPeb(VOID)
+FORCEINLINE NTAPI DECLSPEC_NOFPU PPEB NtCurrentPeb(VOID)
 {
     return NtCurrentTeb()->ProcessEnvironmentBlock;
 }
