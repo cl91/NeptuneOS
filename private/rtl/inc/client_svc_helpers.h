@@ -352,7 +352,7 @@ static inline VOID KiDeliverApc(IN ULONG MsgBufOffset,
     for (SHORT i = 0; i < NumApc; i++) {
         assert(Apc[i].ApcRoutine != NULL);
         if (Apc[i].ApcRoutine != NULL) {
-            DbgTrace("Delivering APC Routine %p Arguments %p %p %p\\n", Apc->ApcRoutine,
+            DbgTrace("Delivering APC Routine %p Arguments %p %p %p\n", Apc->ApcRoutine,
                      Apc->ApcContext[0], Apc->ApcContext[1], Apc->ApcContext[2]);
             (Apc[i].ApcRoutine)(Apc[i].ApcContext[0], Apc[i].ApcContext[1], Apc[i].ApcContext[2]);
         }
