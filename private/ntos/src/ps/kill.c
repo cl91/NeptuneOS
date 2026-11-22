@@ -50,6 +50,11 @@ VOID PspThreadObjectDeleteProc(IN POBJECT Object)
     /* Cancel all async context objects that the thread has created. */
     KeCancelThreadAsyncContexts(Thread);
 
+    /* Destroy the async notification if the thread has created one */
+    if (Thread->AsyncNotification.TreeNode.Cap) {
+	KeDestroyNotification(&Thread->AsyncNotification);
+    }
+
     /* Clean up the APC objects queued to this thread */
     LoopOverList(Apc, &Thread->QueuedApcList, KAPC, ThreadApcListEntry) {
 	UNUSED BOOLEAN Inserted = KeRemoveQueuedApc(Apc);

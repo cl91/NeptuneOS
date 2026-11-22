@@ -407,18 +407,12 @@ CLIENT_SVC_GEN_C_TEMPLATE = """
     }
 {%- endif %}
 {%- endfor %}
-{%- if not svc.noasync %}
-    if (Status != STATUS_ASYNC_PENDING) {
-{%- endif %}
-{% if not svc.noasync %}    {% endif %}    if (NumApc != 0) {
-{% if not svc.noasync %}    {% endif %}        KiDeliverApc(MsgBufOffset, NumApc);
-{% if not svc.noasync %}    {% endif %}        if (MoreToCome) {
-{% if not svc.noasync %}    {% endif %}            NtTestAlert();
-{% if not svc.noasync %}    {% endif %}        }
-{% if not svc.noasync %}    {% endif %}    }
-{%- if not svc.noasync %}
+    if (NumApc != 0) {
+        KiDeliverApc(MsgBufOffset, NumApc);
+        if (MoreToCome) {
+            NtTestAlert();
+        }
     }
-{%- endif %}
 ClientPostMarshaling:
 {%- for param in svc.params %}
 {%- if param.client_post_marshaling %}
