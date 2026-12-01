@@ -26,10 +26,6 @@ WINAPI BOOL FlushFileBuffers(IN HANDLE hFile)
 
     hFile = TranslateStdHandle(hFile);
 
-    if (IsConsoleHandle(hFile)) {
-	return FlushConsoleInputBuffer(hFile);
-    }
-
     Status = NtFlushBuffersFile(hFile, &IoStatusBlock);
     if (!NT_SUCCESS(Status)) {
 	BaseSetLastNTError(Status);
@@ -53,11 +49,6 @@ WINAPI DECLSPEC_HOTPATCH DWORD SetFilePointer(HANDLE hFile, LONG lDistanceToMove
 
     TRACE("SetFilePointer(hFile %p, lDistanceToMove %d, dwMoveMethod %u)\n", hFile,
 	  lDistanceToMove, dwMoveMethod);
-
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return INVALID_SET_FILE_POINTER;
-    }
 
     if (lpDistanceToMoveHigh) {
 	Distance.HighPart = *lpDistanceToMoveHigh;
@@ -150,11 +141,6 @@ WINAPI BOOL SetFilePointerEx(HANDLE hFile, LARGE_INTEGER liDistanceToMove,
     FILE_POSITION_INFORMATION FilePosition;
     FILE_STANDARD_INFORMATION FileStandard;
 
-    if (IsConsoleHandle(hFile)) {
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
-
     switch (dwMoveMethod) {
     case FILE_CURRENT: {
 	Status = NtQueryInformationFile(hFile, &IoStatusBlock, &FilePosition,
@@ -226,12 +212,6 @@ WINAPI DWORD GetFileType(HANDLE hFile)
     /* Get real handle */
     hFile = TranslateStdHandle(hFile);
 
-    /* Check for console handle */
-    if (IsConsoleHandle(hFile)) {
-	if (VerifyConsoleIoHandle(hFile))
-	    return FILE_TYPE_CHAR;
-    }
-
     Status = NtQueryVolumeInformationFile(hFile, &StatusBlock, &DeviceInfo,
 					  sizeof(FILE_FS_DEVICE_INFORMATION),
 					  FileFsDeviceInformation);
@@ -252,6 +232,7 @@ WINAPI DWORD GetFileType(HANDLE hFile)
 	return FILE_TYPE_DISK;
 
     case FILE_DEVICE_KEYBOARD:
+    case FILE_DEVICE_CONSOLE:
     case FILE_DEVICE_MOUSE:
     case FILE_DEVICE_NULL:
     case FILE_DEVICE_PARALLEL_PORT:
@@ -367,11 +348,6 @@ WINAPI BOOL GetFileInformationByHandle(HANDLE hFile,
     FILE_STANDARD_INFORMATION FileStandard;
     NTSTATUS ErrCode;
     IO_STATUS_BLOCK IoStatusBlock;
-
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
 
     ErrCode = NtQueryInformationFile(hFile, &IoStatusBlock, &FileBasic,
 				     sizeof(FILE_BASIC_INFORMATION),
@@ -562,11 +538,6 @@ WINAPI BOOL GetFileAttributesByHandle(IN HANDLE hFile, OUT LPDWORD dwFileAttribu
 
     UNREFERENCED_PARAMETER(dwFlags);
 
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
-
     Status = NtQueryInformationFile(hFile, &IoStatusBlock, &FileBasic, sizeof(FileBasic),
 				    FileBasicInformation);
     if (NT_SUCCESS(Status)) {
@@ -589,11 +560,6 @@ WINAPI BOOL SetFileAttributesByHandle(IN HANDLE hFile, IN DWORD dwFileAttributes
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(dwFlags);
-
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
 
     Status = NtQueryInformationFile(hFile, &IoStatusBlock, &FileBasic, sizeof(FileBasic),
 				    FileBasicInformation);
@@ -731,11 +697,6 @@ WINAPI BOOL GetFileTime(IN HANDLE hFile, OUT LPFILETIME lpCreationTime OPTIONAL,
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_BASIC_INFORMATION FileBasic;
 
-    if (IsConsoleHandle(hFile)) {
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
-
     Status = NtQueryInformationFile(hFile, &IoStatusBlock, &FileBasic,
 				    sizeof(FILE_BASIC_INFORMATION), FileBasicInformation);
     if (!NT_SUCCESS(Status)) {
@@ -771,11 +732,6 @@ WINAPI BOOL SetFileTime(IN HANDLE hFile, CONST FILETIME *lpCreationTime OPTIONAL
     NTSTATUS Status;
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_BASIC_INFORMATION FileBasic;
-
-    if (IsConsoleHandle(hFile)) {
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
 
     memset(&FileBasic, 0, sizeof(FILE_BASIC_INFORMATION));
 
@@ -816,11 +772,6 @@ WINAPI BOOL SetEndOfFile(HANDLE hFile)
     FILE_ALLOCATION_INFORMATION FileAllocationInfo;
     FILE_POSITION_INFORMATION FilePosInfo;
     NTSTATUS Status;
-
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
 
     // get current position
     Status = NtQueryInformationFile(hFile, &IoStatusBlock, &FilePosInfo,

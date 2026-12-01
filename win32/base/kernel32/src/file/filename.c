@@ -210,11 +210,6 @@ WINAPI BOOL SetFileShortNameW(HANDLE hFile, LPCWSTR lpShortName)
     IO_STATUS_BLOCK IoStatusBlock;
     PFILE_NAME_INFORMATION FileNameInfo;
 
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
-
     if (!lpShortName) {
 	SetLastError(ERROR_INVALID_PARAMETER);
 	return FALSE;
@@ -251,11 +246,6 @@ WINAPI BOOL SetFileShortNameW(HANDLE hFile, LPCWSTR lpShortName)
 WINAPI BOOL SetFileShortNameA(HANDLE hFile, LPCSTR lpShortName)
 {
     PWCHAR ShortNameW;
-
-    if (IsConsoleHandle(hFile)) {
-	SetLastError(ERROR_INVALID_HANDLE);
-	return FALSE;
-    }
 
     if (!lpShortName) {
 	SetLastError(ERROR_INVALID_PARAMETER);

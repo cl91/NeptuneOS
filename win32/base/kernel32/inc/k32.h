@@ -38,7 +38,7 @@
 #include <base.h>
 #include <basemsg.h>
 #include <console.h>
-#include <conmsg.h>
+#include <condrv.h>
 #include <vdm.h>
 
 /* DDK Driver Headers */

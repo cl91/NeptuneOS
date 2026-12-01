@@ -478,6 +478,7 @@ NTSTATUS CsrpStartSessionCommand(IN PUNICODE_STRING SessionCommand)
     if (!NT_SUCCESS(Status)) {
 	goto Cleanup;
     }
+    ProcessParameters->ConsoleHandle = CONSOLE_HANDLE_ALLOC;
 
     Status = RtlCreateUserProcess(&ImageNtName, OBJ_CASE_INSENSITIVE, ProcessParameters,
 				  NULL, NULL, NULL, FALSE, NULL, NULL, &ProcessInfo);

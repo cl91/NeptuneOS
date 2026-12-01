@@ -699,6 +699,7 @@ cat <<'EOF' > rootfs/NeptuneOS/config/drivers.ini || build_failed
 [Service.condrv]
 ImagePath = %SystemRoot%\win32\condrv.sys
 Parameter.AllowMultipleInstances = REG_DWORD:1
+Parameter.ConhostDllPath = REG_SZ:%SystemRoot%\win32\conhost.dll
 
 [Service.mem]
 Parameter.Modules = REG_MULTI_SZ:%SystemRoot%\drivers\lnxdrv\drivers\char\mem.ko

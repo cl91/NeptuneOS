@@ -42,10 +42,6 @@ WINAPI BOOL GetHandleInformation(IN HANDLE hObject, OUT LPDWORD lpdwFlags)
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject)) {
-	return GetConsoleHandleInformation(hObject, lpdwFlags);
-    }
-
     Status = NtQueryObject(hObject, ObjectHandleFlagInformation, &HandleFlags,
 			   sizeof(HandleFlags), &BytesWritten);
     if (!NT_SUCCESS(Status)) {
@@ -72,10 +68,6 @@ WINAPI BOOL SetHandleInformation(IN HANDLE hObject, IN DWORD dwMask, IN DWORD dw
     NTSTATUS Status;
 
     hObject = TranslateStdHandle(hObject);
-
-    if (IsConsoleHandle(hObject)) {
-	return SetConsoleHandleInformation(hObject, dwMask, dwFlags);
-    }
 
     Status = NtQueryObject(hObject, ObjectHandleFlagInformation, &HandleFlags,
 			   sizeof(HandleFlags), &BytesWritten);
@@ -110,9 +102,6 @@ WINAPI BOOL CloseHandle(IN HANDLE hObject)
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject))
-	return CloseConsoleHandle(hObject);
-
     Status = NtClose(hObject);
     if (NT_SUCCESS(Status))
 	return TRUE;
@@ -130,32 +119,8 @@ WINAPI BOOL DuplicateHandle(IN HANDLE hSourceProcessHandle, IN HANDLE hSourceHan
 			    IN DWORD dwOptions)
 {
     NTSTATUS Status;
-    HANDLE hTargetHandle;
 
     hSourceHandle = TranslateStdHandle(hSourceHandle);
-
-    if ((IsConsoleHandle(hSourceHandle)) &&
-	((hSourceHandle != NtCurrentProcess()) && (hSourceHandle != NtCurrentThread()))) {
-	/*
-	 * We can duplicate console handles only if both the source
-	 * and the target processes are in fact the current process.
-	 */
-	if ((hSourceProcessHandle != NtCurrentProcess()) ||
-	    (hTargetProcessHandle != NtCurrentProcess())) {
-	    BaseSetLastNTError(STATUS_INVALID_PARAMETER);
-	    return FALSE;
-	}
-
-	hTargetHandle = DuplicateConsoleHandle(hSourceHandle, dwDesiredAccess,
-					       bInheritHandle, dwOptions);
-	if (hTargetHandle != INVALID_HANDLE_VALUE) {
-	    if (lpTargetHandle)
-		*lpTargetHandle = hTargetHandle;
-	    return TRUE;
-	}
-
-	return FALSE;
-    }
 
     Status = NtDuplicateObject(hSourceProcessHandle, hSourceHandle, hTargetProcessHandle,
 			       lpTargetHandle, dwDesiredAccess,

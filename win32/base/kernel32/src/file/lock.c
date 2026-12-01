@@ -24,13 +24,6 @@ WINAPI BOOL LockFile(IN HANDLE hFile, IN DWORD dwFileOffsetLow, IN DWORD dwFileO
     NTSTATUS Status;
     LARGE_INTEGER BytesToLock, Offset;
 
-    /* Is this a console handle? */
-    if (IsConsoleHandle(hFile)) {
-	/* Can't "lock" a console! */
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
-
     /* Setup the parameters in NT style and call the native API */
     BytesToLock.LowPart = nNumberOfBytesToLockLow;
     BytesToLock.HighPart = nNumberOfBytesToLockHigh;
@@ -65,13 +58,6 @@ WINAPI BOOL LockFileEx(IN HANDLE hFile, IN DWORD dwFlags, IN DWORD dwReserved,
 {
     LARGE_INTEGER BytesToLock, Offset;
     NTSTATUS Status;
-
-    /* Is this a console handle? */
-    if (IsConsoleHandle(hFile)) {
-	/* Can't "lock" a console! */
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
 
     /* This parameter should be zero */
     if (dwReserved) {
@@ -147,13 +133,6 @@ WINAPI BOOL UnlockFileEx(IN HANDLE hFile, IN DWORD dwReserved,
 {
     LARGE_INTEGER BytesToUnLock, StartAddress;
     NTSTATUS Status;
-
-    /* Is this a console handle? */
-    if (IsConsoleHandle(hFile)) {
-	/* Can't "unlock" a console! */
-	BaseSetLastNTError(STATUS_INVALID_HANDLE);
-	return FALSE;
-    }
 
     /* This parameter should be zero */
     if (dwReserved) {

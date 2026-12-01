@@ -30,6 +30,8 @@ PBASE_STATIC_SERVER_DATA BaseStaticServerData = NULL; // Data that we can share 
 
 ULONG SessionId = 0;
 ULONG ProtectionMode = 0;
+static HANDLE BaseSrvConsoleDriverHandle = NULL;
+static BOOLEAN BaseSrvShutdownComplete = FALSE;
 
 // Windows Server 2003 table from
 // http://j00ru.vexillium.org/csrss_list/api_list.html#Windows_2k3
@@ -88,6 +90,54 @@ C_ASSERT(ARRAYSIZE(BaseServerApiNameTable) == BasepMaxApiNumber - BASESRV_FIRST_
 /* FUNCTIONS ******************************************************************/
 
 static HANDLE BaseSrvAppContainerObjectDirectory;
+
+static NTSTATUS BaseSrvLoadConsoleDriver(VOID)
+{
+    static const CHAR ServicePath[] =
+	"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\condrv";
+    DRIVER_BASIC_INFORMATION DriverInfo;
+    HANDLE DriverHandle;
+    NTSTATUS Status;
+
+    Status = NtLoadDriverExA(ServicePath, DELETE | GENERIC_READ, &DriverHandle);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("BASESRV: failed to load condrv driver (Status=0x%08x)\n", Status);
+	return Status;
+    }
+
+    Status = NtQueryInformationDriver(DriverHandle, DriverBasicInformation,
+				      &DriverInfo, sizeof(DriverInfo), NULL);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("BASESRV: failed to query condrv driver instance "
+		"(Status=0x%08x)\n", Status);
+	NtUnloadDriver(DriverHandle);
+	NtClose(DriverHandle);
+	return Status;
+    }
+
+    BaseSrvConsoleDriverHandle = DriverHandle;
+    BaseStaticServerData->ConsoleDriverInstanceId = DriverInfo.DriverInstanceId;
+    return STATUS_SUCCESS;
+}
+
+static NTAPI VOID BaseSrvShutdown(VOID)
+{
+    if (BaseSrvShutdownComplete) {
+	return;
+    }
+    BaseSrvShutdownComplete = TRUE;
+
+    if (BaseSrvConsoleDriverHandle) {
+	NTSTATUS Status = NtUnloadDriver(BaseSrvConsoleDriverHandle);
+	if (!NT_SUCCESS(Status)) {
+	    DPRINT1("BASESRV: failed to unload condrv driver (Status=0x%08x)\n", Status);
+	}
+	NtClose(BaseSrvConsoleDriverHandle);
+	BaseSrvConsoleDriverHandle = NULL;
+    }
+
+    BaseCleanupDefineDosDevice();
+}
 
 static VOID BaseSrvCreateAppContainerDirectory(IN ULONG SessionId,
 					       IN PSECURITY_DESCRIPTOR LabeledSd)
@@ -956,9 +1006,13 @@ CSR_SERVER_DLL_INIT(ServerDllInitialization)
     BaseSrvDllInstance = LoadedServerDll->ServerHandle;
 
     BaseInitializeStaticServerData(LoadedServerDll);
+    NTSTATUS Status = BaseSrvLoadConsoleDriver();
+    if (!NT_SUCCESS(Status))
+	return Status;
 
     /* Initialize DOS devices management */
     BaseInitDefineDosDevice();
+    LoadedServerDll->ShutdownCallback = BaseSrvShutdown;
 
     return STATUS_SUCCESS;
 }
@@ -970,7 +1024,7 @@ NTAPI BOOL DllMain(IN HINSTANCE hInstanceDll, IN DWORD dwReason, IN LPVOID lpRes
     UNREFERENCED_PARAMETER(lpReserved);
 
     if (DLL_PROCESS_DETACH == dwReason) {
-	BaseCleanupDefineDosDevice();
+	BaseSrvShutdown();
     }
 
     return TRUE;

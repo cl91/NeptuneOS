@@ -147,7 +147,7 @@ static HRSRC BasepFindResourceW(HMODULE hModule, LPCWSTR Type, LPCWSTR Name, WOR
  */
 WINAPI HRSRC FindResourceExA(HMODULE hModule, LPCSTR Type, LPCSTR Name, WORD Lang)
 {
-    TRACE("%p %s %s %04x\n", hModule, Type, Name, Lang);
+    TRACE("%p %p %p %04x\n", hModule, Type, Name, Lang);
 
     if (!hModule)
 	hModule = GetModuleHandleW(0);
@@ -168,7 +168,7 @@ WINAPI HRSRC FindResourceA(HMODULE hModule, LPCSTR Name, LPCSTR Type)
  */
 WINAPI HRSRC FindResourceExW(HMODULE hModule, LPCWSTR Type, LPCWSTR Name, WORD Lang)
 {
-    TRACE("%p %ws %ws %04x\n", hModule, Type, Name, Lang);
+    TRACE("%p %p %p %04x\n", hModule, Type, Name, Lang);
 
     if (!hModule)
 	hModule = GetModuleHandleW(0);

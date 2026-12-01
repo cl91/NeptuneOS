@@ -33,11 +33,6 @@ WINAPI BOOL WriteFile(_In_ HANDLE hFile,
 
     hFile = TranslateStdHandle(hFile);
 
-    if (IsConsoleHandle(hFile)) {
-	return WriteConsoleA(hFile, lpBuffer, nNumberOfBytesToWrite,
-			     lpNumberOfBytesWritten, lpOverlapped);
-    }
-
     if (lpOverlapped != NULL) {
 	LARGE_INTEGER Offset;
 	PVOID ApcContext;
@@ -109,20 +104,6 @@ WINAPI BOOL ReadFile(_In_ HANDLE hFile,
 	*lpNumberOfBytesRead = 0;
 
     hFile = TranslateStdHandle(hFile);
-
-    if (IsConsoleHandle(hFile)) {
-	if (ReadConsoleA(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead,
-			 NULL)) {
-	    DWORD dwMode;
-	    GetConsoleMode(hFile, &dwMode);
-	    if ((dwMode & ENABLE_PROCESSED_INPUT) && *(PCHAR)lpBuffer == 0x1a) {
-		/* EOF character entered; simulate end-of-file */
-		*lpNumberOfBytesRead = 0;
-	    }
-	    return TRUE;
-	}
-	return FALSE;
-    }
 
     if (lpOverlapped != NULL) {
 	LARGE_INTEGER Offset;

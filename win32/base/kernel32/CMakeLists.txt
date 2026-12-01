@@ -42,11 +42,8 @@ list(APPEND SOURCE
     src/version.c
     src/versionansi.c
     src/virtmem.c
-    src/console/alias.c
+    src/console/legacy.c
     src/console/console.c
-    src/console/history.c
-    src/console/init.c
-    src/console/readwrite.c
     src/file/backup.c
     src/file/cnotify.c
     src/file/copy.c
@@ -100,7 +97,6 @@ list(APPEND SOURCE
     winnls/string/sortkey.c)
 
 list(APPEND NT6_SOURCE
-    src/console/vista.c
     nt6/EnumSystemLocalesEx.c
     nt6/firmware.c
     nt6/GetLocaleInfoEx.c
@@ -136,7 +132,7 @@ add_library(kernel32 SHARED
 add_dependencies(kernel32 errcodes)
 target_link_libraries(kernel32 csrdll)
 
-target_include_directories(kernel32 PRIVATE inc ../inc ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(kernel32 PRIVATE inc ../inc ../../console/inc ${CMAKE_CURRENT_BINARY_DIR})
 set_module_type(kernel32 basedll)
 spec2def(kernel32 kernel32.spec ${Arch})
 set_dll_def(kernel32 kernel32.def)

@@ -92,6 +92,7 @@ typedef struct _BASE_STATIC_SERVER_DATA {
     ULONG TermsrvClientTimeZoneId;
     BOOLEAN LUIDDeviceMapsEnabled;
     ULONG TermsrvClientTimeZoneChangeNum;
+    ULONG ConsoleDriverInstanceId;
 } BASE_STATIC_SERVER_DATA, *PBASE_STATIC_SERVER_DATA;
 
 #endif // _BASE_H

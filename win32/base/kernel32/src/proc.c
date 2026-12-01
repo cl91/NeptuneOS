@@ -529,39 +529,32 @@ WINAPI BOOLEAN BasePushProcessParameters(IN ULONG ParameterFlags,
 	ProcessParameters->StandardError = StartupInfo->hStdError;
     }
 
-    /* Use Special Flags for ConDllInitialize in Kernel32 */
-    if (CreationFlags & DETACHED_PROCESS) {
-	ProcessParameters->ConsoleHandle = HANDLE_DETACHED_PROCESS;
-    } else if (CreationFlags & CREATE_NEW_CONSOLE) {
-	ProcessParameters->ConsoleHandle = HANDLE_CREATE_NEW_CONSOLE;
+    /* Encode console allocation or inheritance for ConDllInitialize */
+    if (CreationFlags & CREATE_NEW_CONSOLE) {
+	ProcessParameters->ConsoleHandle = CONSOLE_HANDLE_ALLOC;
+    } else if (CreationFlags & DETACHED_PROCESS) {
+	ProcessParameters->ConsoleHandle = NULL;
     } else if (CreationFlags & CREATE_NO_WINDOW) {
-	ProcessParameters->ConsoleHandle = HANDLE_CREATE_NO_WINDOW;
-    } else {
-	/* Inherit our Console Handle */
+	ProcessParameters->ConsoleHandle = CONSOLE_HANDLE_ALLOC_NO_WINDOW;
+    } else if (Peb->ProcessParameters->ConsoleHandle) {
 	ProcessParameters->ConsoleHandle = Peb->ProcessParameters->ConsoleHandle;
+    } else {
+	ProcessParameters->ConsoleHandle = CONSOLE_HANDLE_ALLOC;
+    }
 
-	/* Make sure that the shell isn't trampling on our handles first */
-	if (!(StartupInfo->dwFlags &
-	      (STARTF_USESTDHANDLES | STARTF_USEHOTKEY | STARTF_SHELLPRIVATE))) {
-	    /* Copy the handle if we are inheriting or if it's a console handle */
-	    if ((InheritHandles) ||
-		(IsConsoleHandle(Peb->ProcessParameters->StandardInput))) {
-		ProcessParameters->StandardInput = Peb->ProcessParameters->StandardInput;
-	    }
-	    if ((InheritHandles) ||
-		(IsConsoleHandle(Peb->ProcessParameters->StandardOutput))) {
-		ProcessParameters->StandardOutput = Peb->ProcessParameters->StandardOutput;
-	    }
-	    if ((InheritHandles) ||
-		(IsConsoleHandle(Peb->ProcessParameters->StandardError))) {
-		ProcessParameters->StandardError = Peb->ProcessParameters->StandardError;
-	    }
-	}
+    /* Make sure that the shell isn't trampling on our handles first */
+    if (!(StartupInfo->dwFlags &
+	  (STARTF_USESTDHANDLES | STARTF_USEHOTKEY | STARTF_SHELLPRIVATE))) {
+	ProcessParameters->StandardInput = Peb->ProcessParameters->StandardInput;
+	ProcessParameters->StandardOutput = Peb->ProcessParameters->StandardOutput;
+	ProcessParameters->StandardError = Peb->ProcessParameters->StandardError;
     }
 
     /* Also set the Console Flag */
-    if ((CreationFlags & CREATE_NEW_PROCESS_GROUP) &&
-	(!(CreationFlags & CREATE_NEW_CONSOLE))) {
+    if (!(CreationFlags & CREATE_NEW_PROCESS_GROUP) ||
+	(CreationFlags & CREATE_NEW_CONSOLE)) {
+	ProcessParameters->ConsoleFlags = Peb->ProcessParameters->ConsoleFlags;
+    } else {
 	ProcessParameters->ConsoleFlags = 1;
     }
 
@@ -2924,33 +2917,47 @@ AppNameRetry:
 	goto Quickie;
     }
 
-    /* Non-VDM console applications usually inherit handles unless specified */
-    if (!(bInheritHandles) &&
-	!(StartupInfo.dwFlags & STARTF_USESTDHANDLES) &&
-	!(dwCreationFlags & (CREATE_NO_WINDOW | CREATE_NEW_CONSOLE | DETACHED_PROCESS)) &&
-	(ImageInformation.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_CUI)) {
-	/* Get the remote parameters */
-	Status = NtReadVirtualMemory(ProcessHandle, &RemotePeb->ProcessParameters,
-				     &ProcessParameters,
-				     sizeof(PRTL_USER_PROCESS_PARAMETERS), NULL);
-	if (NT_SUCCESS(Status)) {
-	    /* Duplicate standard input unless it's a console handle */
-	    if (!IsConsoleHandle(Peb->ProcessParameters->StandardInput)) {
+    /*
+     * Console handles are ordinary kernel handles. Duplicate them explicitly
+     * so inherited consoles do not depend on the handle inheritance flag.
+     */
+    Status = NtReadVirtualMemory(ProcessHandle, &RemotePeb->ProcessParameters,
+				 &ProcessParameters,
+				 sizeof(PRTL_USER_PROCESS_PARAMETERS), NULL);
+    if (NT_SUCCESS(Status)) {
+	if ((LONG_PTR)ProcessParameters->ConsoleHandle > 0) {
+	    StuffStdHandle(ProcessHandle, ProcessParameters->ConsoleHandle,
+			   &ProcessParameters->ConsoleHandle);
+	}
+
+	if (!bInheritHandles &&
+	    !(StartupInfo.dwFlags & STARTF_USESTDHANDLES) &&
+	    !(dwCreationFlags &
+	      (CREATE_NO_WINDOW | CREATE_NEW_CONSOLE | DETACHED_PROCESS)) &&
+	    (ImageInformation.SubSystemType == IMAGE_SUBSYSTEM_WINDOWS_CUI)) {
+	    if (ProcessParameters->StandardInput) {
 		StuffStdHandle(ProcessHandle, Peb->ProcessParameters->StandardInput,
 			       &ProcessParameters->StandardInput);
 	    }
-
-	    /* Duplicate standard output unless it's a console handle */
-	    if (!IsConsoleHandle(Peb->ProcessParameters->StandardOutput)) {
+	    if (ProcessParameters->StandardOutput) {
 		StuffStdHandle(ProcessHandle, Peb->ProcessParameters->StandardOutput,
 			       &ProcessParameters->StandardOutput);
 	    }
-
-	    /* Duplicate standard error unless it's a console handle */
-	    if (!IsConsoleHandle(Peb->ProcessParameters->StandardError)) {
+	    if (ProcessParameters->StandardError) {
 		StuffStdHandle(ProcessHandle, Peb->ProcessParameters->StandardError,
 			       &ProcessParameters->StandardError);
 	    }
+	}
+
+	if (ImageInformation.SubSystemType != IMAGE_SUBSYSTEM_WINDOWS_CUI) {
+	    HANDLE NullHandle = NULL;
+
+	    NtWriteVirtualMemory(ProcessHandle, &ProcessParameters->StandardInput,
+				 &NullHandle, sizeof(NullHandle), NULL);
+	    NtWriteVirtualMemory(ProcessHandle, &ProcessParameters->StandardOutput,
+				 &NullHandle, sizeof(NullHandle), NULL);
+	    NtWriteVirtualMemory(ProcessHandle, &ProcessParameters->StandardError,
+				 &NullHandle, sizeof(NullHandle), NULL);
 	}
     }
 
