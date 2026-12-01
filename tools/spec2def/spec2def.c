@@ -18,6 +18,7 @@ typedef struct _STRING {
 
 typedef struct {
     STRING strName;
+    STRING strExportName;
     STRING strTarget;
     int nCallingConvention;
     int nOrdinal;
@@ -56,15 +57,21 @@ enum _ARCH {
     ARCH_IA64,
     ARCH_ARM,
     ARCH_ARM64,
+    ARCH_ARM64EC,
+    ARCH_RISCV64,
     ARCH_PPC
 };
 
 typedef int (*PFNOUTLINE)(FILE *, EXPORT *);
 int gbMSComp = 0;
 int gbImportLib = 0;
+int gbImportAliases = 0;
+int gbThunkImports = 0;
+int gbForwardResolution = 0;
 int gbNotPrivateNoWarn = 0;
 int gbTracing = 0;
 int giArch = ARCH_X86;
+int gbDbgExports = 0;
 char *pszArchString = "i386";
 char *pszArchString2;
 char *pszSourceFileName = NULL;
@@ -73,10 +80,10 @@ char *gpszUnderscore = "";
 int gbDebug;
 unsigned guOsVersion = 0x502;
 #define DbgPrint(...)						\
-    _Pragma("GCC diagnostic push");				\
-    _Pragma("GCC diagnostic ignored \"-Wunused-value\"");	\
-    (!gbDebug || fprintf(stderr, __VA_ARGS__));			\
-    _Pragma("GCC diagnostic pop")
+    do {                                  \
+	if (gbDebug)                      \
+	    fprintf(stderr, __VA_ARGS__); \
+    } while (0)
 
 enum {
     FL_PRIVATE = 1,
@@ -86,6 +93,10 @@ enum {
     FL_NORELAY = 16,
     FL_RET64 = 32,
     FL_REGISTER = 64,
+    FL_IMPSYM = 128,
+    FL_CONSTANT = 256,
+    FL_THUNK = 512,
+    FL_IMPDATA = 1024,
 };
 
 enum {
@@ -139,11 +150,10 @@ static const char *astrOlePrivateExports[] = {
     "RasCustomEntryDlg",
 };
 
-static
-int IsSeparator(char chr)
+static int IsSeparator(char chr)
 {
-    return ((chr <= ',' && chr != '$' && chr != '#') ||
-	    (chr >= ':' && chr < '?'));
+    return ((chr <= ',' && chr != '$' && chr != '#') || (chr >= ':' && chr < '<') ||
+	    (chr == '='));
 }
 
 int CompareToken(const char *token, const char *comparand)
@@ -225,12 +235,69 @@ void OutputHeader_stub(FILE *file)
 	fprintf(file, "WINE_DECLARE_DEBUG_CHANNEL(relay);\n");
     }
 
-    /* __int128 is not supported on x86, so use a custom type */
-    fprintf(file, "\n"
-	    "typedef struct {\n"
-	    "    __int64 lower;\n" "    __int64 upper;\n" "} MyInt128;\n");
-
     fprintf(file, "\n");
+}
+
+int NeedsX86MsCxxAlias(EXPORT *pexp);
+void PrintExportName(FILE *fileDest, EXPORT *pexp, int fDeco);
+void PrintX86MsCxxAliasTarget(FILE *fileDest, EXPORT *pexp);
+
+static int IsPlainCName(PSTRING pstr)
+{
+    unsigned i;
+
+    for (i = 0; i < pstr->len; i++) {
+	char c = pstr->buf[i];
+	if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	      (c >= '0' && c <= '9') || c == '_'))
+	    return 0;
+    }
+    return pstr->len != 0;
+}
+
+/* A -thunk export is a function of this DLL that jumps to its forward target through the
+ * import table, as Windows exports its stubs */
+static int IsThunkExport(EXPORT *pexp)
+{
+    /* TODO: MSVC builds and the other architectures keep the forwarder */
+    return !gbMSComp && (pexp->uFlags & FL_THUNK) &&
+	   ((giArch == ARCH_X86) || (giArch == ARCH_AMD64) || (giArch == ARCH_ARM64));
+}
+
+static void OutputThunk_stub(FILE *file, EXPORT *pexp)
+{
+    const char *pszFunction = ScanToken(pexp->strTarget.buf, '.') + 1;
+    int cchFunction = (int)(pexp->strTarget.buf + pexp->strTarget.len - pszFunction);
+    char szThunk[512], szImport[512];
+
+    /* The target goes through the alias its import library adds, which defines no stub of
+     * the function's own name */
+    if ((giArch == ARCH_X86) && (pexp->nCallingConvention == CC_STDCALL)) {
+	snprintf(szThunk, sizeof(szThunk), "___lnt_thunk_%.*s@%d", pexp->strName.len,
+		 pexp->strName.buf, pexp->nStackBytes);
+	snprintf(szImport, sizeof(szImport), "__imp____lnt_import_%.*s@%d", cchFunction,
+		 pszFunction, pexp->nStackBytes);
+    } else if (giArch == ARCH_X86) {
+	snprintf(szThunk, sizeof(szThunk), "___lnt_thunk_%.*s", pexp->strName.len,
+		 pexp->strName.buf);
+	snprintf(szImport, sizeof(szImport), "__imp____lnt_import_%.*s", cchFunction,
+		 pszFunction);
+    } else {
+	snprintf(szThunk, sizeof(szThunk), "__lnt_thunk_%.*s", pexp->strName.len,
+		 pexp->strName.buf);
+	snprintf(szImport, sizeof(szImport), "__imp___lnt_import_%.*s", cchFunction,
+		 pszFunction);
+    }
+
+    fprintf(file, "__asm__(\".text\\n.globl %s\\n%s:\\n", szThunk, szThunk);
+    if (giArch == ARCH_X86)
+	fprintf(file, "\\tjmp *%s\\n", szImport);
+    else if (giArch == ARCH_AMD64)
+	fprintf(file, "\\tjmp *%s(%%rip)\\n", szImport);
+    else
+	fprintf(file, "\\tadrp x16, %s\\n\\tldr x16, [x16, :lo12:%s]\\n\\tbr x16\\n",
+		szImport, szImport);
+    fprintf(file, "\");\n\n");
 }
 
 int OutputLine_stub(FILE *file, EXPORT *pexp)
@@ -239,25 +306,33 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
     int bRelay = 0;
     int bInPrototype = 0;
 
+    if (NeedsX86MsCxxAlias(pexp)) {
+	fprintf(file, "#pragma comment(linker,\"/alternatename:");
+	PrintExportName(file, pexp, 0);
+	fprintf(file, "=");
+	PrintX86MsCxxAliasTarget(file, pexp);
+	fprintf(file, "\")\n\n");
+    }
+
+    if (IsThunkExport(pexp)) {
+	OutputThunk_stub(file, pexp);
+	return 1;
+    }
+
     /* Workaround for forwarded externs. See here for an explanation:
      * https://stackoverflow.com/questions/4060143/forwarding-data-in-a-dll */
-    if (gbMSComp &&
-	(pexp->nCallingConvention == CC_EXTERN) &&
-	(pexp->strTarget.buf != NULL) &&
-	(!!ScanToken(pexp->strTarget.buf, '.'))) {
-	fprintf(file,
-		"#pragma comment(linker,\"/export:%s%.*s=%.*s,DATA\")\n\n",
-		gpszUnderscore, pexp->strName.len, pexp->strName.buf,
-		pexp->strTarget.len, pexp->strTarget.buf);
+    if (gbMSComp && (pexp->nCallingConvention == CC_EXTERN) &&
+	(pexp->strTarget.buf != NULL) && (!!ScanToken(pexp->strTarget.buf, '.'))) {
+	fprintf(file, "#pragma comment(linker,\"/export:%s%.*s=%.*s,DATA\")\n\n",
+		gpszUnderscore, pexp->strName.len, pexp->strName.buf, pexp->strTarget.len,
+		pexp->strTarget.buf);
 	return 0;
     }
 
-    if (pexp->nCallingConvention != CC_STUB &&
-	(pexp->uFlags & FL_STUB) == 0) {
+    if (pexp->nCallingConvention != CC_STUB && (pexp->uFlags & FL_STUB) == 0) {
 	/* Only relay trace stdcall C functions */
-	if (!gbTracing || (pexp->nCallingConvention != CC_STDCALL)
-	    || (pexp->uFlags & FL_NORELAY)
-	    || (pexp->strName.buf[0] == '?')) {
+	if (!gbTracing || (pexp->nCallingConvention != CC_STDCALL) ||
+	    (pexp->uFlags & FL_NORELAY) || (pexp->strName.buf[0] == '?')) {
 	    return 0;
 	}
 	bRelay = 1;
@@ -270,6 +345,10 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
     }
 
     do {
+	if (!bRelay) {
+	    fprintf(file, "SPEC_STUB_TEXT ");
+	}
+
 	if (pexp->uFlags & FL_REGISTER) {
 	    /* FIXME: Not sure this is right */
 	    fprintf(file, "void ");
@@ -283,16 +362,18 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
 	    fprintf(file, "__stdcall ");
 	}
 
+	/* Check for an anonymous ordinal */
+	if ((pexp->strName.len == 1) && (pexp->strName.buf[0] == '@')) {
+	    fprintf(file, "ordinal%d(", pexp->nOrdinal);
+	}
 	/* Check for C++ */
-	if (pexp->strName.buf[0] == '?') {
+	else if (pexp->strName.buf[0] == '?') {
 	    fprintf(file, "stub_function%d(", pexp->nNumber);
 	} else {
 	    if (!bRelay || bInPrototype)
-		fprintf(file, "%.*s(", pexp->strName.len,
-			pexp->strName.buf);
+		fprintf(file, "%.*s(", pexp->strName.len, pexp->strName.buf);
 	    else
-		fprintf(file, "$relaytrace$%.*s(", pexp->strName.len,
-			pexp->strName.buf);
+		fprintf(file, "$relaytrace$%.*s(", pexp->strName.len, pexp->strName.buf);
 	}
 
 	for (i = 0; i < pexp->nArgCount; i++) {
@@ -334,8 +415,8 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
     } while (bInPrototype--);
 
     if (!bRelay) {
-	fprintf(file, ")\n{\n\tDbgPrint(\"WARNING: calling stub %.*s(",
-		pexp->strName.len, pexp->strName.buf);
+	fprintf(file, ")\n{\n\tDbgPrint(\"WARNING: calling stub %.*s(", pexp->strName.len,
+		pexp->strName.buf);
     } else {
 	fprintf(file, ")\n{\n");
 	if (pexp->uFlags & FL_REGISTER) {
@@ -345,8 +426,8 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
 	} else {
 	    fprintf(file, "\tint retval;\n");
 	}
-	fprintf(file, "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s(",
-		pszDllName, pexp->strName.len, pexp->strName.buf);
+	fprintf(file, "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s(", pszDllName,
+		pexp->strName.len, pexp->strName.buf);
     }
 
     for (i = 0; i < pexp->nArgCount; i++) {
@@ -403,8 +484,7 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
     fprintf(file, ");\n");
 
     if (pexp->nCallingConvention == CC_STUB) {
-	fprintf(file,
-		"\t__wine_spec_unimplemented_stub(\"%s\", __FUNCTION__);\n",
+	fprintf(file, "\t__wine_spec_unimplemented_stub(\"%s\", __FUNCTION__);\n",
 		pszDllName);
     } else if (bRelay) {
 	if (pexp->uFlags & FL_REGISTER) {
@@ -427,17 +507,45 @@ int OutputLine_stub(FILE *file, EXPORT *pexp)
     else if ((pexp->uFlags & FL_REGISTER) == 0) {
 	if (pexp->uFlags & FL_RET64) {
 	    fprintf(file,
-		    "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s: retval = 0x%%\"PRIx64\"\\n\", retval);\n",
+		    "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s: retval = "
+		    "0x%%\"PRIx64\"\\n\", retval);\n",
 		    pszDllName, pexp->strName.len, pexp->strName.buf);
 	} else {
 	    fprintf(file,
-		    "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s: retval = 0x%%lx\\n\", retval);\n",
+		    "\tif (TRACE_ON(relay))\n\t\tDPRINTF(\"%s: %.*s: retval = "
+		    "0x%%lx\\n\", retval);\n",
 		    pszDllName, pexp->strName.len, pexp->strName.buf);
 	}
 	fprintf(file, "\treturn retval;\n}\n\n");
     }
 
     return 1;
+}
+
+static int IsDuplicateStub(EXPORT *pexports, unsigned int index)
+{
+    EXPORT *pexp = &pexports[index];
+    unsigned int i;
+
+    if (pexp->nCallingConvention != CC_STUB && !(pexp->uFlags & FL_STUB))
+	return 0;
+
+    if (pexp->strName.len == 1 && pexp->strName.buf[0] == '@')
+	return 0;
+
+    for (i = 0; i < index; i++) {
+	EXPORT *previous = &pexports[i];
+
+	if (!previous->bVersionIncluded ||
+	    (previous->nCallingConvention != CC_STUB && !(previous->uFlags & FL_STUB)))
+	    continue;
+
+	if (previous->strName.len == pexp->strName.len &&
+	    !memcmp(previous->strName.buf, pexp->strName.buf, pexp->strName.len))
+	    return 1;
+    }
+
+    return 0;
 }
 
 void OutputHeader_asmstub(FILE *file, char *libname)
@@ -448,57 +556,79 @@ void OutputHeader_asmstub(FILE *file, char *libname)
 	fprintf(file, ".586\n.model flat\n.code\n");
     } else if (giArch == ARCH_AMD64) {
 	fprintf(file, ".code\n");
-    } else if (giArch == ARCH_ARM || giArch == ARCH_ARM64) {
+    } else if (giArch == ARCH_ARM || giArch == ARCH_ARM64 || giArch == ARCH_ARM64EC) {
 	fprintf(file, "    AREA |.text|,ALIGN=2,CODE,READONLY\n\n");
     }
 }
 
 void Output_stublabel(FILE *fileDest, char *pszSymbolName)
 {
-    if (giArch == ARCH_ARM || giArch == ARCH_ARM64) {
-	fprintf(fileDest,
-		"\tEXPORT |%s| [FUNC]\n|%s|\n",
-		pszSymbolName, pszSymbolName);
+    if (giArch == ARCH_ARM || giArch == ARCH_ARM64 || giArch == ARCH_ARM64EC) {
+	fprintf(fileDest, "\tEXPORT |%s| [FUNC]\n|%s|\n", pszSymbolName, pszSymbolName);
     } else {
-	fprintf(fileDest,
-		"PUBLIC %s\n%s: nop\n", pszSymbolName, pszSymbolName);
+	fprintf(fileDest, "PUBLIC %s\n%s: nop\n", pszSymbolName, pszSymbolName);
     }
 }
 
-int OutputLine_asmstub(FILE *fileDest, EXPORT *pexp)
+static int GetAsmStubName(EXPORT *pexp, char *pszName, size_t cchName)
 {
-    char szNameBuffer[128];
-
     /* Handle autoname */
     if (pexp->strName.len == 1 && pexp->strName.buf[0] == '@') {
-	sprintf(szNameBuffer, "%s_stub_ordinal%d",
-		gpszUnderscore, pexp->nOrdinal);
+	snprintf(pszName, cchName, "%s_stub_ordinal%d", gpszUnderscore, pexp->nOrdinal);
     } else if (giArch != ARCH_X86) {
 	/* Does the string already have stdcall decoration? */
 	const char *pcAt = ScanToken(pexp->strName.buf, '@');
 	if (pcAt && (pcAt < (pexp->strName.buf + pexp->strName.len)) &&
 	    (pexp->strName.buf[0] == '_')) {
 	    /* Skip leading underscore and remove trailing decoration */
-	    sprintf(szNameBuffer, "_stub_%.*s",
-		    (int) (pcAt - pexp->strName.buf - 1),
+	    snprintf(pszName, cchName, "_stub_%.*s", (int)(pcAt - pexp->strName.buf - 1),
 		    pexp->strName.buf + 1);
 	} else {
-	    sprintf(szNameBuffer, "_stub_%.*s",
-		    pexp->strName.len, pexp->strName.buf);
+	    snprintf(pszName, cchName, "_stub_%.*s", pexp->strName.len,
+		     pexp->strName.buf);
 	}
     } else if (pexp->nCallingConvention == CC_STDCALL) {
-	sprintf(szNameBuffer, "__stub_%.*s@%d",
-		pexp->strName.len, pexp->strName.buf, pexp->nStackBytes);
+	snprintf(pszName, cchName, "__stub_%.*s@%d", pexp->strName.len, pexp->strName.buf,
+		 pexp->nStackBytes);
     } else if (pexp->nCallingConvention == CC_FASTCALL) {
-	sprintf(szNameBuffer, "@_stub_%.*s@%d",
-		pexp->strName.len, pexp->strName.buf, pexp->nStackBytes);
+	snprintf(pszName, cchName, "@_stub_%.*s@%d", pexp->strName.len, pexp->strName.buf,
+		 pexp->nStackBytes);
     } else if ((pexp->nCallingConvention == CC_CDECL) ||
 	       (pexp->nCallingConvention == CC_THISCALL) ||
 	       (pexp->nCallingConvention == CC_EXTERN) ||
 	       (pexp->nCallingConvention == CC_STUB)) {
-	sprintf(szNameBuffer, "__stub_%.*s",
-		pexp->strName.len, pexp->strName.buf);
+	snprintf(pszName, cchName, "__stub_%.*s", pexp->strName.len, pexp->strName.buf);
     } else {
+	return 0;
+    }
+
+    return 1;
+}
+
+static int IsDuplicateAsmStub(EXPORT *pexports, unsigned int index)
+{
+    char szName[512], szPrevious[512];
+    unsigned int i;
+
+    if (!GetAsmStubName(&pexports[index], szName, sizeof(szName)))
+	return 0;
+
+    for (i = 0; i < index; i++) {
+	if (pexports[i].bVersionIncluded &&
+	    GetAsmStubName(&pexports[i], szPrevious, sizeof(szPrevious)) &&
+	    !strcmp(szName, szPrevious)) {
+	    return 1;
+	}
+    }
+
+    return 0;
+}
+
+int OutputLine_asmstub(FILE *fileDest, EXPORT *pexp)
+{
+    char szNameBuffer[512];
+
+    if (!GetAsmStubName(pexp, szNameBuffer, sizeof(szNameBuffer))) {
 	fprintf(stderr, "Invalid calling convention");
 	return 0;
     }
@@ -512,7 +642,9 @@ void OutputHeader_def(FILE *file, char *libname)
 {
     fprintf(file,
 	    "; File generated automatically, do not edit!\n\n"
-	    "NAME %s\n\n" "EXPORTS\n", libname);
+	    "NAME %s\n\n"
+	    "EXPORTS\n",
+	    libname);
 }
 
 void PrintName(FILE *fileDest, EXPORT *pexp, PSTRING pstr, int fDeco)
@@ -540,8 +672,7 @@ void PrintName(FILE *fileDest, EXPORT *pexp, PSTRING pstr, int fDeco)
 
 	/* Print the undecorated function name */
 	fprintf(fileDest, "%.*s", nNameLength, pcName);
-    } else if (fDeco &&
-	       ((pexp->nCallingConvention == CC_STDCALL) ||
+    } else if (fDeco && ((pexp->nCallingConvention == CC_STDCALL) ||
 		(pexp->nCallingConvention == CC_FASTCALL))) {
 	/* Beware with C++ exports */
 	int is_cpp = pcName[0] == '?';
@@ -561,9 +692,9 @@ void PrintName(FILE *fileDest, EXPORT *pexp, PSTRING pstr, int fDeco)
 	/* Does the string already have decoration? */
 	pcAt = ScanToken(pcName, '@');
 	if (pcAt && (pcAt < (pcName + nNameLength))) {
-	    /* On GCC, we need to remove the leading stdcall underscore, but not for C++ exports */
-	    if (!gbMSComp && !is_cpp
-		&& (pexp->nCallingConvention == CC_STDCALL)) {
+	    /* On GCC, we need to remove the leading stdcall underscore, but not for C++
+	     * exports */
+	    if (!gbMSComp && !is_cpp && (pexp->nCallingConvention == CC_STDCALL)) {
 		pcName++;
 		nNameLength--;
 	    }
@@ -582,32 +713,110 @@ void PrintName(FILE *fileDest, EXPORT *pexp, PSTRING pstr, int fDeco)
 	    fprintf(fileDest, "%.*s@%d", nNameLength, pcName,
 		    pexp->nStackBytes);
 	}
+    } else if (fDeco && (pexp->nCallingConvention == CC_CDECL) && gbMSComp) {
+	/* Print with cdecl decoration */
+	fprintf(fileDest, "_%.*s", nNameLength, pcName);
     } else {
 	/* Print the undecorated function name */
 	fprintf(fileDest, "%.*s", nNameLength, pcName);
     }
 }
 
+void PrintExportName(FILE *fileDest, EXPORT *pexp, int fDeco)
+{
+    /* Parsing a decorated stub strips its suffix from the implementation name.
+     * Preserve the original public name in DLL definitions on x86 as well,
+     * otherwise decorated and plain exports collapse onto the same name. */
+    if (((giArch != ARCH_X86) ||
+	 (!fDeco && (pexp->strExportName.len != pexp->strName.len))) &&
+	!((pexp->strExportName.len == 1) && (pexp->strExportName.buf[0] == '@'))) {
+	fprintf(fileDest, "%.*s", pexp->strExportName.len, pexp->strExportName.buf);
+    } else {
+	PrintName(fileDest, pexp, &pexp->strName, fDeco);
+    }
+}
+
+int ExportNameNeedsRedirect(EXPORT *pexp)
+{
+    const char *pcAt;
+
+    if ((giArch == ARCH_X86) && !gbMSComp)
+	return 0;
+
+    if ((pexp->strExportName.len != pexp->strName.len) ||
+	memcmp(pexp->strExportName.buf, pexp->strName.buf, pexp->strName.len)) {
+	return 1;
+    }
+
+    pcAt = ScanToken(pexp->strName.buf, '@');
+    return (pexp->strName.buf[0] == '_') && pcAt &&
+	   (pcAt < pexp->strName.buf + pexp->strName.len);
+}
+
+int NeedsX86MsCxxAlias(EXPORT *pexp)
+{
+    if (!gbMSComp || gbImportLib || (giArch != ARCH_X86) || (pexp->strName.buf[0] != '?'))
+	return 0;
+
+    if (pexp->strTarget.buf) {
+	if ((pexp->strTarget.len > 2) && !strncmp(pexp->strTarget.buf, "_Z", 2))
+	    return 0;
+	return !ScanToken(pexp->strTarget.buf, '.');
+    }
+
+    if (ExportNameNeedsRedirect(pexp))
+	return 1;
+
+    return (pexp->uFlags & FL_STUB) || (pexp->nCallingConvention == CC_STUB);
+}
+
+void PrintX86MsCxxAliasTarget(FILE *fileDest, EXPORT *pexp)
+{
+    if (pexp->strTarget.buf) {
+	if (pexp->strTarget.buf[0] == '?')
+	    fprintf(fileDest, "%.*s", pexp->strTarget.len, pexp->strTarget.buf);
+	else if (pexp->nCallingConvention == CC_THISCALL)
+	    fprintf(fileDest, "___thiscall_%.*s", pexp->strTarget.len,
+		    pexp->strTarget.buf);
+	else if (pexp->nCallingConvention == CC_EXTERN)
+	    fprintf(fileDest, "_%.*s", pexp->strTarget.len, pexp->strTarget.buf);
+	else
+	    PrintName(fileDest, pexp, &pexp->strTarget, 1);
+    } else if (ExportNameNeedsRedirect(pexp)) {
+	fprintf(fileDest, "%.*s", pexp->strName.len, pexp->strName.buf);
+    } else {
+	fprintf(fileDest, "_stub_function%d", pexp->nNumber);
+    }
+}
+
 void OutputLine_def_MS(FILE *fileDest, EXPORT *pexp)
 {
-    PrintName(fileDest, pexp, &pexp->strName, 0);
+    PrintExportName(fileDest, pexp, 0);
+
+    if (NeedsX86MsCxxAlias(pexp))
+	return;
 
     if (gbImportLib) {
 	/* Redirect to a stub function, to get the right decoration in the lib */
 	fprintf(fileDest, "=_stub_");
 	PrintName(fileDest, pexp, &pexp->strName, 0);
     } else if (pexp->strTarget.buf) {
-	if (pexp->strName.buf[0] == '?') {
+	if ((pexp->strName.buf[0] == '?') && (pexp->strTarget.len > 2) &&
+	    !strncmp(pexp->strTarget.buf, "_Z", 2)) {
 	    //fprintf(stderr, "warning: ignoring C++ redirection %.*s -> %.*s\n",
 	    //        pexp->strName.len, pexp->strName.buf, pexp->strTarget.len, pexp->strTarget.buf);
+	} else if ((pexp->nCallingConvention == CC_THISCALL) && (giArch == ARCH_X86) &&
+		   !ScanToken(pexp->strTarget.buf, '.')) {
+	    fprintf(fileDest, "=__thiscall_%.*s", pexp->strTarget.len,
+		    pexp->strTarget.buf);
 	} else {
 	    fprintf(fileDest, "=");
 
 	    /* If the original name was decorated, use decoration in the forwarder as well */
-	    if ((giArch == ARCH_X86) && ScanToken(pexp->strName.buf, '@')
-		&& !ScanToken(pexp->strTarget.buf, '@')
-		&& ((pexp->nCallingConvention == CC_STDCALL)
-		    || (pexp->nCallingConvention == CC_FASTCALL))) {
+	    if ((giArch == ARCH_X86) && ScanToken(pexp->strName.buf, '@') &&
+		!ScanToken(pexp->strTarget.buf, '@') &&
+		((pexp->nCallingConvention == CC_STDCALL) ||
+		 (pexp->nCallingConvention == CC_FASTCALL))) {
 		PrintName(fileDest, pexp, &pexp->strTarget, 1);
 	    } else {
 		/* Write the undecorated redirection name */
@@ -615,15 +824,16 @@ void OutputLine_def_MS(FILE *fileDest, EXPORT *pexp)
 			pexp->strTarget.buf);
 	    }
 	}
-    } else
-	if (((pexp->uFlags & FL_STUB)
-	     || (pexp->nCallingConvention == CC_STUB))
-	    && (pexp->strName.buf[0] == '?')) {
+    } else if (ExportNameNeedsRedirect(pexp)) {
+	fprintf(fileDest, "=");
+	PrintName(fileDest, pexp, &pexp->strName, 1);
+    } else if (((pexp->uFlags & FL_STUB) || (pexp->nCallingConvention == CC_STUB)) &&
+	       (pexp->strName.buf[0] == '?')) {
 	    /* C++ stubs are forwarded to C stubs */
 	    fprintf(fileDest, "=stub_function%d", pexp->nNumber);
-	} else if (gbTracing && ((pexp->uFlags & FL_NORELAY) == 0)
-		   && (pexp->nCallingConvention == CC_STDCALL)
-		   && (pexp->strName.buf[0] != '?')) {
+    } else if (gbTracing && ((pexp->uFlags & FL_NORELAY) == 0) &&
+	       (pexp->nCallingConvention == CC_STDCALL) &&
+	       (pexp->strName.buf[0] != '?')) {
 	    /* Redirect it to the relay-tracing trampoline */
 	    fprintf(fileDest, "=$relaytrace$%.*s", pexp->strName.len,
 		    pexp->strName.buf);
@@ -634,23 +844,37 @@ void OutputLine_def_GCC(FILE *fileDest, EXPORT *pexp)
 {
     int bTracing = 0;
     /* Print the function name, with decoration for export libs */
-    PrintName(fileDest, pexp, &pexp->strName, gbImportLib);
-    DbgPrint("Generating def line for '%.*s'\n", pexp->strName.len,
-	     pexp->strName.buf);
+    PrintExportName(fileDest, pexp, gbImportLib);
+    DbgPrint("Generating def line for '%.*s'\n", pexp->strName.len, pexp->strName.buf);
 
+    if (IsThunkExport(pexp) && !gbImportLib) {
+	char buf[256];
+	STRING strTarget;
+	fprintf(fileDest, "=");
+	sprintf(buf, "__lnt_thunk_%.*s", pexp->strName.len, pexp->strName.buf);
+	strTarget.buf = buf;
+	strTarget.len = pexp->strName.len + 12;
+	PrintName(fileDest, pexp, &strTarget, 1);
+	bTracing = 1;
+    }
     /* Check if this is a forwarded export */
-    if (pexp->strTarget.buf) {
+    else if (pexp->strTarget.buf) {
 	int fIsExternal = !!ScanToken(pexp->strTarget.buf, '.');
-	DbgPrint("Got redirect '%.*s'\n", pexp->strTarget.len,
-		 pexp->strTarget.buf);
+	DbgPrint("Got redirect '%.*s'\n", pexp->strTarget.len, pexp->strTarget.buf);
 
 	/* print the target name, don't decorate if it is external */
-	fprintf(fileDest, "=");
+	fprintf(fileDest, pexp->uFlags & FL_IMPSYM ? "==" : "=");
+	/* GNU .def parsers require ordinal forwarders containing '#' to be quoted. */
+	if (fIsExternal && ScanToken(pexp->strTarget.buf, '#'))
+	    fprintf(fileDest, "\"");
 	PrintName(fileDest, pexp, &pexp->strTarget, !fIsExternal);
-    } else
-	if (((pexp->uFlags & FL_STUB)
-	     || (pexp->nCallingConvention == CC_STUB))
-	    && (pexp->strName.buf[0] == '?')) {
+	if (fIsExternal && ScanToken(pexp->strTarget.buf, '#'))
+	    fprintf(fileDest, "\"");
+    } else if (ExportNameNeedsRedirect(pexp)) {
+	fprintf(fileDest, "=");
+	PrintName(fileDest, pexp, &pexp->strName, 1);
+    } else if (((pexp->uFlags & FL_STUB) || (pexp->nCallingConvention == CC_STUB)) &&
+	       (pexp->strName.buf[0] == '?')) {
 	    /* C++ stubs are forwarded to C stubs */
 	    fprintf(fileDest, "=stub_function%d", pexp->nNumber);
 	} else if (gbTracing && ((pexp->uFlags & FL_NORELAY) == 0) &&
@@ -660,8 +884,7 @@ void OutputLine_def_GCC(FILE *fileDest, EXPORT *pexp)
 	    char buf[256];
 	    STRING strTarget;
 	    fprintf(fileDest, "=");
-	    sprintf(buf, "$relaytrace$%.*s", pexp->strName.len,
-		    pexp->strName.buf);
+	sprintf(buf, "$relaytrace$%.*s", pexp->strName.len, pexp->strName.buf);
 	    strTarget.buf = buf;
 	    strTarget.len = pexp->strName.len + 12;
 	    PrintName(fileDest, pexp, &strTarget, 1);
@@ -695,25 +918,61 @@ void OutputLine_def_GCC(FILE *fileDest, EXPORT *pexp)
 int OutputLine_def(FILE *fileDest, EXPORT *pexp)
 {
     /* Don't add private exports to the import lib */
-    if (gbImportLib && (pexp->uFlags & FL_PRIVATE)) {
-	DbgPrint("OutputLine_def: skipping private export '%.*s'...\n",
-		 pexp->strName.len, pexp->strName.buf);
+    if (gbImportLib && !gbForwardResolution && (pexp->uFlags & FL_PRIVATE)) {
+	DbgPrint("OutputLine_def: skipping private export '%.*s'...\n", pexp->strName.len,
+		 pexp->strName.buf);
 	return 1;
     }
 
-    /* For MS linker, forwarded externs are managed via #pragma comment(linker,"/export:_data=org.data,DATA") */
-    if (gbMSComp && !gbImportLib && (pexp->nCallingConvention == CC_EXTERN)
-	&& (pexp->strTarget.buf != NULL)
-	&& !!ScanToken(pexp->strTarget.buf, '.')) {
-	DbgPrint
-	    ("OutputLine_def: skipping forwarded extern export '%.*s' ->'%.*s'...\n",
+    if (gbImportLib && gbForwardResolution &&
+	!(pexp->uFlags & (FL_PRIVATE | FL_IMPDATA)) &&
+	(pexp->nCallingConvention != CC_EXTERN))
+	return 1;
+
+    /* Handle import symbols */
+    if (pexp->uFlags & FL_IMPSYM) {
+	/* Skip these, if we are not creating an import lib, or if this is MS */
+	if (!gbImportLib || gbMSComp) {
+	    DbgPrint("OutputLine_def: skipping import symbol '%.*s'...\n",
+		 pexp->strName.len, pexp->strName.buf);
+	return 1;
+    }
+    }
+
+    /* For MS linker, forwarded externs are managed via #pragma
+     * comment(linker,"/export:_data=org.data,DATA") */
+    if (gbMSComp && !gbImportLib && (pexp->nCallingConvention == CC_EXTERN) &&
+	(pexp->strTarget.buf != NULL) && !!ScanToken(pexp->strTarget.buf, '.')) {
+	DbgPrint("OutputLine_def: skipping forwarded extern export '%.*s' ->'%.*s'...\n",
 	     pexp->strName.len, pexp->strName.buf, pexp->strTarget.len,
 	     pexp->strTarget.buf);
 	return 1;
     }
 
-    DbgPrint("OutputLine_def: '%.*s'...\n", pexp->strName.len,
-	     pexp->strName.buf);
+    /* A -thunk export of another DLL imports a function through an alias of its own name.
+       The aliases get their own import library: next to the plain export in one def,
+       dlltool makes the alias a weak alias of it */
+    if (gbThunkImports) {
+	if (gbImportLib && !gbMSComp && !(pexp->uFlags & (FL_PRIVATE | FL_IMPSYM)) &&
+	    IsPlainCName(&pexp->strName) &&
+	    ((pexp->nCallingConvention == CC_STDCALL) ||
+	     (pexp->nCallingConvention == CC_CDECL)) &&
+	    ((giArch == ARCH_X86) || (giArch == ARCH_AMD64) || (giArch == ARCH_ARM64))) {
+	    fprintf(fileDest, " __lnt_import_%.*s", pexp->strName.len, pexp->strName.buf);
+	    if ((giArch == ARCH_X86) && (pexp->nCallingConvention == CC_STDCALL))
+		fprintf(fileDest, "@%d", pexp->nStackBytes);
+
+	    /* An export the import library takes by ordinal is imported by the same
+	     * ordinal */
+	    if (pexp->uFlags & FL_NONAME)
+		fprintf(fileDest, " @%d NONAME\n", pexp->nOrdinal);
+	    else
+		fprintf(fileDest, " == %.*s\n", pexp->strName.len, pexp->strName.buf);
+	}
+	return 1;
+    }
+
+    DbgPrint("OutputLine_def: '%.*s'...\n", pexp->strName.len, pexp->strName.buf);
     fprintf(fileDest, " ");
 
     if (gbMSComp)
@@ -721,8 +980,8 @@ int OutputLine_def(FILE *fileDest, EXPORT *pexp)
     else
 	OutputLine_def_GCC(fileDest, pexp);
 
-    /* On GCC builds we force ordinals */
-    if ((pexp->uFlags & FL_ORDINAL) || (!gbMSComp && !gbImportLib)) {
+    /* If it is not an import lib, we force ordinals */
+    if ((pexp->uFlags & FL_ORDINAL) || !gbImportLib) {
 	fprintf(fileDest, " @%d", pexp->nOrdinal);
     }
 
@@ -730,10 +989,20 @@ int OutputLine_def(FILE *fileDest, EXPORT *pexp)
 	fprintf(fileDest, " NONAME");
     }
 
-    /* Either PRIVATE or DATA */
-    if (pexp->uFlags & FL_PRIVATE) {
+    /* Either PRIVATE, DATA, or an import-library-only CONSTANT */
+    if ((pexp->uFlags & FL_PRIVATE) && !gbForwardResolution) {
 	fprintf(fileDest, " PRIVATE");
-    } else if (pexp->nCallingConvention == CC_EXTERN) {
+    } else if (((pexp->nCallingConvention == CC_EXTERN) ||
+		(gbImportLib && (pexp->uFlags & FL_IMPDATA))) &&
+	       !gbForwardResolution) {
+	if (gbImportLib && (pexp->uFlags & FL_CONSTANT))
+	    fprintf(fileDest, " CONSTANT");
+	else
+	    fprintf(fileDest, " DATA");
+    } else if (!gbImportLib && !gbMSComp && (giArch == ARCH_ARM) && pexp->strTarget.buf &&
+	       ScanToken(pexp->strTarget.buf, '.')) {
+	/* lld sets the Thumb bit on an ARM forwarder whose name is also defined in the
+	 * module, unless it is DATA */
 	fprintf(fileDest, " DATA");
     }
 
@@ -742,13 +1011,72 @@ int OutputLine_def(FILE *fileDest, EXPORT *pexp)
     return 1;
 }
 
-void Fatalv(const char *filename,
-	    unsigned nLine,
-	    const char *pcLine,
-	    const char *pc,
-	    size_t errorlen,
-	    const char *format,
-	    va_list argptr)
+void PrintNameOrImpName(FILE *fileDest, EXPORT *pexp, PSTRING pstr, int fDeco, int fImp)
+{
+    if (fImp) {
+	fprintf(fileDest, "__imp_");
+    }
+
+    PrintName(fileDest, pexp, pstr, fDeco);
+}
+
+void OutputAlias(FILE *fileDest, EXPORT *pexp, int fImp)
+{
+    if ((giArch == ARCH_ARM) || (giArch == ARCH_ARM64) || (giArch == ARCH_ARM64EC)) {
+	fprintf(fileDest, "    IMPORT ");
+	PrintNameOrImpName(fileDest, pexp, &pexp->strName, 1, fImp);
+	fprintf(fileDest, ", WEAK ");
+	PrintNameOrImpName(fileDest, pexp, &pexp->strTarget, 1, fImp);
+	fprintf(fileDest, "\n");
+    } else {
+	fprintf(fileDest, "    EXTERN ");
+	PrintNameOrImpName(fileDest, pexp, &pexp->strTarget, 1, fImp);
+	fprintf(fileDest, ":PROC\n    ALIAS <");
+	PrintNameOrImpName(fileDest, pexp, &pexp->strName, 1, fImp);
+	fprintf(fileDest, "> = <");
+	PrintNameOrImpName(fileDest, pexp, &pexp->strTarget, 1, fImp);
+	fprintf(fileDest, ">\n");
+    }
+}
+
+int OutputLine_implib_asm(FILE *fileDest, EXPORT *pexp)
+{
+    if ((pexp->uFlags & FL_IMPSYM) == 0) {
+	return 1;
+    }
+
+    OutputAlias(fileDest, pexp, 0);
+    OutputAlias(fileDest, pexp, 1);
+
+    return 1;
+}
+
+void OutputLine_import_alias(FILE *fileDest, EXPORT *pexp)
+{
+    PSTRING PublicName;
+
+    if ((pexp->uFlags & (FL_PRIVATE | FL_NONAME)) || !pexp->strTarget.buf ||
+	(pexp->nCallingConvention != CC_STDCALL &&
+	 pexp->nCallingConvention != CC_FASTCALL) ||
+	(pexp->strName.buf[0] == '?'))
+	return;
+
+    PublicName = pexp->strExportName.len ? &pexp->strExportName : &pexp->strName;
+    if (!IsPlainCName(PublicName))
+	return;
+
+    /*
+     * llvm-dlltool reads this as a decorated import symbol that is satisfied
+     * by the undecorated export of the DLL. This supplies the @N suffix that
+     * lld cannot infer for forwarded exports.
+     */
+    fprintf(fileDest, " %s%.*s@%d == %.*s\n",
+	    pexp->nCallingConvention == CC_FASTCALL ? "@" : "", PublicName->len,
+	    PublicName->buf, pexp->nStackBytes, PublicName->len, PublicName->buf);
+}
+
+void Fatalv(const char *filename, unsigned nLine, const char *pcLine, const char *pc,
+	    size_t errorlen, const char *format, va_list argptr)
 {
     unsigned i, errorpos, len;
     const char *pcLineEnd;
@@ -786,12 +1114,8 @@ void Fatalv(const char *filename,
     exit(-1);
 }
 
-void Fatal(const char *filename,
-	   unsigned nLine,
-	   const char *pcLine,
-	   const char *pc,
-	   size_t errorlen,
-	   const char *format, ...)
+void Fatal(const char *filename, unsigned nLine, const char *pcLine, const char *pc,
+	   size_t errorlen, const char *format, ...)
 {
     va_list argptr;
 
@@ -814,16 +1138,14 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
     //fprintf(stderr, "info: line %d, pcStart:'%.30s'\n", nLine, pcStart);
 
     /* Count the lines */
-    for (cLines = 1, pcLine = pcStart; *pcLine;
-	 pcLine = NextLine(pcLine), cLines++) {
+    for (cLines = 1, pcLine = pcStart; *pcLine; pcLine = NextLine(pcLine), cLines++) {
 	/* Nothing */
     }
 
     /* Allocate an array of EXPORT structures */
     pexports = malloc(cLines * sizeof(EXPORT));
     if (pexports == NULL) {
-	fprintf(stderr,
-		"ERROR: %s: failed to allocate EXPORT array of %u elements\n",
+	fprintf(stderr, "ERROR: %s: failed to allocate EXPORT array of %u elements\n",
 		pszSourceFileName, cLines);
 	return NULL;
     }
@@ -836,6 +1158,8 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 
 	exp.strName.buf = NULL;
 	exp.strName.len = 0;
+	exp.strExportName.buf = NULL;
+	exp.strExportName.len = 0;
 	exp.strTarget.buf = NULL;
 	exp.strTarget.len = 0;
 	exp.nArgCount = 0;
@@ -881,14 +1205,12 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	    if (!gbImportLib)
 		exp.uFlags |= FL_ORDINAL;
 	} else {
-	    Fatal(pszSourceFileName, nLine, pcLine, pc, 0,
-		  "Expected '@' or ordinal");
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 0, "Expected '@' or ordinal");
 	}
 
 	/* Go to next token (type) */
 	if (!(pc = NextToken(pc))) {
-	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1,
-		  "Unexpected end of line");
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1, "Unexpected end of line");
 	}
 
 	//fprintf(stderr, "info: Token:'%.*s'\n", TokenLength(pc), pc);
@@ -896,8 +1218,7 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	/* Now we should get the type */
 	if (CompareToken(pc, "stdcall")) {
 	    exp.nCallingConvention = CC_STDCALL;
-	} else if (CompareToken(pc, "cdecl") ||
-		   CompareToken(pc, "varargs")) {
+	} else if (CompareToken(pc, "cdecl") || CompareToken(pc, "varargs")) {
 	    exp.nCallingConvention = CC_CDECL;
 	} else if (CompareToken(pc, "fastcall")) {
 	    exp.nCallingConvention = CC_FASTCALL;
@@ -908,14 +1229,12 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	} else if (CompareToken(pc, "stub")) {
 	    exp.nCallingConvention = CC_STUB;
 	} else {
-	    Fatal(pszSourceFileName, nLine, pcLine, pc, 0,
-		  "Invalid calling convention");
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 0, "Invalid calling convention");
 	}
 
 	/* Go to next token (options or name) */
 	if (!(pc = NextToken(pc))) {
-	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1,
-		  "Unexpected end of line");
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1, "Unexpected end of line");
 	}
 
 	/* Handle options */
@@ -928,9 +1247,23 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 
 		/* Look if we are included */
 		do {
+		    int negated = 0, match = 0;
+
 		    pc++;
+
+		    /* Check for negated case */
+		    if (*pc == '!') {
+			negated = 1;
+		    pc++;
+		    }
+
 		    if (CompareToken(pc, pszArchString) ||
-			CompareToken(pc, pszArchString2)) {
+			CompareToken(pc, pszArchString2) ||
+			((giArch == ARCH_ARM64EC) && CompareToken(pc, "arm64"))) {
+			match = 1;
+		    }
+
+		    if (match != negated) {
 			included = 1;
 		    }
 
@@ -974,20 +1307,15 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 
 		    /* Check for degenerate range */
 		    if (version > endversion) {
-			Fatal(pszSourceFileName,
-			      nLine,
-			      pcLine,
-			      pcVersionStart,
-			      pc - pcVersionStart,
-			      "Invalid version range");
+			Fatal(pszSourceFileName, nLine, pcLine, pcVersionStart,
+			      pc - pcVersionStart, "Invalid version range");
 		    }
 
 		    exp.nStartVersion = version;
 		    exp.nEndVersion = endversion;
 
 		    /* Now compare the range with our version */
-		    if ((guOsVersion >= version) &&
-			(guOsVersion <= endversion)) {
+		    if ((guOsVersion >= version) && (guOsVersion <= endversion)) {
 			exp.bVersionIncluded = 1;
 		    }
 
@@ -996,10 +1324,18 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 			pc++;
 
 		} while (*pc == ',');
+	    } else if (CompareToken(pc, "-dbg")) {
+		if (!gbDbgExports) {
+		    included = 0;
+		}
 	    } else if (CompareToken(pc, "-private")) {
 		exp.uFlags |= FL_PRIVATE;
 	    } else if (CompareToken(pc, "-noname")) {
 		exp.uFlags |= FL_ORDINAL | FL_NONAME;
+	    } else if (CompareToken(pc, "-impsym")) {
+		exp.uFlags |= FL_IMPSYM;
+	    } else if (CompareToken(pc, "-impdata")) {
+		exp.uFlags |= FL_IMPDATA;
 	    } else if (CompareToken(pc, "-ordinal")) {
 		exp.uFlags |= FL_ORDINAL;
 		/* GCC doesn't automatically import by ordinal if an ordinal
@@ -1008,15 +1344,20 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 		    exp.uFlags |= FL_NONAME;
 	    } else if (CompareToken(pc, "-stub")) {
 		exp.uFlags |= FL_STUB;
+	    } else if (CompareToken(pc, "-thunk")) {
+		exp.uFlags |= FL_THUNK;
 	    } else if (CompareToken(pc, "-norelay")) {
 		exp.uFlags |= FL_NORELAY;
 	    } else if (CompareToken(pc, "-ret64")) {
 		exp.uFlags |= FL_RET64;
 	    } else if (CompareToken(pc, "-register")) {
 		exp.uFlags |= FL_REGISTER;
+	    } else if (CompareToken(pc, "-constant")) {
+		exp.uFlags |= FL_CONSTANT;
+	    } else if (CompareToken(pc, "-import")) {
+		/* The export is imported from an import library. Ignored. */
 	    } else {
-		fprintf(stdout,
-			"INFO: %s line %d: Ignored option: '%.*s'\n",
+		fprintf(stdout, "INFO: %s line %d: Ignored option: '%.*s'\n",
 			pszSourceFileName, nLine, TokenLength(pc), pc);
 	    }
 
@@ -1033,6 +1374,7 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	/* Get name */
 	exp.strName.buf = pc;
 	exp.strName.len = TokenLength(pc);
+	exp.strExportName = exp.strName;
 	//DbgPrint("Got name: '%.*s'\n", exp.strName.len, exp.strName.buf);
 
 	/* Check for autoname */
@@ -1043,19 +1385,17 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	/* Handle parameters */
 	exp.nStackBytes = 0;
 	pc = NextToken(pc);
-	/* Extern can't have parameters, and it's optional to provide ones for stubs. All other exports must have them */
-	if (!pc
-	    && (exp.nCallingConvention != CC_EXTERN
-		&& exp.nCallingConvention != CC_STUB)) {
-	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1,
-		  "Unexpected end of line");
+	/* Extern can't have parameters, and it's optional to provide ones for stubs. All
+	 * other exports must have them */
+	if (!pc &&
+	    (exp.nCallingConvention != CC_EXTERN && exp.nCallingConvention != CC_STUB)) {
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1, "Unexpected end of line");
 	}
 
 	if (pc && (exp.nCallingConvention != CC_EXTERN)) {
 	    /* Verify syntax */
 	    if (*pc++ != '(') {
-		Fatal(pszSourceFileName, nLine, pcLine, pc - 1, 0,
-		      "Expected '('");
+		Fatal(pszSourceFileName, nLine, pcLine, pc - 1, 0, "Expected '('");
 	    }
 
 	    /* Skip whitespaces */
@@ -1089,8 +1429,7 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 		    exp.nStackBytes += 4;
 		    exp.anArgs[exp.nArgCount] = ARG_FLOAT;
 		} else {
-		    Fatal(pszSourceFileName, nLine, pcLine, pc, 0,
-			  "Unrecognized type");
+		    Fatal(pszSourceFileName, nLine, pcLine, pc, 0, "Unrecognized type");
 		}
 
 		exp.nArgCount++;
@@ -1104,8 +1443,7 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 
 	    /* Check syntax */
 	    if (*pc++ != ')') {
-		Fatal(pszSourceFileName, nLine, pcLine, pc - 1, 0,
-		      "Expected ')'");
+		Fatal(pszSourceFileName, nLine, pcLine, pc - 1, 0, "Expected ')'");
 	    }
 
 	    /* Go to next token */
@@ -1126,7 +1464,8 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 		//
 	    } else {
 		/* Check for stdcall name */
-		const char *p = ScanToken(exp.strName.buf, '@');
+		const char *p = exp.strName.len > 1 ? ScanToken(exp.strName.buf, '@') :
+						      NULL;
 		if (p && (p - exp.strName.buf < exp.strName.len)) {
 		    int i;
 
@@ -1164,10 +1503,51 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	    exp.strTarget.len = 0;
 	}
 
+	/* GNU ld 2.45 no longer resolves an undecorated stub export to an
+	 * earlier stdcall stub with the same base name. Preserve the plain
+	 * export name, but redirect it to the decorated implementation. */
+	if ((giArch == ARCH_X86) && !gbMSComp && !gbImportLib &&
+	    (exp.nCallingConvention == CC_STUB) && !exp.strTarget.buf) {
+	    for (i = 0; i < *cExports; i++) {
+		EXPORT *previous = &pexports[i];
+
+		if (!(previous->uFlags & FL_STUB) ||
+		    ((previous->nCallingConvention != CC_STDCALL) &&
+		     (previous->nCallingConvention != CC_FASTCALL)))
+		    continue;
+
+		if ((previous->strName.len == exp.strName.len) &&
+		    !memcmp(previous->strName.buf, exp.strName.buf, exp.strName.len)) {
+		    exp.nCallingConvention = previous->nCallingConvention;
+		    exp.nStackBytes = previous->nStackBytes;
+		    exp.uFlags |= FL_STUB;
+		    break;
+		}
+	    }
+	}
+
 	/* Check for no-name without ordinal */
 	if ((exp.uFlags & FL_ORDINAL) && (exp.nOrdinal == -1)) {
 	    Fatal(pszSourceFileName, nLine, pcLine, pc, 0,
 		  "Ordinal export without ordinal");
+	}
+
+	/* Check for import symbol without target */
+	if ((exp.uFlags & FL_IMPSYM) && (exp.strTarget.buf == NULL)) {
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1,
+		  "Import symbol without target");
+	}
+
+	if ((exp.uFlags & FL_THUNK) &&
+	    ((exp.strTarget.buf == NULL) || !ScanToken(exp.strTarget.buf, '.') ||
+	     IsSeparator(ScanToken(exp.strTarget.buf, '.')[1]) ||
+	     ScanToken(exp.strTarget.buf, '#') ||
+	     ((exp.nCallingConvention != CC_STDCALL) &&
+	      (exp.nCallingConvention != CC_CDECL)) ||
+	     (exp.uFlags & (FL_STUB | FL_IMPSYM)))) {
+	    Fatal(pszSourceFileName, nLine, pcLine, pc, 1,
+		  "Thunk export needs a stdcall or cdecl function forwarded by name to "
+		  "another DLL");
 	}
 
 	/*
@@ -1176,30 +1556,33 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	 */
 	if (!gbMSComp) {
 	    /* Check whether the current export is not PRIVATE, or has an ordinal */
-	    int bIsNotPrivate = (!gbNotPrivateNoWarn
-				 && /*gbImportLib && */
-				 !(exp.uFlags & FL_PRIVATE));
-	    int bHasOrdinal = (exp.uFlags & FL_ORDINAL);
+	    int bIsNotPrivate = (!gbNotPrivateNoWarn &&
+				 /*gbImportLib &&*/ !(exp.uFlags & FL_PRIVATE));
+	    int bHasOrdinal = (exp.uFlags & FL_ORDINAL) &&
+			      (gbImportLib || (exp.uFlags & FL_NONAME));
 
-	    /* Check whether the current export is an OLE export, in case any of these tests pass */
+	    /* Check whether the current export is an OLE export, in case any of these
+	     * tests pass */
 	    if (bIsNotPrivate || bHasOrdinal) {
 		for (i = 0; i < ARRAYSIZE(astrOlePrivateExports); ++i) {
-		    if (strlen(astrOlePrivateExports[i]) == exp.strName.len
-			&& strncmp(exp.strName.buf,
-				   astrOlePrivateExports[i],
+		    if (strlen(astrOlePrivateExports[i]) == exp.strName.len &&
+			strncmp(exp.strName.buf, astrOlePrivateExports[i],
 				   exp.strName.len) == 0) {
-			/* The current export is an OLE export: display the corresponding warning */
+			/* The current export is an OLE export: display the corresponding
+			 * warning */
 			if (bIsNotPrivate) {
 			    fprintf(stderr,
-				    "WARNING: %s line %d: Exported symbol '%.*s' should be PRIVATE\n",
-				    pszSourceFileName, nLine,
-				    exp.strName.len, exp.strName.buf);
+				    "WARNING: %s line %d: Exported symbol '%.*s' should "
+				    "be PRIVATE\n",
+				    pszSourceFileName, nLine, exp.strName.len,
+				    exp.strName.buf);
 			}
 			if (bHasOrdinal) {
 			    fprintf(stderr,
-				    "WARNING: %s line %d: exported symbol '%.*s' should not be assigned an ordinal\n",
-				    pszSourceFileName, nLine,
-				    exp.strName.len, exp.strName.buf);
+				    "WARNING: %s line %d: exported symbol '%.*s' should "
+				    "not be assigned an ordinal\n",
+				    pszSourceFileName, nLine, exp.strName.len,
+				    exp.strName.buf);
 			}
 			break;
 		    }
@@ -1219,32 +1602,49 @@ int ApplyOrdinals(EXPORT *pexports, unsigned cExports)
 {
     unsigned short i, j;
     char *used;
+    unsigned short firstOrdinal = 0xFFFF, firstIndex = 0;
 
     /* Allocate a table to mark used ordinals */
     used = malloc(65536);
     if (used == NULL) {
-	fprintf(stderr,
-		"Failed to allocate memory for ordinal use table\n");
+	fprintf(stderr, "Failed to allocate memory for ordinal use table\n");
 	return -1;
     }
     memset(used, 0, 65536);
 
     /* Pass 1: mark the ordinals that are already used */
     for (i = 0; i < cExports; i++) {
-	if (pexports[i].uFlags & FL_ORDINAL) {
+	if ((pexports[i].uFlags & FL_ORDINAL) && pexports[i].bVersionIncluded) {
 	    if (used[pexports[i].nOrdinal] != 0) {
-		fprintf(stderr, "Found duplicate ordinal: %u\n",
-			pexports[i].nOrdinal);
+		fprintf(stderr, "Found duplicate ordinal: %u\n", pexports[i].nOrdinal);
+		free(used);
 		return -1;
 	    }
 	    used[pexports[i].nOrdinal] = 1;
+	    if (pexports[i].nOrdinal < firstOrdinal) {
+		firstOrdinal = pexports[i].nOrdinal;
+		firstIndex = i;
+	    }
 	}
     }
 
+    for (i = 0; i < cExports; i++) {
+	if ((pexports[i].uFlags & FL_ORDINAL) && !pexports[i].bVersionIncluded)
+	    used[pexports[i].nOrdinal] = 1;
+    }
+
+    /* Check if we found an ordinal and it's larger than it's index */
+    if ((firstOrdinal != 0xFFFF) && (firstOrdinal > firstIndex)) {
+	/* We did. Calculate an appropriate starting ordinal. */
+	firstOrdinal -= firstIndex;
+    } else {
+	/* We didn't, so start with 1 */
+	firstOrdinal = 1;
+    }
+
     /* Pass 2: apply available ordinals */
-    for (i = 0, j = 1; i < cExports; i++) {
-	if ((pexports[i].uFlags & FL_ORDINAL) == 0
-	    && pexports[i].bVersionIncluded) {
+    for (i = 0, j = firstOrdinal; i < cExports; i++) {
+	if ((pexports[i].uFlags & FL_ORDINAL) == 0 && pexports[i].bVersionIncluded) {
 	    while (used[j] != 0)
 		j++;
 
@@ -1265,19 +1665,32 @@ void usage(void)
 	   "  -l=<file>               generate an asm lib stub\n"
 	   "  -d=<file>               generate a def file\n"
 	   "  -s=<file>               generate a stub file\n"
+	   "  -i=<file>               generate an import alias file\n"
 	   "  --ms                    MSVC compatibility\n"
+	   "  --dbg                   Enable debug exports\n"
 	   "  -n=<name>               name of the dll\n"
+	   "  --version=<version>     Sets the version to create exports for\n"
 	   "  --implib                generate a def file for an import library\n"
-	   "  --no-private-warnings   suppress warnings about symbols that should be -private\n"
-	   "  -a=<arch>               set architecture to <arch> (i386, x86_64, arm)\n"
-	   "  --with-tracing          generate wine-like \"+relay\" trace trampolines (needs -s)\n");
+	   "  --import-aliases        generate decorated aliases for forwarded "
+	   "stdcall/fastcall exports\n"
+	   "  --thunk-imports         with --implib, list only the aliases -thunk "
+	   "exports of other DLLs import\n"
+	   "  --forward-resolution    with --implib, list only the private and data "
+	   "exports, as code\n"
+	   "  --no-private-warnings   suppress warnings about symbols that should be "
+	   "-private\n"
+	   "  -a=<arch>               set architecture to <arch> (i386, x86_64, arm, "
+	   "arm64, arm64ec, riscv64)\n"
+	   "  --with-tracing          generate wine-like \"+relay\" trace trampolines "
+	   "(needs -s)\n");
 }
 
 int main(int argc, char *argv[])
 {
     size_t nFileSize;
-    char *pszSource, *pszDefFileName = NULL, *pszStubFileName =
-	NULL, *pszLibStubName = NULL;
+    char *pszSource, *pszDefFileName = NULL, *pszStubFileName = NULL,
+		     *pszLibStubName = NULL;
+    char *pszImpLibAliasFileName = NULL;
     const char *pszVersionOption = "--version=0x";
     char achDllName[40];
     FILE *file;
@@ -1301,24 +1714,30 @@ int main(int argc, char *argv[])
 	    pszLibStubName = argv[i] + 3;
 	} else if (argv[i][1] == 's' && argv[i][2] == '=') {
 	    pszStubFileName = argv[i] + 3;
+	} else if (argv[i][1] == 'i' && argv[i][2] == '=') {
+	    pszImpLibAliasFileName = argv[i] + 3;
 	} else if (argv[i][1] == 'n' && argv[i][2] == '=') {
 	    pszDllName = argv[i] + 3;
-	} else
-	    if (strncasecmp
-		(argv[i], pszVersionOption,
-		 strlen(pszVersionOption)) == 0) {
-		guOsVersion =
-		    strtoul(argv[i] + strlen(pszVersionOption), NULL, 16);
+	} else if (strncasecmp(argv[i], pszVersionOption, strlen(pszVersionOption)) ==
+		   0) {
+	    guOsVersion = strtoul(argv[i] + strlen(pszVersionOption), NULL, 16);
+	} else if (strcasecmp(argv[i], "--thunk-imports") == 0) {
+	    gbThunkImports = 1;
+	} else if (strcasecmp(argv[i], "--import-aliases") == 0) {
+	    gbImportAliases = 1;
 	    } else if (strcasecmp(argv[i], "--implib") == 0) {
 		gbImportLib = 1;
+	} else if (strcasecmp(argv[i], "--forward-resolution") == 0) {
+	    gbForwardResolution = 1;
 	    } else if (strcasecmp(argv[i], "--ms") == 0) {
 		gbMSComp = 1;
+	} else if (strcasecmp(argv[i], "--dbg") == 0) {
+	    gbDbgExports = 1;
 	    } else if (strcasecmp(argv[i], "--no-private-warnings") == 0) {
 		gbNotPrivateNoWarn = 1;
 	    } else if (strcasecmp(argv[i], "--with-tracing") == 0) {
 		if (!pszStubFileName) {
-		    fprintf(stderr,
-			    "Error: cannot use --with-tracing without -s option.\n");
+		fprintf(stderr, "Error: cannot use --with-tracing without -s option.\n");
 		    return -1;
 		}
 		gbTracing = 1;
@@ -1345,10 +1764,15 @@ int main(int argc, char *argv[])
 	giArch = ARCH_ARM;
     else if (strcasecmp(pszArchString, "arm64") == 0)
 	giArch = ARCH_ARM64;
+    else if (strcasecmp(pszArchString, "arm64ec") == 0)
+	giArch = ARCH_ARM64EC;
+    else if (strcasecmp(pszArchString, "riscv64") == 0)
+	giArch = ARCH_RISCV64;
     else if (strcasecmp(pszArchString, "ppc") == 0)
 	giArch = ARCH_PPC;
 
-    if ((giArch == ARCH_AMD64) || (giArch == ARCH_IA64) || (giArch == ARCH_ARM64)) {
+    if ((giArch == ARCH_AMD64) || (giArch == ARCH_IA64) || (giArch == ARCH_ARM64) ||
+	(giArch == ARCH_ARM64EC) || (giArch == ARCH_RISCV64)) {
 	pszArchString2 = "win64";
     } else
 	pszArchString2 = "win32";
@@ -1381,8 +1805,7 @@ int main(int argc, char *argv[])
     pszSourceFileName = argv[i];
     file = fopen(pszSourceFileName, "r");
     if (!file) {
-	fprintf(stderr, "error: could not open file %s\n",
-		pszSourceFileName);
+	fprintf(stderr, "error: could not open file %s\n", pszSourceFileName);
 	return -3;
     }
 
@@ -1411,27 +1834,28 @@ int main(int argc, char *argv[])
 	return -1;
     }
 
-    if (!gbMSComp) {
 	if (ApplyOrdinals(pexports, cExports) < 0) {
 	    fprintf(stderr, "error: could not apply ordinals!\n");
 	    return -1;
 	}
-    }
 
     if (pszDefFileName) {
 	/* Open output file */
 	file = fopen(pszDefFileName, "w");
 	if (!file) {
-	    fprintf(stderr, "error: could not open output file %s\n",
-		    argv[i + 1]);
+	    fprintf(stderr, "error: could not open output file %s\n", pszDefFileName);
 	    return -5;
 	}
 
 	OutputHeader_def(file, pszDllName);
 
 	for (i = 0; i < cExports; i++) {
-	    if (pexports[i].bVersionIncluded)
+	    if (pexports[i].bVersionIncluded) {
+		if (gbImportAliases)
+		    OutputLine_import_alias(file, &pexports[i]);
+		else
 		OutputLine_def(file, &pexports[i]);
+	}
 	}
 
 	fclose(file);
@@ -1441,15 +1865,14 @@ int main(int argc, char *argv[])
 	/* Open output file */
 	file = fopen(pszStubFileName, "w");
 	if (!file) {
-	    fprintf(stderr, "error: could not open output file %s\n",
-		    argv[i + 1]);
+	    fprintf(stderr, "error: could not open output file %s\n", pszStubFileName);
 	    return -5;
 	}
 
 	OutputHeader_stub(file);
 
 	for (i = 0; i < cExports; i++) {
-	    if (pexports[i].bVersionIncluded)
+	    if (pexports[i].bVersionIncluded && !IsDuplicateStub(pexports, i))
 		OutputLine_stub(file, &pexports[i]);
 	}
 
@@ -1460,8 +1883,27 @@ int main(int argc, char *argv[])
 	/* Open output file */
 	file = fopen(pszLibStubName, "w");
 	if (!file) {
+	    fprintf(stderr, "error: could not open output file %s\n", pszLibStubName);
+	    return -5;
+	}
+
+	OutputHeader_asmstub(file, pszDllName);
+
+	for (i = 0; i < cExports; i++) {
+	    if (pexports[i].bVersionIncluded && !IsDuplicateAsmStub(pexports, i))
+		OutputLine_asmstub(file, &pexports[i]);
+	}
+
+	fprintf(file, "\n    END\n");
+	fclose(file);
+    }
+
+    if (pszImpLibAliasFileName) {
+	/* Open output file */
+	file = fopen(pszImpLibAliasFileName, "w");
+	if (!file) {
 	    fprintf(stderr, "error: could not open output file %s\n",
-		    argv[i + 1]);
+		    pszImpLibAliasFileName);
 	    return -5;
 	}
 
@@ -1469,7 +1911,7 @@ int main(int argc, char *argv[])
 
 	for (i = 0; i < cExports; i++) {
 	    if (pexports[i].bVersionIncluded)
-		OutputLine_asmstub(file, &pexports[i]);
+		OutputLine_implib_asm(file, &pexports[i]);
 	}
 
 	fprintf(file, "\n    END\n");
