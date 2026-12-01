@@ -1,5 +1,5 @@
 /*
- * Inspired by NeptuneOS file sdk/include/version.rc
+ * Inspired by ReactOS file sdk/include/version.rc
  *
  * Most version components are set to reasonable defaults here.
  *
@@ -44,7 +44,7 @@
 #define NEPTUNEOS_DEFAULT_STR_COMPANY_NAME    "Neptune OS Project"
 #define NEPTUNEOS_DEFAULT_STR_DESCRIPTION     "Neptune OS Core Component"
 #define NEPTUNEOS_DEFAULT_STR_INTERNAL_NAME   ""
-#define NEPTUNEOS_DEFAULT_STR_LEGAL_COPYRIGHT "(C) 2020-2024 Dr. Chang Liu, PhD."
+#define NEPTUNEOS_DEFAULT_STR_LEGAL_COPYRIGHT "(C) 2020-2027 Dr. Chang Liu, PhD."
 #define NEPTUNEOS_DEFAULT_STR_PRODUCT_NAME    "Neptune OS"
 
 /* Set defaults for everything, unless overridden */

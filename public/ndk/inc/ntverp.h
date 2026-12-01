@@ -118,3 +118,5 @@
 #define VER_FILEFLAGS                       (VER_PRERELEASE |	\
                                              VER_DEBUG |	\
                                              VER_PRIVATE)
+
+#define COPYRIGHT_YEAR "2027"

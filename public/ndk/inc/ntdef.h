@@ -202,52 +202,6 @@ typedef struct _OBJECT_ATTRIBUTES_ANSI {
 } OBJECT_ATTRIBUTES_ANSI, *POBJECT_ATTRIBUTES_ANSI;
 
 /*
- * Returns the size of a field in a structure of the given type.
- */
-#define RTL_FIELD_SIZE(Type, Field) (sizeof(((Type *)0)->Field))
-
-/*
- * Returns the size of a structure of given type up through and including the given field.
- */
-#define RTL_SIZEOF_THROUGH_FIELD(Type, Field)			\
-    (FIELD_OFFSET(Type, Field) + RTL_FIELD_SIZE(Type, Field))
-
-/*
- * Returns TRUE if the Field offset of a given Struct does not exceed Size
- */
-#define RTL_CONTAINS_FIELD(Struct, Size, Field)				\
-    ((((PCHAR)(&(Struct)->Field)) + sizeof((Struct)->Field)) <= (((PCHAR)(Struct))+(Size)))
-
-/*
- * Additional Helper Macros
- */
-#define RTL_FIELD_TYPE(type, field)	(((type*)0)->field)
-#define RTL_BITS_OF(sizeOfArg)		(sizeof(sizeOfArg) * 8)
-#define RTL_BITS_OF_FIELD(type, field)	(RTL_BITS_OF(RTL_FIELD_TYPE(type, field)))
-
-#ifdef __GNUC__
-#define RTL_NUMBER_OF(A)						\
-    (({ int CheckArrayType[__builtin_types_compatible_p(typeof(A),	\
-		    typeof(&A[0])) ? -1 : 1];				\
-	    (void)CheckArrayType; }),					\
-	(sizeof(A)/sizeof((A)[0])))
-#elif defined(__cplusplus)
-extern "C++" {
-    template <typename T, size_t N>
-    static char (&SAFE_RTL_NUMBER_OF(T (&)[N]))[N];
-}
-#define RTL_NUMBER_OF(A)	sizeof(SAFE_RTL_NUMBER_OF(A))
-#else
-#define RTL_NUMBER_OF(A)	(sizeof(A)/sizeof((A)[0]))
-#endif
-
-#define ARRAYSIZE(A)		RTL_NUMBER_OF(A)
-#define _ARRAYSIZE(A)		(sizeof(A)/sizeof((A)[0]))
-
-#define RTL_NUMBER_OF_FIELD(type, field)		\
-    (RTL_NUMBER_OF(RTL_FIELD_TYPE(type, field)))
-
-/*
  * Alignment macros
  */
 #define ALIGN_DOWN_BY(addr, align)			\

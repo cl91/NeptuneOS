@@ -1,6 +1,7 @@
 # Default architecture and build type
 ARCH=i386
 DEFAULT_PLATFORM=pc99
+DEFAULT_LANGUAGE=EN_US
 BUILD_TYPE=Debug
 TOOLCHAIN=llvm
 STRIP=llvm-strip
@@ -64,6 +65,7 @@ else
 fi
 
 PLATFORM=${PLATFORM:=$DEFAULT_PLATFORM}
+I18N_LANG=${I18N_LANG:=$DEFAULT_LANGUAGE}
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
 IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
@@ -115,6 +117,7 @@ cmake ../../private/ntos \
       -DKernelSel4Arch=${SEL4_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-elf.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DSANITIZED_SEL4_INCLUDE_DIR="${PWD}/../../sel4/libsel4/include" \
       -DSANITIZED_SEL4_ARCH_INCLUDE_DIR="${PWD}/../../sel4/libsel4/sel4_arch_include/${SEL4_ARCH}" \
       -DSEL4_GENERATED_HEADERS_DIR=${PWD} \
@@ -189,6 +192,7 @@ cmake ../../private/ntdll \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DSANITIZED_SEL4_INCLUDE_DIR="${PE_INC}/sel4_include" \
       -DSANITIZED_SEL4_ARCH_INCLUDE_DIR="${PE_INC}/sel4_arch_include" \
       -DSEL4_GENERATED_HEADERS_DIR="${PE_INC}" \
@@ -215,6 +219,7 @@ cmake ../../private/wdm \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DSANITIZED_SEL4_INCLUDE_DIR="${PE_INC}/sel4_include" \
       -DSANITIZED_SEL4_ARCH_INCLUDE_DIR="${PE_INC}/sel4_arch_include" \
       -DSEL4_GENERATED_HEADERS_DIR="${PE_INC}" \
@@ -248,6 +253,7 @@ cmake ../../private/ntpsx \
       -DKernelSel4Arch=${SEL4_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-elf.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DSANITIZED_SEL4_INCLUDE_DIR="${PE_INC}/sel4_include" \
       -DSANITIZED_SEL4_ARCH_INCLUDE_DIR="${PWD}/../../sel4/libsel4/sel4_arch_include/${SEL4_ARCH}" \
       -DSEL4_GENERATED_HEADERS_DIR="${PWD}/../ntos" \
@@ -269,6 +275,7 @@ cmake ../../drivers \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DNDK_LIB_PATH=${PWD}/../ndk_lib \
       -DDDK_LIB_PATH=${PWD}/../ddk_lib \
       -DSPEC2DEF_PATH=${SPEC2DEF_PATH} \
@@ -289,6 +296,7 @@ cmake ../../base \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DNDK_LIB_PATH=${PWD}/../ndk_lib \
       -DSPEC2DEF_PATH=${SPEC2DEF_PATH} \
       -DUTF16LE_PATH=${UTF16LE_PATH} \
@@ -311,7 +319,9 @@ cmake ../../win32 \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DNDK_LIB_PATH=${PWD}/../ndk_lib \
+      -DDDK_LIB_PATH=${PWD}/../ddk_lib \
       -DSPEC2DEF_PATH=${SPEC2DEF_PATH} \
       -DUTF16LE_PATH=${UTF16LE_PATH} \
       -DGIT_HEAD_SHA_SHORT="$(git rev-parse --short HEAD)" \
@@ -328,6 +338,7 @@ cmake ../../../posix/psxdll \
       -DTRIPLE=${ELF_TRIPLE} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-elf.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DNTPSX_LIB_PATH=${PWD}/../../ntpsx \
       -DRTLIB_PATH=${RTLIB} \
       -DGIT_HEAD_SHA_SHORT="$(git rev-parse --short HEAD)" \
@@ -345,6 +356,7 @@ cmake ../../../posix/psxss \
       -DMC_COMPILER_ARCH=${MC_COMPILER_ARCH} \
       -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-pe.cmake \
       -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+      -DI18N_LANG=${I18N_LANG} \
       -DNDK_LIB_PATH=${PWD}/../../ndk_lib \
       -DUTF16LE_PATH=${UTF16LE_PATH} \
       -DGIT_HEAD_SHA_SHORT="$(git rev-parse --short HEAD)" \
@@ -492,6 +504,7 @@ if [[ ${ARCH} == "arm64" ]]; then
 	  -DTRIPLE=${ELF_TRIPLE} \
 	  -DCMAKE_TOOLCHAIN_FILE=../../${TOOLCHAIN}-elf.cmake \
 	  -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+	  -DI18N_LANG=${I18N_LANG} \
 	  -DPLATFORM=${PLATFORM} \
 	  -DKernelDTBPath=$PWD/../ntos/kernel/kernel.dtb \
 	  -DHARDWARE_GEN_PATH=$PWD/../../sel4/tools/hardware_gen.py \
