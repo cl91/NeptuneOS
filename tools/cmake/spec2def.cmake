@@ -27,4 +27,36 @@ function(spec2def _dllname _spec_file _arch)
     )
 
     add_dependencies(${_dllname} spec2def_${_dllname})
+
+    if(_arch STREQUAL "i386")
+        # lld omits the @N suffix when making import symbols for forwarded
+        # stdcall exports. Provide decorated aliases from the spec metadata.
+        set(__import_alias_def
+            ${CMAKE_CURRENT_BINARY_DIR}/${_dllname}_import_aliases.def)
+        set(__import_alias_lib
+            ${CMAKE_CURRENT_BINARY_DIR}/${_dllname}_import_aliases.lib)
+
+        add_custom_command(
+            OUTPUT ${__import_alias_def} ${__import_alias_lib}
+            COMMAND ${SPEC2DEF_PATH} --ms
+                -n=${_dllname}$<TARGET_FILE_SUFFIX:${_dllname}>
+                -a=${_arch} --import-aliases
+                -d=${__import_alias_def}
+                ${CMAKE_CURRENT_SOURCE_DIR}/${_spec_file}
+            COMMAND ${CMAKE_DLLTOOL} -m i386
+                -d ${__import_alias_def}
+                -l ${__import_alias_lib}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${_spec_file} spec2def_${_dllname}
+            VERBATIM
+        )
+
+        add_custom_target(
+            spec2def_${_dllname}_import_aliases ALL
+            DEPENDS ${__import_alias_def} ${__import_alias_lib}
+        )
+
+        add_dependencies(${_dllname} spec2def_${_dllname}_import_aliases)
+        set_property(TARGET ${_dllname} APPEND PROPERTY
+            INTERFACE_LINK_LIBRARIES "${__import_alias_lib}")
+    endif()
 endfunction()
