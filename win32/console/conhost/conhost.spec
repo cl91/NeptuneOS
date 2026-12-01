@@ -1,0 +1,1 @@
+@ stdcall ConhostInitialize(ptr ptr)
