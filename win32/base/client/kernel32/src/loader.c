@@ -904,8 +904,8 @@ WINAPI DWORD LoadModule(LPCSTR lpModuleName, LPVOID lpParameterBlock)
 	return ERROR_FILE_NOT_FOUND;
 
     /* If not, try to open it */
-    Handle = CreateFile(lpModuleName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-			NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    Handle = CreateFileA(lpModuleName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			 NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 
     if (Handle != INVALID_HANDLE_VALUE) {
 	/* Opening file succeeded for some reason, close the handle and return file not

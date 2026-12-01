@@ -571,21 +571,6 @@ typedef VOID (*PTERMINATION_HANDLER)(BOOLEAN TerminationIsAbnormal,
 #define RTL_SEM_NOALIGNMENTFAULTEXCEPT  (SEM_NOALIGNMENTFAULTEXCEPT << 4)
 
 /*
- * Public Heap Flags
- */
-#define HEAP_NO_SERIALIZE                                   0x00000001
-#define HEAP_GROWABLE                                       0x00000002
-#define HEAP_GENERATE_EXCEPTIONS                            0x00000004
-#define HEAP_ZERO_MEMORY                                    0x00000008
-#define HEAP_REALLOC_IN_PLACE_ONLY                          0x00000010
-#define HEAP_TAIL_CHECKING_ENABLED                          0x00000020
-#define HEAP_FREE_CHECKING_ENABLED                          0x00000040
-#define HEAP_DISABLE_COALESCE_ON_FREE                       0x00000080
-#define HEAP_CREATE_ALIGN_16                                0x00010000
-#define HEAP_CREATE_ENABLE_TRACING                          0x00020000
-#define HEAP_CREATE_ENABLE_EXECUTE                          0x00040000
-
-/*
  * User-Defined Heap Flags and Classes
  */
 #define HEAP_SETTABLE_USER_VALUE                            0x00000100

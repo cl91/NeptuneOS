@@ -111,49 +111,6 @@ NTAPI NTSYSAPI CCHAR RtlFindMostSignificantBit(IN ULONGLONG Set);
 NTAPI NTSYSAPI CCHAR RtlFindLeastSignificantBit(IN ULONGLONG Set);
 
 /*
- * Memory functions
- */
-
-/*
- * VOID RtlMoveMemory(IN VOID UNALIGNED *Destination,
- *                    IN CONST VOID UNALIGNED *Source,
- *                    IN SIZE_T Length);
- */
-#define RtlMoveMemory(Destination, Source, Length)	\
-    memmove(Destination, Source, Length)
-
-/*
- * VOID RtlZeroMemory(IN VOID UNALIGNED *Destination,
- *                    IN SIZE_T Length)
- */
-#define RtlZeroMemory(Destination, Length)	\
-    memset(Destination, 0, Length)
-
-/*
- * VOID RtlCopyMemory(IN VOID UNALIGNED *Destination,
- *                    IN CONST VOID UNALIGNED *Source,
- *                    IN SIZE_T Length);
- */
-#define RtlCopyMemory(Destination, Source, Length)	\
-    memcpy(Destination, Source, Length)
-
-/*
- * BOOLEAN RtlEqualMemory(IN VOID UNALIGNED *Destination,
- *                        IN CONST VOID UNALIGNED *Source,
- *                        IN SIZE_T Length)
- */
-#define RtlEqualMemory(Destination, Source, Length)	\
-    (!memcmp(Destination, Source, Length))
-
-/*
- * VOID RtlFillMemory(IN VOID UNALIGNED *Destination,
- *                    IN SIZE_T Length,
- *                    IN UCHAR Fill);
- */
-#define RtlFillMemory(Destination, Length, Fill)	\
-    memset(Destination, Fill, Length)
-
-/*
  * RtlUshortByteSwap
  *
  * Swap the bytes of an unsigned short value.

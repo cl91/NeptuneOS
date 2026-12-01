@@ -1776,7 +1776,7 @@ WINAPI BOOL CreateProcessInternalW(IN HANDLE hUserToken, IN LPCWSTR lpApplicatio
     ULONG ResultSize;
     SIZE_T EnvironmentLength;
     PWCHAR QuotedCmdLine, CurrentDirectory;
-    PWCHAR NullBuffer, ScanString, NameBuffer, SearchPath, DebuggerCmdLine;
+    PWCHAR NullBuffer, ScanString, NameBuffer, SearchPathString, DebuggerCmdLine;
     ANSI_STRING AnsiEnv;
     UNICODE_STRING UnicodeEnv, PathName;
     BOOLEAN SearchRetry, QuotesNeeded, CmdLineIsAppName;
@@ -1845,7 +1845,7 @@ WINAPI BOOL CreateProcessInternalW(IN HANDLE hUserToken, IN LPCWSTR lpApplicatio
     /* Zero out initial parsing variables -- others are initialized later */
     DebuggerCmdLine = NULL;
     PathBuffer = NULL;
-    SearchPath = NULL;
+    SearchPathString = NULL;
     NullBuffer = NULL;
     FreeBuffer = NULL;
     NameBuffer = NULL;
@@ -2086,22 +2086,22 @@ AppNameRetry:
 	*NullBuffer = UNICODE_NULL;
 
 	/* New iteration -- free any existing saved path */
-	if (SearchPath) {
-	    RtlFreeHeap(RtlGetProcessHeap(), 0, SearchPath);
-	    SearchPath = NULL;
+	if (SearchPathString) {
+	    RtlFreeHeap(RtlGetProcessHeap(), 0, SearchPathString);
+	    SearchPathString = NULL;
 	}
 
 	/* Now compute the final EXE path based on the name */
-	SearchPath = BaseComputeProcessExePath((LPWSTR)lpApplicationName);
-	DPRINT("Search Path: %S\n", SearchPath);
-	if (!SearchPath) {
+	SearchPathString = BaseComputeProcessExePath((LPWSTR)lpApplicationName);
+	DPRINT("Search Path: %S\n", SearchPathString);
+	if (!SearchPathString) {
 	    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
 	    Result = FALSE;
 	    goto Quickie;
 	}
 
 	/* And search for the executable in the search path */
-	Length = SearchPathW(SearchPath, lpApplicationName, L".exe", MAX_PATH, NameBuffer,
+	Length = SearchPathW(SearchPathString, lpApplicationName, L".exe", MAX_PATH, NameBuffer,
 			     NULL);
 
 	/* Did we find it? */
@@ -3252,8 +3252,8 @@ Quickie:
     RtlFreeUnicodeString(&DebuggerString);
 
     /* Check if we ended up here with an allocated search path, and free it */
-    if (SearchPath)
-	RtlFreeHeap(RtlGetProcessHeap(), 0, SearchPath);
+    if (SearchPathString)
+	RtlFreeHeap(RtlGetProcessHeap(), 0, SearchPathString);
 
     /* Finally, return the API's result */
     return Result;

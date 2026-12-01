@@ -16,6 +16,16 @@
  */
 
 #include <k32.h>
+#undef LPMODULEENTRY32
+#undef LPPROCESSENTRY32
+#undef MODULEENTRY32
+#undef Module32First
+#undef Module32Next
+#undef PMODULEENTRY32
+#undef PPROCESSENTRY32
+#undef PROCESSENTRY32
+#undef Process32First
+#undef Process32Next
 
 /* INTERNAL DEFINITIONS *******************************************************/
 
