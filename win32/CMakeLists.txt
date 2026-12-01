@@ -39,10 +39,10 @@ set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} /C 65001")
 
 include(${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/spec2def.cmake)
 
-list(APPEND VALID_MODULE_TYPES native basedll win32cui win32gui win32dll win32ocx cpl)
+list(APPEND VALID_MODULE_TYPES native driver basedll win32cui win32gui win32dll win32ocx cpl)
 
 function(set_module_type MODULE TYPE)
-    cmake_parse_arguments(__module "UNICODE" "IMAGEBASE" "ENTRYPOINT" ${ARGN})
+    cmake_parse_arguments(__module "UNICODE;NTAPI" "IMAGEBASE;ENTRYPOINT" "" ${ARGN})
 
     if(__module_UNPARSED_ARGUMENTS)
         message(STATUS "set_module_type : unparsed arguments ${__module_UNPARSED_ARGUMENTS}, module : ${MODULE}")
@@ -54,15 +54,28 @@ function(set_module_type MODULE TYPE)
     endif()
 
     # For native targets and base win32 dlls, we add the NT headers and ntdll link library
-    if((${TYPE} STREQUAL native) OR (${TYPE} STREQUAL basedll))
+    if(__module_NTAPI OR (${TYPE} STREQUAL native) OR
+       (${TYPE} STREQUAL driver) OR (${TYPE} STREQUAL basedll))
 	target_include_directories(${MODULE} PRIVATE ${CMAKE_SOURCE_DIR}/../public/ndk/inc)
 	target_link_options(${MODULE} PRIVATE -nostdlib)
 	target_link_directories(${MODULE} PRIVATE ${NDK_LIB_PATH})
 	target_link_libraries(${MODULE} ntdll ntdllp)
     endif()
 
+    # For drivers we add the ddk headers and link library
+    if(${TYPE} STREQUAL driver)
+	target_include_directories(${MODULE} PRIVATE ${CMAKE_SOURCE_DIR}/../public/ddk/inc)
+	target_link_directories(${MODULE} PRIVATE ${DDK_LIB_PATH})
+	target_link_libraries(${MODULE} wdm)
+    endif()
+
+    # For win32 libraries and applications we add the base win32 dlls
+    if((${TYPE} STREQUAL win32cui) OR (${TYPE} STREQUAL win32gui) OR (${TYPE} STREQUAL win32dll))
+	target_link_libraries(${MODULE} kernel32)
+    endif()
+
     # Set subsystem.
-    if(${TYPE} STREQUAL native)
+    if((${TYPE} STREQUAL native) OR (${TYPE} STREQUAL driver))
 	target_link_options(${MODULE} PRIVATE -Wl,-subsystem:native)
     elseif(${TYPE} STREQUAL win32cui)
 	target_link_options(${MODULE} PRIVATE -Wl,-subsystem:console)
@@ -72,7 +85,8 @@ function(set_module_type MODULE TYPE)
     endif()
 
     # Set unicode definitions
-    if(__module_UNICODE)
+    if(__module_UNICODE OR (${TYPE} STREQUAL native) OR
+       (${TYPE} STREQUAL driver) OR (${TYPE} STREQUAL basedll))
         target_compile_definitions(${MODULE} PRIVATE UNICODE _UNICODE)
     endif()
 
@@ -81,6 +95,8 @@ function(set_module_type MODULE TYPE)
         set_entrypoint(${MODULE} ${__module_ENTRYPOINT})
     elseif((${TYPE} STREQUAL native) OR (${TYPE} STREQUAL basedll))
         set_entrypoint(${MODULE} DllMain 12)
+    elseif(${TYPE} STREQUAL driver)
+        set_entrypoint(${MODULE} DriverEntry)
     elseif(${TYPE} STREQUAL win32cui)
         if(__module_UNICODE)
             set_entrypoint(${MODULE} wmainCRTStartup)
@@ -111,6 +127,10 @@ function(set_module_type MODULE TYPE)
         endif()
     endif()
 
+    if(${TYPE} STREQUAL driver)
+        set_target_properties(${MODULE} PROPERTIES SUFFIX ".sys")
+    endif()
+
     if(${TYPE} STREQUAL win32ocx)
         set_target_properties(${MODULE} PROPERTIES SUFFIX ".ocx")
     endif()
@@ -123,5 +143,9 @@ function(set_module_type MODULE TYPE)
         --target=${TRIPLE} -fuse-ld=lld-link -Wl,-safeseh:no -Wl,-errorlimit:0)
 endfunction()
 
+function(add_rc_deps _target_rc)
+    set_source_files_properties(${_target_rc} PROPERTIES OBJECT_DEPENDS "${ARGN}")
+endfunction()
+
 add_subdirectory(base)
-add_subdirectory(shell)
+add_subdirectory(console)
