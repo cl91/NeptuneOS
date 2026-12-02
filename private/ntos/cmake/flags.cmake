@@ -27,19 +27,17 @@ add_compile_options(
     -fno-stack-protector
     -fno-asynchronous-unwind-tables
     -ftls-model=local-exec
+    # We disable FPU-related codegen for the NT Executive task in order to eliminate
+    # the overhead introduced by saving and restoring the FPU registers.
+    # TODO: Profile +fpu vs -fpu context switching cost.
+    -mgeneral-regs-only
     -Wno-incompatible-library-redeclaration
     -DGIT_HEAD_SHA_SHORT=\"${GIT_HEAD_SHA_SHORT}\"
     -D_NTOSKRNL_
 )
-# For i386 and amd64, we disable FPU-related codegen for the NT Executive task in order
-# to eliminate the overhead introduced by saving and restoring the FPU registers.
-# TODO: Profile +fpu vs -fpu context switching cost.
 if ("${Arch}" MATCHES "^(i386|amd64)$")
 add_compile_options(
     -mtls-direct-seg-refs
-    -msoft-float
-    -mno-sse
-    -mno-mmx
 )
 endif()
 
