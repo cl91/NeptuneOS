@@ -219,6 +219,7 @@ NTSTATUS PsCreateSystemThread(IN PSYSTEM_THREAD Thread,
     PspInitializeSystemThreadContext(Thread, &Context, EntryPoint);
     IF_ERR_GOTO(Fail, Status, KeSetThreadContext(Thread->TreeNode.Cap, &Context));
     IF_ERR_GOTO(Fail, Status, KeSetThreadPriority(Thread->TreeNode.Cap, PASSIVE_LEVEL));
+    IF_ERR_GOTO(Fail, Status, KeDisableFpuForThread(Thread->TreeNode.Cap));
     Thread->CurrentPriority = PASSIVE_LEVEL;
     if (!Suspended) {
 	IF_ERR_GOTO(Fail, Status, PspResumeThread(Thread->TreeNode.Cap));
