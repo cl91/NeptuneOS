@@ -393,6 +393,19 @@ static VOID KiRecordProcessorInformation()
 #endif
 }
 
+NTSTATUS KeDisableFpuForThread(IN MWORD ThreadCap)
+{
+    assert(ThreadCap != 0);
+    seL4_TCB_SetFlags_t Val = seL4_TCB_SetFlags(ThreadCap, 0, seL4_TCBFlag_fpuDisabled);
+
+    if (Val.error != 0) {
+	DbgTrace("seL4_TCB_SetFlags (flags %zx) failed for thread cap 0x%zx with error %d\n",
+		 Val.flags, ThreadCap, Val.error);
+	return SEL4_ERROR(Val.error);
+    }
+    return STATUS_SUCCESS;
+}
+
 #define OS_BANNER	"Neptune OS [Version " VER_PRODUCTVERSION_STRING "]"
 
 VOID KiInitializeSystem(seL4_BootInfo *BootInfo) {
@@ -412,6 +425,7 @@ VOID KiInitializeSystem(seL4_BootInfo *BootInfo) {
     KiRecordPhysicalMemoryInfo(BootInfo);
     ExInitSystemPhase0(BootInfo);
     HalDisplayString(OS_BANNER "    ");
+    BUGCHECK_IF_ERR(KeDisableFpuForThread(NTOS_TCB_CAP));
     BUGCHECK_IF_ERR(KiInitExecutiveServices());
     BUGCHECK_IF_ERR(KiInitBugCheck());
     BUGCHECK_IF_ERR(KiInitTimer());

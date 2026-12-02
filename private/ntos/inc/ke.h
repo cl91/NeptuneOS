@@ -1007,6 +1007,7 @@ extern ULONG KeProcessorRevision;
 extern ULONG KeFeatureBits;
 NTSTATUS KeSetThreadPriority(IN MWORD ThreadCap,
 			     IN THREAD_PRIORITY Priority);
+NTSTATUS KeDisableFpuForThread(IN MWORD ThreadCap);
 
 /* irq.c */
 NTSTATUS KeCreateIrqHandlerCapEx(IN OUT PIRQ_HANDLER IrqHandler,
