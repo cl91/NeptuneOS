@@ -1,7 +1,8 @@
 project(conhost C)
 
 add_library(conhost SHARED
-    conhost.c)
+    conhost.c
+    conhost.rc)
 target_include_directories(conhost PRIVATE ../inc)
 
 set_module_type(conhost native)

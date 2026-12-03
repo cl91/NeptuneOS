@@ -12,16 +12,15 @@ Abstract:
 
 --*/
 
-#include <ntddk.h>
+#include <nt.h>
 #include <ntddkbd.h>
 #include <conhost.h>
 
-#define CONHOST_TAG 'hnoC'
 #define CONHOST_KEYBOARD_BUFFER_SIZE 32
 
 static PCONHOST_OPERATIONS ConhostOperations;
 static PVOID ConhostHost;
-static PDEVICE_OBJECT ConhostKeyboardDevice;
+static HANDLE ConhostKeyboard;
 static BOOLEAN ConhostStopping;
 
 static NTAPI VOID ConhostInputLoop(VOID);
@@ -33,17 +32,27 @@ static VOID ConhostDelay(VOID)
     LARGE_INTEGER Delay;
 
     Delay.QuadPart = -1000000LL;
-    KeDelayExecutionThread(FALSE, &Delay);
+    NtDelayExecution(FALSE, &Delay);
 }
 
 static NTSTATUS ConhostOpenKeyboard(VOID)
 {
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\KeyboardClass0");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Keyboard;
+    NTSTATUS Status;
 
-    if (ConhostKeyboardDevice)
+    if (ConhostKeyboard)
 	return STATUS_SUCCESS;
-    return IoGetDeviceObjectPointer(&DeviceName, FILE_READ_DATA | SYNCHRONIZE,
-				    &ConhostKeyboardDevice);
+    InitializeObjectAttributes(&ObjectAttributes, &DeviceName, OBJ_CASE_INSENSITIVE, NULL,
+			       NULL);
+    Status = NtOpenFile(&Keyboard, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes,
+			&IoStatus, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    if (NT_SUCCESS(Status))
+	ConhostKeyboard = Keyboard;
+    return Status;
 }
 
 static VOID ConhostInjectCharacter(IN CHAR Character)
@@ -98,24 +107,15 @@ static VOID ConhostTranslateKey(IN PKEYBOARD_INPUT_DATA Input, IN OUT PBOOLEAN S
 static NTSTATUS ConhostReadKeyboard(VOID)
 {
     KEYBOARD_INPUT_DATA Input[CONHOST_KEYBOARD_BUFFER_SIZE];
-    LARGE_INTEGER Offset;
     IO_STATUS_BLOCK IoStatus;
-    KEVENT Event;
-    PIRP Irp;
     NTSTATUS Status;
     ULONG Count, Index;
     BOOLEAN Shifted = FALSE;
 
-    KeInitializeEvent(&Event, SynchronizationEvent, FALSE);
-    Offset.QuadPart = 0;
-    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, ConhostKeyboardDevice, Input,
-				       sizeof(Input), &Offset, &Event, &IoStatus);
-    if (!Irp)
-	return STATUS_INSUFFICIENT_RESOURCES;
-
-    Status = IoCallDriver(ConhostKeyboardDevice, Irp);
+    Status = NtReadFile(ConhostKeyboard, NULL, NULL, NULL, &IoStatus, Input,
+			sizeof(Input), NULL, NULL);
     if (Status == STATUS_PENDING) {
-	Status = KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+	Status = NtWaitForSingleObject(ConhostKeyboard, FALSE, NULL);
 	if (NT_SUCCESS(Status))
 	    Status = IoStatus.Status;
     }
@@ -153,8 +153,8 @@ static NTAPI VOID ConhostInputLoop(VOID)
 	}
 	Status = ConhostReadKeyboard();
 	if (!NT_SUCCESS(Status) && Status != STATUS_CANCELLED) {
-	    ObDereferenceObject(ConhostKeyboardDevice);
-	    ConhostKeyboardDevice = NULL;
+	    NtClose(ConhostKeyboard);
+	    ConhostKeyboard = NULL;
 	    ConhostDelay();
 	}
     }
@@ -169,22 +169,22 @@ static NTAPI NTSTATUS ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text, IN ULON
 
     if (!Length)
 	return STATUS_SUCCESS;
-    Buffer = ExAllocatePoolWithTag(NonPagedPool, Length + 1, CONHOST_TAG);
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Length + 1);
     if (!Buffer)
 	return STATUS_NO_MEMORY;
     RtlCopyMemory(Buffer, Text, Length);
     Buffer[Length] = '\0';
     Status = NtDisplayStringA(Buffer);
-    ExFreePoolWithTag(Buffer, CONHOST_TAG);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
     return Status;
 }
 
 static NTAPI VOID ConhostShutdown(VOID)
 {
     ConhostStopping = TRUE;
-    if (ConhostKeyboardDevice) {
-	ObDereferenceObject(ConhostKeyboardDevice);
-	ConhostKeyboardDevice = NULL;
+    if (ConhostKeyboard) {
+	NtClose(ConhostKeyboard);
+	ConhostKeyboard = NULL;
     }
 }
 

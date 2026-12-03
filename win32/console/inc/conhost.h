@@ -14,7 +14,7 @@ Abstract:
 
 #pragma once
 
-#include <ntddk.h>
+#include <nt.h>
 
 typedef struct _CONHOST_OPERATIONS {
     /* Routines conhost exposes to condrv. These are initialized by conhost during
@@ -31,4 +31,3 @@ typedef NTSTATUS (NTAPI CONHOST_INITIALIZE)(IN PCONHOST_OPERATIONS Operations,
 					    IN PVOID Host);
 typedef CONHOST_INITIALIZE *PCONHOST_INITIALIZE;
 CONHOST_INITIALIZE(ConhostInitialize);
-
