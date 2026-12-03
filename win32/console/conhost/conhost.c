@@ -24,6 +24,10 @@ static PVOID ConhostHost;
 static PDEVICE_OBJECT ConhostKeyboardDevice;
 static BOOLEAN ConhostStopping;
 
+static NTAPI VOID ConhostInputLoop(VOID);
+static NTAPI NTSTATUS ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text, IN ULONG Length);
+static NTAPI VOID ConhostShutdown(VOID);
+
 static VOID ConhostDelay(VOID)
 {
     LARGE_INTEGER Delay;
@@ -124,17 +128,20 @@ static NTSTATUS ConhostReadKeyboard(VOID)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS NTAPI ConhostInitialize(IN PCONHOST_OPERATIONS Operations, IN PVOID Host)
+NTAPI NTSTATUS ConhostInitialize(IN PCONHOST_OPERATIONS Operations, IN PVOID Host)
 {
-    if (!Operations)
+    if (!Operations || !Operations->InjectInput)
 	return STATUS_INVALID_PARAMETER;
     ConhostOperations = Operations;
     ConhostHost = Host;
     ConhostStopping = FALSE;
+    Operations->InputLoop = ConhostInputLoop;
+    Operations->WriteText = ConhostWriteText;
+    Operations->Shutdown = ConhostShutdown;
     return STATUS_SUCCESS;
 }
 
-VOID NTAPI ConhostInputLoop(VOID)
+static NTAPI VOID ConhostInputLoop(VOID)
 {
     NTSTATUS Status;
 
@@ -153,7 +160,7 @@ VOID NTAPI ConhostInputLoop(VOID)
     }
 }
 
-NTSTATUS NTAPI ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text, IN ULONG Length)
+static NTAPI NTSTATUS ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text, IN ULONG Length)
 {
     PCHAR Buffer;
     NTSTATUS Status;
@@ -172,7 +179,7 @@ NTSTATUS NTAPI ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text, IN ULONG Lengt
     return Status;
 }
 
-VOID NTAPI ConhostShutdown(VOID)
+static NTAPI VOID ConhostShutdown(VOID)
 {
     ConhostStopping = TRUE;
     if (ConhostKeyboardDevice) {
@@ -181,7 +188,7 @@ VOID NTAPI ConhostShutdown(VOID)
     }
 }
 
-BOOLEAN NTAPI DllMain(IN PVOID Module, IN ULONG Reason, IN OPTIONAL PVOID Reserved)
+NTAPI BOOLEAN DllMain(IN PVOID Module, IN ULONG Reason, IN OPTIONAL PVOID Reserved)
 {
     UNREFERENCED_PARAMETER(Module);
     UNREFERENCED_PARAMETER(Reason);

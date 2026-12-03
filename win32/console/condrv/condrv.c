@@ -13,34 +13,12 @@ Abstract:
 --*/
 
 #include <ntddk.h>
-#include <condrvhost.h>
+#include <nturtl.h>
+#include <condrv.h>
 #include <conhost.h>
 
 #define CONDRV_TAG 'vDdC'
 #define CONDRV_INPUT_BUFFER_SIZE 4096
-
-#define IOCTL_CONDRV_READ_CONSOLE \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 10, METHOD_BUFFERED, FILE_READ_ACCESS)
-#define IOCTL_CONDRV_READ_FILE \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 11, METHOD_BUFFERED, FILE_READ_ACCESS)
-#define IOCTL_CONDRV_READ_INPUT \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 12, METHOD_BUFFERED, FILE_READ_ACCESS)
-#define IOCTL_CONDRV_CTRL_EVENT \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 19, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_FLUSH \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 21, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_READ_CONSOLE_CONTROL \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 24, METHOD_BUFFERED, FILE_READ_ACCESS)
-#define IOCTL_CONDRV_WRITE_CONSOLE \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 30, METHOD_BUFFERED, FILE_WRITE_ACCESS)
-#define IOCTL_CONDRV_WRITE_FILE \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 31, METHOD_BUFFERED, FILE_WRITE_ACCESS)
-#define IOCTL_CONDRV_ACTIVATE \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 36, METHOD_BUFFERED, FILE_WRITE_ACCESS)
-#define IOCTL_CONDRV_SETUP_INPUT \
-    CTL_CODE(FILE_DEVICE_CONSOLE, 60, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_INIT_OUTPUT CTL_CODE(FILE_DEVICE_CONSOLE, 90, METHOD_BUFFERED, 0)
-#define IOCTL_CONDRV_CLOSE_OUTPUT CTL_CODE(FILE_DEVICE_CONSOLE, 91, METHOD_BUFFERED, 0)
 
 typedef enum _CONDRV_FILE_TYPE {
     ConDrvFileServer = 1,
@@ -66,9 +44,6 @@ struct _CONDRV_CLIENT {
     LONG RefCount;
     ULONG Id;
     PCONDRV_CONSOLE Console;
-    PFILE_OBJECT Connection;
-    ULONGLONG CtrlRoutine;
-    ULONG GroupId;
     LIST_ENTRY Entry;
 };
 
@@ -106,6 +81,7 @@ typedef struct _CONDRV_FILE {
 typedef struct _CONDRV_HOST {
     PDEVICE_OBJECT DeviceObject;
     PIO_WORKITEM InputWorkItem;
+    PVOID ConhostImage;
     PCONDRV_CONSOLE DefaultConsole;
     ULONG NextClientId;
     ULONG NextConsoleId;
@@ -230,7 +206,8 @@ static NTSTATUS ConDrvRead(IN OUT PCONDRV_FILE File, IN OUT PIRP Irp, OUT PVOID 
     return ConDrvQueueReadWait(File, Irp, Buffer, Length);
 }
 
-static VOID ConDrvInjectInput(IN PVOID Host, IN const UCHAR *Buffer, IN ULONG Length)
+static NTAPI VOID ConDrvInjectInput(IN PVOID Host, IN const UCHAR *Buffer,
+				    IN ULONG Length)
 {
     PCONDRV_HOST DrvHost = Host;
 
@@ -341,8 +318,7 @@ static PCONDRV_CONSOLE ConDrvGetDefaultConsole(VOID)
     return ConDrvHost.DefaultConsole;
 }
 
-static PCONDRV_CLIENT ConDrvCreateClient(IN OUT PCONDRV_CONSOLE Console,
-					 IN OPTIONAL PFILE_OBJECT Connection)
+static PCONDRV_CLIENT ConDrvCreateClient(IN OUT PCONDRV_CONSOLE Console)
 {
     PCONDRV_CLIENT Client;
 
@@ -353,7 +329,6 @@ static PCONDRV_CLIENT ConDrvCreateClient(IN OUT PCONDRV_CONSOLE Console,
     Client->RefCount = 1;
     Client->Id = ++ConDrvHost.NextClientId;
     Client->Console = Console;
-    Client->Connection = Connection;
     Console->RefCount++;
     InsertTailList(&Console->Clients, &Client->Entry);
     return Client;
@@ -394,33 +369,6 @@ static VOID ConDrvCancelFileWaits(IN PFILE_OBJECT FileObject)
     }
 }
 
-static NTSTATUS ConDrvGetProcessList(IN PCONDRV_CONSOLE Console, OUT PVOID Buffer,
-				     IN ULONG Length, OUT PULONG_PTR Information)
-{
-    PULONG List = Buffer;
-    PLIST_ENTRY Entry;
-    ULONG Count = 0;
-
-    *Information = 0;
-    if (Length < sizeof(ULONG))
-	return STATUS_INVALID_PARAMETER;
-    for (Entry = Console->Clients.Flink; Entry != &Console->Clients; Entry = Entry->Flink)
-	Count++;
-    if (Count * sizeof(ULONG) > Length) {
-	List[0] = Count;
-	*Information = sizeof(ULONG);
-	return STATUS_BUFFER_OVERFLOW;
-    }
-    Count = 0;
-    for (Entry = Console->Clients.Flink; Entry != &Console->Clients;
-	 Entry = Entry->Flink) {
-	PCONDRV_CLIENT Client = CONTAINING_RECORD(Entry, CONDRV_CLIENT, Entry);
-	List[Count++] = Client->Id;
-    }
-    *Information = Count * sizeof(ULONG);
-    return STATUS_SUCCESS;
-}
-
 static NTSTATUS ConDrvConsoleIoctl(IN OUT PCONDRV_FILE File, IN OUT PIRP Irp,
 				   IN PIO_STACK_LOCATION Stack)
 {
@@ -434,7 +382,6 @@ static NTSTATUS ConDrvConsoleIoctl(IN OUT PCONDRV_FILE File, IN OUT PIRP Irp,
     switch (Code) {
     case IOCTL_CONDRV_READ_INPUT:
     case IOCTL_CONDRV_READ_CONSOLE:
-    case IOCTL_CONDRV_READ_CONSOLE_CONTROL:
     case IOCTL_CONDRV_READ_FILE:
 	return ConDrvRead(File, Irp, Buffer, OutputLength);
 
@@ -442,7 +389,8 @@ static NTSTATUS ConDrvConsoleIoctl(IN OUT PCONDRV_FILE File, IN OUT PIRP Irp,
     case IOCTL_CONDRV_WRITE_FILE:
 	Screen = File->Screen ? File->Screen :
 				(File->Console ? File->Console->Active : NULL);
-	Status = ConhostWriteText(Screen ? Screen->Id : 0, Buffer, InputLength);
+	Status = ConhostOperations.WriteText(Screen ? Screen->Id : 0, Buffer,
+					     InputLength);
 	if (NT_SUCCESS(Status))
 	    Irp->IoStatus.Information = InputLength;
 	return Status;
@@ -451,28 +399,12 @@ static NTSTATUS ConDrvConsoleIoctl(IN OUT PCONDRV_FILE File, IN OUT PIRP Irp,
     case IOCTL_CONDRV_SETUP_INPUT:
 	return STATUS_SUCCESS;
 
-    case IOCTL_CONDRV_GET_PROCESS_LIST:
-	if (!File->Console)
-	    return STATUS_INVALID_HANDLE;
-	return ConDrvGetProcessList(File->Console, Buffer, OutputLength,
-				    &Irp->IoStatus.Information);
-
     case IOCTL_CONDRV_ACTIVATE:
 	if (File->Screen && File->Console) {
 	    ConDrvSetActive(File->Console, File->Screen);
 	    return STATUS_SUCCESS;
 	}
 	return STATUS_INVALID_HANDLE;
-
-    case IOCTL_CONDRV_CTRL_EVENT:
-	return STATUS_NOT_IMPLEMENTED;
-
-    case IOCTL_CONDRV_SET_CTRL_ROUTINE:
-	if (!File->Client || InputLength != sizeof(CONDRV_CTRL_ROUTINE))
-	    return STATUS_INVALID_PARAMETER;
-	File->Client->CtrlRoutine = ((PCONDRV_CTRL_ROUTINE)Buffer)->Routine;
-	File->Client->GroupId = ((PCONDRV_CTRL_ROUTINE)Buffer)->GroupId;
-	return STATUS_SUCCESS;
 
     default:
 	return STATUS_INVALID_DEVICE_REQUEST;
@@ -516,7 +448,7 @@ static NTAPI NTSTATUS ConDrvDispatchCreate(IN PDEVICE_OBJECT DeviceObject,
 		Status = STATUS_NO_MEMORY;
 		goto out;
 	    }
-	    Client = ConDrvCreateClient(Console, FileObject);
+	    Client = ConDrvCreateClient(Console);
 	    if (!Client) {
 		Status = STATUS_NO_MEMORY;
 		goto out;
@@ -532,7 +464,7 @@ static NTAPI NTSTATUS ConDrvDispatchCreate(IN PDEVICE_OBJECT DeviceObject,
 		Status = STATUS_NO_MEMORY;
 		goto out;
 	    }
-	    Client = ConDrvCreateClient(Console, NULL);
+	    Client = ConDrvCreateClient(Console);
 	    if (!Client) {
 		Status = STATUS_NO_MEMORY;
 		goto out;
@@ -550,7 +482,7 @@ static NTAPI NTSTATUS ConDrvDispatchCreate(IN PDEVICE_OBJECT DeviceObject,
 		Status = STATUS_NO_MEMORY;
 		goto out;
 	    }
-	    Client = ConDrvCreateClient(Console, NULL);
+	    Client = ConDrvCreateClient(Console);
 	    if (!Client) {
 		Status = STATUS_NO_MEMORY;
 		goto out;
@@ -585,7 +517,7 @@ static NTAPI NTSTATUS ConDrvDispatchCreate(IN PDEVICE_OBJECT DeviceObject,
 	File->Console = Console;
     } else if (Related->Type == ConDrvFileConsole &&
 	       ConDrvNameIs(Name, &ConDrvNameConnection)) {
-	Client = ConDrvCreateClient(Related->Console, FileObject);
+	Client = ConDrvCreateClient(Related->Console);
 	if (!Client) {
 	    Status = STATUS_NO_MEMORY;
 	    goto out;
@@ -692,7 +624,7 @@ static NTAPI NTSTATUS ConDrvDispatchWrite(IN PDEVICE_OBJECT DeviceObject, IN OUT
     Screen = File->Screen ? File->Screen : (File->Console ? File->Console->Active : NULL);
     if (!Screen)
 	return ConDrvCompleteDispatch(Irp, STATUS_INVALID_HANDLE);
-    Status = ConhostWriteText(Screen->Id, Irp->SystemBuffer, Length);
+    Status = ConhostOperations.WriteText(Screen->Id, Irp->SystemBuffer, Length);
     if (NT_SUCCESS(Status))
 	Irp->IoStatus.Information = Length;
     return ConDrvCompleteDispatch(Irp, Status);
@@ -712,23 +644,8 @@ static NTAPI NTSTATUS ConDrvDispatchDeviceControl(IN PDEVICE_OBJECT DeviceObject
 	return ConDrvCompleteDispatch(Irp, STATUS_INVALID_HANDLE);
     if (File->Type == ConDrvFileServer)
 	return ConDrvCompleteDispatch(Irp, STATUS_INVALID_DEVICE_REQUEST);
-    if (File->Type == ConDrvFileConnection) {
-	if (Stack->Parameters.DeviceIoControl.IoControlCode ==
-	    IOCTL_CONDRV_SET_CTRL_ROUTINE) {
-	    PCONDRV_CTRL_ROUTINE Ctrl = Irp->SystemBuffer;
-
-	    if (Stack->Parameters.DeviceIoControl.InputBufferLength != sizeof(*Ctrl))
-		Status = STATUS_INVALID_PARAMETER;
-	    else {
-		File->Client->CtrlRoutine = Ctrl->Routine;
-		File->Client->GroupId = Ctrl->GroupId;
-		Status = STATUS_SUCCESS;
-	    }
-	} else {
-	    Status = STATUS_NOT_SUPPORTED;
-	}
-	return ConDrvCompleteDispatch(Irp, Status);
-    }
+    if (File->Type == ConDrvFileConnection)
+	return ConDrvCompleteDispatch(Irp, STATUS_NOT_SUPPORTED);
     Status = ConDrvConsoleIoctl(File, Irp, Stack);
     return ConDrvCompleteDispatch(Irp, Status);
 }
@@ -784,7 +701,43 @@ static NTAPI VOID ConDrvInputWorkItem(IN PDEVICE_OBJECT DeviceObject,
     UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Context);
 
-    ConhostInputLoop();
+    ConhostOperations.InputLoop();
+}
+
+static NTSTATUS ConDrvLoadConhost(VOID)
+{
+    UNICODE_STRING ImageName = RTL_CONSTANT_STRING(L"conhost.dll");
+    ANSI_STRING ProcedureName;
+    PCONHOST_INITIALIZE Initialize;
+    PVOID Image = NULL;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&ConhostOperations, sizeof(ConhostOperations));
+    ConhostOperations.InjectInput = ConDrvInjectInput;
+    Status = LdrLoadDll(NULL, NULL, &ImageName, &Image);
+    if (!NT_SUCCESS(Status))
+	return Status;
+
+    RtlInitAnsiString(&ProcedureName, "ConhostInitialize");
+    Status = LdrGetProcedureAddress(Image, &ProcedureName, 0, (PVOID *)&Initialize);
+    if (!NT_SUCCESS(Status))
+	goto fail;
+    Status = Initialize(&ConhostOperations, &ConDrvHost);
+    if (!NT_SUCCESS(Status))
+	goto fail;
+    if (!ConhostOperations.InputLoop || !ConhostOperations.WriteText ||
+	!ConhostOperations.Shutdown) {
+	Status = STATUS_INVALID_IMAGE_FORMAT;
+	goto fail;
+    }
+
+    ConDrvHost.ConhostImage = Image;
+    return STATUS_SUCCESS;
+
+fail:
+    LdrUnloadDll(Image);
+    RtlZeroMemory(&ConhostOperations, sizeof(ConhostOperations));
+    return Status;
 }
 
 NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
@@ -822,8 +775,7 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     if (!ConDrvHost.DefaultConsole)
 	return STATUS_NO_MEMORY;
 
-    ConhostOperations.InjectInput = ConDrvInjectInput;
-    Status = ConhostInitialize(&ConhostOperations, &ConDrvHost);
+    Status = ConDrvLoadConhost();
     if (!NT_SUCCESS(Status))
 	return Status;
     ConDrvHost.InputWorkItem = IoAllocateWorkItem(DeviceObject);

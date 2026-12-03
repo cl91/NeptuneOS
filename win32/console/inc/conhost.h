@@ -16,20 +16,19 @@ Abstract:
 
 #include <ntddk.h>
 
-#ifdef CONHOST_EXPORTS
-#define CONHOST_API __declspec(dllexport)
-#else
-#define CONHOST_API __declspec(dllimport)
-#endif
-
 typedef struct _CONHOST_OPERATIONS {
-    VOID (*InjectInput)(IN PVOID Host, IN const UCHAR *Buffer, IN ULONG Length);
+    /* Routines conhost exposes to condrv. These are initialized by conhost during
+     * ConhostInitialize. */
+    VOID (NTAPI *InputLoop)(VOID);
+    NTSTATUS (NTAPI *WriteText)(IN ULONG ScreenId, IN PCSTR Text, IN ULONG Length);
+    VOID (NTAPI *Shutdown)(VOID);
+    /* Routines condrv exposes to conhost. These are initialized by condrv prior to
+     * ConhostInitialize. */
+    VOID (NTAPI *InjectInput)(IN PVOID Host, IN const UCHAR *Buffer, IN ULONG Length);
 } CONHOST_OPERATIONS, *PCONHOST_OPERATIONS;
 
-CONHOST_API NTSTATUS NTAPI ConhostInitialize(IN PCONHOST_OPERATIONS Operations,
-					     IN PVOID Host);
-CONHOST_API VOID NTAPI ConhostInputLoop(VOID);
-CONHOST_API NTSTATUS NTAPI ConhostWriteText(IN ULONG ScreenId, IN PCSTR Text,
-					    IN ULONG Length);
-CONHOST_API VOID NTAPI ConhostShutdown(VOID);
-BOOLEAN NTAPI DllMain(IN PVOID Module, IN ULONG Reason, IN OPTIONAL PVOID Reserved);
+typedef NTSTATUS (NTAPI CONHOST_INITIALIZE)(IN PCONHOST_OPERATIONS Operations,
+					    IN PVOID Host);
+typedef CONHOST_INITIALIZE *PCONHOST_INITIALIZE;
+CONHOST_INITIALIZE(ConhostInitialize);
+
