@@ -96,8 +96,7 @@ static const UNICODE_STRING ConDrvNameInput = RTL_CONSTANT_STRING(L"\\Input");
 static const UNICODE_STRING ConDrvNameOutput = RTL_CONSTANT_STRING(L"\\Output");
 static const UNICODE_STRING ConDrvNameCurrentIn = RTL_CONSTANT_STRING(L"\\CurrentIn");
 static const UNICODE_STRING ConDrvNameCurrentOut = RTL_CONSTANT_STRING(L"\\CurrentOut");
-static const UNICODE_STRING ConDrvNameScreenBuffer = RTL_CONSTANT_STRING(L"\\ScreenBuffe"
-									 L"r");
+static const UNICODE_STRING ConDrvNameScreenBuffer = RTL_CONSTANT_STRING(L"\\ScreenBuffer");
 static const UNICODE_STRING ConDrvNameConsole = RTL_CONSTANT_STRING(L"\\Console");
 static const UNICODE_STRING ConDrvNameRoot = RTL_CONSTANT_STRING(L"\\");
 static const UNICODE_STRING ConDrvNameReference = RTL_CONSTANT_STRING(L"Reference");
