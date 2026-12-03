@@ -1,22 +1,25 @@
-/*
- * PROJECT:     LiberNT Console Driver
- * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Console host protocol between condrv.sys, conhost and kernelbase
- * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif.ing@outlook.com>
- */
+/*++
+
+Copyright (c) 2026  Dr. Chang Liu, PhD.
+
+Module Name:
+
+    condrvhost.h
+
+Abstract:
+
+    Client protocol for condrv.sys.
+
+--*/
 
 #pragma once
 
 #include <ntbasedef.h>
 
-#define IOCTL_CONDRV_SET_CTRL_ROUTINE					\
+#define IOCTL_CONDRV_SET_CTRL_ROUTINE \
     CTL_CODE(FILE_DEVICE_CONSOLE, 52, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_CLIENT_REQUEST					\
-    CTL_CODE(FILE_DEVICE_CONSOLE, 53, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_GET_NEXT_REQUEST					\
-    CTL_CODE(FILE_DEVICE_CONSOLE, 92, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_CONDRV_GET_CLIENT_PROCESS					\
-    CTL_CODE(FILE_DEVICE_CONSOLE, 93, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CONDRV_GET_PROCESS_LIST \
+    CTL_CODE(FILE_DEVICE_CONSOLE, 23, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _CONDRV_CTRL_ROUTINE {
     ULONGLONG Routine;
@@ -24,21 +27,7 @@ typedef struct _CONDRV_CTRL_ROUTINE {
     ULONG Reserved;
 } CONDRV_CTRL_ROUTINE, *PCONDRV_CTRL_ROUTINE;
 
-typedef struct _CONDRV_CLIENT_REQUEST {
-    ULONG Handle;
-    ULONG Code;
-} CONDRV_CLIENT_REQUEST, *PCONDRV_CLIENT_REQUEST;
-
-typedef struct _CONDRV_NEXT_REQUEST_PARAMS {
-    ULONG Signal;
-    ULONG Read;
-    ULONG Status;
-    ULONG Reserved;
-} CONDRV_NEXT_REQUEST_PARAMS, *PCONDRV_NEXT_REQUEST_PARAMS;
-
-typedef struct _CONDRV_NEXT_REQUEST_REPLY {
-    ULONG Status;
-    ULONG Code;
-    ULONG Output;
-    ULONG OutSize;
-} CONDRV_NEXT_REQUEST_REPLY, *PCONDRV_NEXT_REQUEST_REPLY;
+typedef struct _CONDRV_CTRL_EVENT {
+    ULONG Event;
+    ULONG GroupId;
+} CONDRV_CTRL_EVENT, *PCONDRV_CTRL_EVENT;
