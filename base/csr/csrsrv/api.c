@@ -156,7 +156,7 @@ static NTSTATUS CsrpAllocateFiberForThread(IN PCSR_THREAD CsrThread)
     assert(!CsrThread->CsrPrivate);
     PCSR_THREAD_PRIVATE Private = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY,
 						  sizeof(CSR_THREAD_PRIVATE));
-    Private->AsyncObjId = ~0UL;
+    Private->AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
     if (!Private) {
 	return STATUS_NO_MEMORY;
     }
@@ -680,7 +680,7 @@ static NTAPI NTSTATUS CsrpAsyncYield(IN ULONG AsyncObjId)
     }
     PCSR_THREAD CsrThread = Fiber->FiberData;
     PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
-    if (Private->AsyncObjId == ~0UL) {
+    if (Private->AsyncObjId == KE_INVALID_ASYNC_OBJ_ID) {
 	assert(!CsrpAsyncObjMap[AsyncObjId]);
 	CsrpAsyncObjMap[AsyncObjId] = CsrThread;
 	CsrReferenceThread(CsrThread);
@@ -732,13 +732,13 @@ static VOID CsrpCleanupAsyncObjForThread(IN PFIBER Fiber)
     PCSR_THREAD CsrThread = Fiber->FiberData;
     assert(CsrThread);
     PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
-    if (Private->AsyncObjId != ~0UL) {
+    if (Private->AsyncObjId != KE_INVALID_ASYNC_OBJ_ID) {
 	assert(CsrThread == CsrpAsyncObjMap[Private->AsyncObjId]);
 	CsrpAsyncObjMap[Private->AsyncObjId] = NULL;
 	CsrDereferenceThread(CsrThread);
-	Private->AsyncObjId = ~0UL;
+	Private->AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
     }
-    Private->ApiId = ~0UL;
+    Private->ApiId = KE_INVALID_ASYNC_OBJ_ID;
     Private->ServerDll = NULL;
 }
 
@@ -771,7 +771,7 @@ static NTSTATUS CsrpHandleConnectionClose(IN PCLIENT_ID ClientId)
     PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
     if (Private && Private->ResumeListLink.Flink) {
 	assert(Private->ResumeListLink.Blink);
-	assert(Private->AsyncObjId != ~0UL);
+	assert(Private->AsyncObjId != KE_INVALID_ASYNC_OBJ_ID);
 	/* CsrpCleanupAsyncObjForThread takes the process lock, so release it here. */
 	CsrpReleaseProcessLock();
 	NtAsyncCancel(Private->AsyncObjId);

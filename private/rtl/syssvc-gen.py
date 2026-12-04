@@ -201,7 +201,7 @@ static inline NTSTATUS {{handler_func}}(IN ULONG SvcNum,
         UNUSED PSAVED_SERVICE_PARAMETERS pSavedParams = &SavedParams;
 {%- else %}
         PASYNC_CONTEXT AsyncCtx = NULL;
-        *AsyncObjId = ULONG_MAX;
+        *AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
         Status = KiGetAsyncContext(Thread, MsgBufferEnd, &AsyncCtx);
         if (!NT_SUCCESS(Status)) {
             DbgTrace("Unable to allocate async context for thread %s|%p, status 0x%x\\n",
@@ -271,7 +271,7 @@ ServerPostMarshaling_{{svc.server_name}}:
 {%- if not svc.noasync %}
             KiPutAsyncContext(AsyncCtx);
 {%- endif %}
-{% if not svc.noasync %}    {% endif %}        *AsyncObjId = ULONG_MAX;
+{% if not svc.noasync %}    {% endif %}        *AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
 {%- if not svc.noasync %}
         }
 {%- endif %}

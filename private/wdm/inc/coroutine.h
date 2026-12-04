@@ -72,7 +72,7 @@ FORCEINLINE PIOP_EXEC_ENV KiAllocateExecEnv(VOID)
     if (!Env) {
 	return Env;
     }
-    Env->AsyncObjId = ULONG_MAX;
+    Env->AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
     return Env;
 }
 
