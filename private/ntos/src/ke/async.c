@@ -423,11 +423,17 @@ static inline VOID KiResumeAsyncContext(IN PASYNC_CONTEXT AsyncContext)
     PTHREAD Thread = AsyncContext->Thread;
     assert(Thread);
     if (Thread->AsyncObjMaxId) {
+	ULONG AsyncObjId = AsyncContext->AsyncObjId;
+	/* If the thread is suspended on this async object, we simply wake the thread
+	 * unconditionally and return. In this case we do not deliver APC. */
+	if (Thread->SuspendedAsyncObjId == AsyncObjId) {
+	    KiResumeThread(Thread);
+	    return;
+	}
 	if (Thread->AsyncResumeRoutine) {
-	    ULONG_PTR AsyncObjId = AsyncContext->AsyncObjId;
 	    NTSTATUS Status = KeQueueApcToThread(Thread, (PVOID)Thread->AsyncResumeRoutine,
 						 Thread->AsyncRoutineContext,
-						 (PVOID)AsyncObjId, NULL);
+						 (PVOID)(ULONG_PTR)AsyncObjId, NULL);
 	    if (!NT_SUCCESS(Status)) {
 		/* If we failed to queue an APC (due to out-of-memory), mark it as
 		 * needing an APC delivery so we can deliver APC later. */
@@ -734,6 +740,7 @@ NTSTATUS NtSetThreadExecutionMode(IN PTHREAD Thread,
     if (!OldAsyncObjMaxId) {
 	KiGetAsyncContext(Thread, 0, &DefaultAsyncCtx);
 	assert(DefaultAsyncCtx);
+	Thread->SuspendedAsyncObjId = ULONG_MAX;
     }
     Thread->AsyncObjMaxId = ExecutionMode->AsyncObjMaxId;
     RtlCopyMemory(AsyncContexts, Thread->AsyncContexts,
@@ -760,7 +767,8 @@ Error:
 }
 
 NTSTATUS NtAsyncContinue(IN PTHREAD Thread,
-			 IN ULONG AsyncObjId)
+			 IN ULONG AsyncObjId,
+			 IN BOOLEAN Wait)
 {
     assert(Thread);
     if (!Thread->AsyncObjMaxId || AsyncObjId > Thread->AsyncObjMaxId) {
@@ -771,7 +779,17 @@ NTSTATUS NtAsyncContinue(IN PTHREAD Thread,
     }
     PASYNC_CONTEXT AsyncCtx = Thread->AsyncContexts[AsyncObjId];
     if (!AsyncCtx->Pending) {
-	return STATUS_ASYNC_NOT_READY;
+	if (Wait) {
+	    /* If the caller wants to wait for this async object synchronously,
+	     * suspend the thread. */
+	    assert(!Thread->Suspended);
+	    assert(Thread->SuspendedAsyncObjId == ULONG_MAX);
+	    Thread->Suspended = TRUE;
+	    Thread->SuspendedAsyncObjId = AsyncObjId;
+	    return STATUS_NTOS_NO_REPLY;
+	} else {
+	    return STATUS_ASYNC_NOT_READY;
+	}
     }
     AsyncCtx->Pending = FALSE;
     NTSTATUS Status = KiAsyncContinue(AsyncCtx);
