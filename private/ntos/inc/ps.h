@@ -92,6 +92,11 @@ typedef struct _THREAD {
 			  * If it is non-zero, the thread executes in asynchronous mode,
 			  * where a system service routine returns immediately to the client
 			  * with STATUS_ASYNC_PENDING when an async await is encountered. */
+    ULONG SuspendedAsyncObjId;	/* Id of the async object that the thread is currently
+				 * waiting on. If a thread is running in synchronous mode,
+				 * this is always zero. If a thread is running in asynchronous
+				 * mode, this is the async object id with which the client has
+				 * called NtAsyncContinue, setting Wait to TRUE. */
     PASYNC_RESUME_ROUTINE AsyncResumeRoutine; /* APC routine that will be queued when an
 					       * async context is ready to continue executing.
 					       * Note this is a client-side pointer. */
