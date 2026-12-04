@@ -25,7 +25,7 @@ typedef struct _ASYNC_CONTEXT {
 			     * increase the refcount of the thread object when an
 			     * async context is activated. */
     ULONG AsyncObjId; /* Async object id assigned for this async context. If the async
-		       * context is inactive, this is set to ULONG_MAX. */
+		       * context is inactive, this is set to KE_INVALID_ASYNC_OBJ_ID. */
     KWAIT_BLOCK RootWaitBlock; /* Master equation to satisfy to unblock this async context. */
     KWAIT_BLOCK TimerWaitBlock;	/* Wait block for the WaitTimer object below. */
     TIMER WaitTimer;	    /* Timer object used by KeWaitForSingleObject */

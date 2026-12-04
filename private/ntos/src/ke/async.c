@@ -740,7 +740,7 @@ NTSTATUS NtSetThreadExecutionMode(IN PTHREAD Thread,
     if (!OldAsyncObjMaxId) {
 	KiGetAsyncContext(Thread, 0, &DefaultAsyncCtx);
 	assert(DefaultAsyncCtx);
-	Thread->SuspendedAsyncObjId = ULONG_MAX;
+	Thread->SuspendedAsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
     }
     Thread->AsyncObjMaxId = ExecutionMode->AsyncObjMaxId;
     RtlCopyMemory(AsyncContexts, Thread->AsyncContexts,
@@ -783,7 +783,7 @@ NTSTATUS NtAsyncContinue(IN PTHREAD Thread,
 	    /* If the caller wants to wait for this async object synchronously,
 	     * suspend the thread. */
 	    assert(!Thread->Suspended);
-	    assert(Thread->SuspendedAsyncObjId == ULONG_MAX);
+	    assert(Thread->SuspendedAsyncObjId == KE_INVALID_ASYNC_OBJ_ID);
 	    Thread->Suspended = TRUE;
 	    Thread->SuspendedAsyncObjId = AsyncObjId;
 	    return STATUS_NTOS_NO_REPLY;
