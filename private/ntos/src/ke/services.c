@@ -1335,7 +1335,8 @@ VOID KiDispatchExecutiveServices()
 		 * been caught by the KiCheckAsyncStackEmpty when we reply to the client but
 		 * we want to make sure (async calls are hard to debug!). */
 		for (ULONG i = 0; i <= Thread->AsyncObjMaxId; i++) {
-		    if (Thread->AsyncContexts[i]) {
+		    if (Thread->AsyncContexts[i] &&
+			Thread->AsyncContexts[i]->AsyncObjId == ULONG_MAX) {
 			KiCheckAsyncStackEmpty(Thread->AsyncContexts[i]);
 		    }
 		}
@@ -1387,19 +1388,20 @@ VOID KiDispatchExecutiveServices()
 	while (!IsListEmpty(&KiReadyThreadList)) {
 	    PTHREAD ReadyThread = CONTAINING_RECORD(KiReadyThreadList.Flink,
 						    THREAD, ReadyListLink);
-	    /* We never put a thread running in asynchronous execution mode in the ready list. */
-	    assert(!ReadyThread->AsyncObjMaxId);
+	    assert(!ReadyThread->Suspended);
+	    ULONG AsyncObjId = ReadyThread->SuspendedAsyncObjId;
+	    assert(AsyncObjId <= ReadyThread->AsyncObjMaxId);
 	    assert(ReadyThread->AsyncContexts);
-	    PASYNC_CONTEXT AsyncCtx = ReadyThread->AsyncContexts[0];
+	    PASYNC_CONTEXT AsyncCtx = ReadyThread->AsyncContexts[AsyncObjId];
 	    assert(AsyncCtx);
-	    assert(!AsyncCtx->AsyncObjId);
+	    assert(AsyncCtx->AsyncObjId == AsyncObjId);
 	    assert(AsyncCtx->Thread == ReadyThread);
-	    /* We never allocate a saved message buffer for a thread running in synchronous
-	     * execution mode. */
-	    assert(!AsyncCtx->SavedMsgBuf);
 	    assert(AsyncCtx->Pending);
 	    AsyncCtx->Pending = FALSE;
 	    NTSTATUS Status = KiAsyncContinue(AsyncCtx);
+	    if (ReadyThread->AsyncObjMaxId) {
+		ReadyThread->SuspendedAsyncObjId = ULONG_MAX;
+	    }
 	    /* Regardless of whether the handler function has completed, we should
 	     * remove the thread from the ready list. In the case that the async status
 	     * is still pending (because the handler function has blocked on a different
@@ -1421,6 +1423,11 @@ VOID KiDispatchExecutiveServices()
 		     * the number of APCs via the label of the message */
 		    KiReplyThread(ReadyThread, Status, NumApc, MoreToCome);
 		}
+	    } else if (ReadyThread->AsyncObjMaxId) {
+		/* If we are running in asynchronous mode (but was suspended due to
+		 * the wait in NtAsyncContinue), reply to the thread). This will cause
+		 * the client-side stub to return to whoever called NtAsyncContinue. */
+		KiReplyThread(ReadyThread, Status, 0, 0);
 	    }
 	}
 	/* Check to see if any driver has IO packets queued on them, and send them. */
