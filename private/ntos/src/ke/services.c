@@ -854,10 +854,10 @@ NTSTATUS KiGetAsyncContext(IN PTHREAD Thread,
 	}
 	PASYNC_CONTEXT AsyncCtx = Thread->AsyncContexts[AsyncObjId];
 	if (AsyncCtx) {
-	    /* We set the Thread member to NULL and the async obj id to ULONG_MAX when
-	     * deactivating an async context. */
+	    /* We set the Thread member to NULL and the async obj id to
+	     * KE_INVALID_ASYNC_OBJ_ID when deactivating an async context. */
 	    assert(!AsyncCtx->Thread);
-	    assert(AsyncCtx->AsyncObjId == ULONG_MAX);
+	    assert(AsyncCtx->AsyncObjId == KE_INVALID_ASYNC_OBJ_ID);
 	    KiCheckAsyncStackEmpty(AsyncCtx);
 	    /* If the async obj is already allocated, check whether it has enough space
 	     * to save the message buffer. If not, allocate more space. */
@@ -913,7 +913,7 @@ VOID KiPutAsyncContext(IN PASYNC_CONTEXT AsyncCtx)
      * correctly poped the async stack (by using ASYNC_RETURN rather than return). */
     KiCheckAsyncStackEmpty(AsyncCtx);
     ULONG AsyncObjId = AsyncCtx->AsyncObjId;
-    assert(AsyncObjId != ULONG_MAX);
+    assert(AsyncObjId != KE_INVALID_ASYNC_OBJ_ID);
     PTHREAD Thread = AsyncCtx->Thread;
     assert(Thread);
     assert(AsyncCtx == Thread->AsyncContexts[AsyncObjId]);
@@ -923,7 +923,7 @@ VOID KiPutAsyncContext(IN PASYNC_CONTEXT AsyncCtx)
 	 * immediately. */
 	assert(Thread->AsyncObjUsedMap);
 	ClearBit(Thread->AsyncObjUsedMap, AsyncCtx->AsyncObjId);
-	AsyncCtx->AsyncObjId = ULONG_MAX;
+	AsyncCtx->AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
 	AsyncCtx->MsgBufferEnd = 0;
 	AsyncCtx->SvcNum = 0;
 	AsyncCtx->WdmSvc = FALSE;
@@ -1336,7 +1336,7 @@ VOID KiDispatchExecutiveServices()
 		 * we want to make sure (async calls are hard to debug!). */
 		for (ULONG i = 0; i <= Thread->AsyncObjMaxId; i++) {
 		    if (Thread->AsyncContexts[i] &&
-			Thread->AsyncContexts[i]->AsyncObjId == ULONG_MAX) {
+			Thread->AsyncContexts[i]->AsyncObjId == KE_INVALID_ASYNC_OBJ_ID) {
 			KiCheckAsyncStackEmpty(Thread->AsyncContexts[i]);
 		    }
 		}
@@ -1365,10 +1365,10 @@ VOID KiDispatchExecutiveServices()
 		     * in synchronous execution mode, we should not reply to the client. */
 		    if (Thread->AsyncObjMaxId) {
 			assert(AsyncObjId <= Thread->AsyncObjMaxId ||
-			       AsyncObjId == ULONG_MAX);
+			       AsyncObjId == KE_INVALID_ASYNC_OBJ_ID);
 			/* In this case the service routine did not allocate an async
 			 * object. We should simply reply with NumApc == 0. */
-			if (AsyncObjId == ULONG_MAX) {
+			if (AsyncObjId == KE_INVALID_ASYNC_OBJ_ID) {
 			    AsyncObjId = 0;
 			}
 			/* Mark the thread as not suspended since we are not waiting
@@ -1400,7 +1400,7 @@ VOID KiDispatchExecutiveServices()
 	    AsyncCtx->Pending = FALSE;
 	    NTSTATUS Status = KiAsyncContinue(AsyncCtx);
 	    if (ReadyThread->AsyncObjMaxId) {
-		ReadyThread->SuspendedAsyncObjId = ULONG_MAX;
+		ReadyThread->SuspendedAsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
 	    }
 	    /* Regardless of whether the handler function has completed, we should
 	     * remove the thread from the ready list. In the case that the async status

@@ -152,7 +152,7 @@ static NTAPI NTSTATUS KiAsyncYield(IN ULONG AsyncObjId)
 #endif
     PIOP_EXEC_ENV Env = Fiber->FiberData;
     assert(Env);
-    assert(Env->AsyncObjId == ULONG_MAX);
+    assert(Env->AsyncObjId == KE_INVALID_ASYNC_OBJ_ID);
     Env->AsyncObjId = AsyncObjId;
 wait:
     KiYieldCoroutine();
@@ -165,7 +165,7 @@ wait:
 	goto wait;
     }
     assert(!IS_ASYNC_STATUS(Status));
-    Env->AsyncObjId = ULONG_MAX;
+    Env->AsyncObjId = KE_INVALID_ASYNC_OBJ_ID;
     return Status;
 }
 
