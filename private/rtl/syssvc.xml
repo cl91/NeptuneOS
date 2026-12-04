@@ -1208,6 +1208,7 @@
 
   <svc name="NtAsyncContinue" noasync="true">
     <parameter annotation="in" type="ULONG" name="AsyncObjIdToResume" />
+    <parameter annotation="in" type="BOOLEAN" name="Wait" />
   </svc>
 
   <svc name="NtAsyncCancel" noasync="true">
