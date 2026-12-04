@@ -690,12 +690,17 @@ static NTAPI NTSTATUS CsrpAsyncYield(IN ULONG AsyncObjId)
 	    return Status;
 	}
 	Private->AsyncObjId = AsyncObjId;
-    } else {
-	assert(Private->AsyncObjId == AsyncObjId);
     }
+wait:
+    assert(Private->AsyncObjId == AsyncObjId);
     CsrpSetMasterFiberReturnValue(FALSE);
     RtlSwitchToFiber(CsrpMasterFiber);
-    return NtAsyncContinue(AsyncObjId);
+    NTSTATUS Status = NtAsyncContinue(AsyncObjId, FALSE);
+    if (Status == STATUS_ASYNC_PENDING) {
+	goto wait;
+    }
+    assert(!IS_ASYNC_STATUS(Status));
+    return Status;
 }
 
 static NTAPI VOID CsrpResumeFiber(IN PVOID ApcContext,
