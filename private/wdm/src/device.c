@@ -215,8 +215,8 @@ NTAPI NTSTATUS IoGetDeviceObjectPointer(IN PUNICODE_STRING ObjectName,
     *DeviceObject = NULL;
 
     OBJECT_ATTRIBUTES ObjectAttributes;
-    IO_STATUS_BLOCK StatusBlock;
-    HANDLE FileHandle;
+    IO_STATUS_BLOCK StatusBlock = {};
+    HANDLE FileHandle = NULL;
 
     /* Open the Device */
     InitializeObjectAttributes(&ObjectAttributes,
@@ -233,6 +233,7 @@ NTAPI NTSTATUS IoGetDeviceObjectPointer(IN PUNICODE_STRING ObjectName,
     if (!NT_SUCCESS(Status)) {
 	return Status;
     }
+    assert(FileHandle);
 
     GLOBAL_HANDLE TopDeviceHandle;
     IO_DEVICE_INFO TopDeviceInfo;
