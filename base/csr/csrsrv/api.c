@@ -670,6 +670,14 @@ VOID CsrpReleaseCapturedArguments(IN PCSR_API_MESSAGE ApiMessage)
 static NTAPI NTSTATUS CsrpAsyncYield(IN ULONG AsyncObjId)
 {
     PFIBER Fiber = NtCurrentTeb()->NtTib.FiberData;
+    if (Fiber == CsrpMasterFiber) {
+	NTSTATUS Status;
+	do {
+	    Status = NtAsyncContinue(AsyncObjId, TRUE);
+	} while (Status != STATUS_ASYNC_PENDING);
+	assert(!IS_ASYNC_STATUS(Status));
+	return Status;
+    }
     PCSR_THREAD CsrThread = Fiber->FiberData;
     PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
     if (Private->AsyncObjId == ~0UL) {
