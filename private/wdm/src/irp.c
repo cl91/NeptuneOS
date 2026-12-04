@@ -2284,7 +2284,7 @@ static VOID IopProcessIrpQueue()
 	RemoveEntryList(&Irp->Private.Link);
 	/* Allocate an execution environment for this IRP. If we run out of
 	 * memory here, not much can be done, so we just stop. */
-	PIOP_EXEC_ENV Env = ExAllocatePool(NonPagedPool, sizeof(IOP_EXEC_ENV));
+	PIOP_EXEC_ENV Env = KiAllocateExecEnv();
 	if (!Env) {
 	    break;
 	}
@@ -2331,6 +2331,14 @@ static VOID IopProcessSignaledObjectList()
 
 static BOOLEAN IopHasEnvToWakeUp()
 {
+    LoopOverList(Env, &IopExecEnvList, IOP_EXEC_ENV, QueueListEntry) {
+	if (!Env->Suspended) {
+	    return TRUE;
+	}
+    }
+    /* Also check that we have objects that have been signaled (likely due to a DPC
+     * routine), but have not been processed. In this case we need to go through the
+     * whole process again. */
     IopAcquireDpcMutex();
     LoopOverList(Object, &IopSignaledObjectList, WAITABLE_OBJECT_HEADER, QueueListEntry) {
 	if (!IsListEmpty(&Object->EnvList)) {

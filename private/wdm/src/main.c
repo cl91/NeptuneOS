@@ -3,7 +3,6 @@
  */
 
 #include <wdmp.h>
-#include "coroutine.h"
 
 ULONG InitSafeBootMode = 0;
 
@@ -31,6 +30,12 @@ static NTSTATUS IopDriverEventLoop()
 	assert(IopEventLoopNotification);
 	assert(PsCapIsProcessShared(IopEventLoopNotification));
 	seL4_Wait(RtlProcessCNodeIndexToGuardedCap(IopEventLoopNotification), &Badge);
+	/* If the async notification bit of the badge word is set, we will pool the
+	 * NT Executive server to see if any APC is pending, so async objects can
+	 * be resumed. */
+	if (Badge & ASYNC_NOTIFICATION_BADGE) {
+	    NtTestAlert();
+	}
 	IopProcessIoPackets();
     }
 }
