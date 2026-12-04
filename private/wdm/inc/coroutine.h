@@ -1,6 +1,6 @@
 #pragma once
 
-#include <nt.h>
+#include <ntddk.h>
 
 /*
  * This is placed at the top of the coroutine stack. The top of the
@@ -62,8 +62,19 @@ typedef struct _IOP_EXEC_ENV {
     PIOP_EXEC_ENV_FINALIZER Finalizer;
     LIST_ENTRY QueueListEntry;
     LIST_ENTRY EventLink; /* List entry for WAITABLE_OBJECT_HEADER::EnvList */
+    ULONG AsyncObjId;
     BOOLEAN Suspended;
 } IOP_EXEC_ENV, *PIOP_EXEC_ENV;
+
+FORCEINLINE PIOP_EXEC_ENV KiAllocateExecEnv(VOID)
+{
+    PIOP_EXEC_ENV Env = ExAllocatePool(NonPagedPool, sizeof(IOP_EXEC_ENV));
+    if (!Env) {
+	return Env;
+    }
+    Env->AsyncObjId = ULONG_MAX;
+    return Env;
+}
 
 /* coroutine.c */
 NTSTATUS KiStartCoroutine(IN PIOP_EXEC_ENV Env);

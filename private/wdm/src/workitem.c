@@ -1,5 +1,4 @@
 #include <wdmp.h>
-#include "coroutine.h"
 
 /* The IO work item queue is protected by the IO work item mutex below. */
 LIST_ENTRY IopWorkItemQueue;
@@ -148,7 +147,7 @@ check:
 
     /* Allocate an execution environment for this IO work item. If we run out of
      * memory here, not much can be done, so we just stop. */
-    PIOP_EXEC_ENV Env = ExAllocatePool(NonPagedPool, sizeof(IOP_EXEC_ENV));
+    PIOP_EXEC_ENV Env = KiAllocateExecEnv();
     if (!Env) {
 	goto done;
     }

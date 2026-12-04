@@ -3,6 +3,8 @@
 static PVOID KiCoroutineStackChainHead;
 static PFIBER KiMasterFiber;
 
+#define MAX_ASYNC_OBJ_COUNT		64
+
 /*
  * Returns the stack top of the first available coroutine stack.
  * Immediately before the stack top is the KI_COROUTINE_STACK structure.
@@ -129,10 +131,72 @@ VOID KiYieldCoroutine(VOID)
     RtlSwitchToFiber(KiMasterFiber);
 }
 
+static NTAPI NTSTATUS KiAsyncYield(IN ULONG AsyncObjId)
+{
+    PFIBER Fiber = NtCurrentTeb()->NtTib.FiberData;
+    assert(Fiber);
+    /* If we are in the master fiber, wait synchronously for the async procedure
+     * to finish. */
+    if (Fiber == KiMasterFiber) {
+	NTSTATUS Status;
+	do {
+	    Status = NtAsyncContinue(AsyncObjId, TRUE);
+	} while (Status != STATUS_ASYNC_PENDING);
+	assert(!IS_ASYNC_STATUS(Status));
+	return Status;
+    }
+#if DBG
+    LoopOverList(Env, &IopExecEnvList, IOP_EXEC_ENV, QueueListEntry) {
+	assert(Env->AsyncObjId != AsyncObjId);
+    }
+#endif
+    PIOP_EXEC_ENV Env = Fiber->FiberData;
+    assert(Env);
+    assert(Env->AsyncObjId == ULONG_MAX);
+    Env->AsyncObjId = AsyncObjId;
+wait:
+    KiYieldCoroutine();
+
+    /* If we got here, control has returned from the master fiber to us.
+     * Continue executing the async object. */
+    assert(Env->AsyncObjId == AsyncObjId);
+    NTSTATUS Status = NtAsyncContinue(AsyncObjId, FALSE);
+    if (Status == STATUS_ASYNC_PENDING) {
+	goto wait;
+    }
+    assert(!IS_ASYNC_STATUS(Status));
+    Env->AsyncObjId = ULONG_MAX;
+    return Status;
+}
+
+static NTAPI VOID KiAsyncResume(IN PVOID ApcContext,
+				IN ULONG AsyncObjId,
+				IN ULONG Reserved)
+{
+    UNREFERENCED_PARAMETER(ApcContext);
+    UNREFERENCED_PARAMETER(Reserved);
+    LoopOverList(Env, &IopExecEnvList, IOP_EXEC_ENV, QueueListEntry) {
+	if (Env->AsyncObjId == AsyncObjId) {
+	    assert(Env->Suspended);
+	    Env->Suspended = FALSE;
+	    return;
+	}
+    }
+    assert(FALSE);
+}
+
 NTSTATUS KiInitCoroutine(PVOID CoroutineChainHead)
 {
     KiCoroutineStackChainHead = CoroutineChainHead;
     RET_ERR(RtlConvertThreadToFiber(NULL, TRUE));
     KiMasterFiber = NtCurrentTeb()->NtTib.FiberData;
-    return STATUS_SUCCESS;
+
+    assert(!NtCurrentTeb()->AsyncYield);
+    NtCurrentTeb()->AsyncYield = KiAsyncYield;
+    THREAD_EXECUTION_MODE ExecutionMode = {
+	.AsyncObjMaxId = MAX_ASYNC_OBJ_COUNT - 1,
+	.Flags = THREAD_ASYNC_SIGNAL_NOTIFICATION,
+	.ResumeRoutine = KiAsyncResume
+    };
+    return NtSetThreadExecutionMode(&ExecutionMode);
 }
