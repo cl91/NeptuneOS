@@ -298,17 +298,13 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 		       IN PCSTR DriverServicePath)
 {
     NTSTATUS Status;
-    ULONG RegValueType = 0;
-    PCSTR DriverImagePath = NULL;
-    POBJECT KeyObject = NULL;
-    PVOID DriverImageHandle = NULL;
-    PSECTION DriverImageSection = NULL;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    POBJECT DriverObjectDirectory;
 	    PCSTR DriverName;
 	    PCSTR DriverImagePath;
 	    POBJECT KeyObject;
+	    ULONG RegValueType;
 	    OB_OBJECT_ATTRIBUTES ObjectAttributes;
 	    IO_OPEN_CONTEXT OpenContext;
 	    PVOID DriverImageHandle;
@@ -360,17 +356,15 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 
     /* Read the ImagePath value from the driver service registry key. */
     AWAIT(Status, CmReadKeyValueByPath, State,
-	  DriverServicePath, "ImagePath", &KeyObject,
-	  &RegValueType, (PPVOID)&DriverImagePath);
+	  DriverServicePath, "ImagePath", &Locals->KeyObject,
+	  &Locals->RegValueType, (PPVOID)&Locals->DriverImagePath);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    assert(KeyObject);
-    assert(DriverImagePath);
-    Locals->KeyObject = KeyObject;
-    Locals->DriverImagePath = DriverImagePath;
+    assert(Locals->KeyObject);
+    assert(Locals->DriverImagePath);
 
-    if (RegValueType != REG_SZ && RegValueType != REG_EXPAND_SZ) {
+    if (Locals->RegValueType != REG_SZ && Locals->RegValueType != REG_EXPAND_SZ) {
 	Status = STATUS_OBJECT_NAME_INVALID;
 	goto out;
     }
@@ -390,11 +384,12 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 
     AWAIT(Status, ObOpenObjectByName, State,
 	  Locals->ObjectAttributes, OBJECT_TYPE_FILE, FILE_EXECUTE,
-	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &DriverImageHandle);
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &Locals->DriverImageHandle);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Status = ObReferenceObjectByHandle(Thread, DriverImageHandle, OBJECT_TYPE_FILE,
+    Status = ObReferenceObjectByHandle(Thread, Locals->DriverImageHandle,
+				       OBJECT_TYPE_FILE,
 				       (PVOID *)&Locals->DriverImageFile);
     /* Since there is no async routine invocation between ObOpenObjectByName and
      * ObReferenceObjectByHandle, this handle cannot be closed by another thread.
@@ -404,7 +399,6 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     if (!NT_SUCCESS(Status)) {
 	KeBugCheckMsg("IopLoadDriver: ObReferenceObjectByHandle should always succeed.");
     }
-    Locals->DriverImageHandle = DriverImageHandle;
     AWAIT(Status, NtClose, State, Locals->DriverImageHandle);
     /* If NtClose failed for some reason here (eg. if the async ops was canceled), we will
      * have to leak this handle. This is fine as the handle table is eventually cleaned up
@@ -416,11 +410,11 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 
     /* Create the driver image section */
     AWAIT(Status, MmCreateSectionEx, State,
-	  Locals->DriverImageFile, 0, PAGE_EXECUTE, SEC_IMAGE, &DriverImageSection);
+	  Locals->DriverImageFile, 0, PAGE_EXECUTE, SEC_IMAGE,
+	  &Locals->DriverImageSection);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals->DriverImageSection = DriverImageSection;
 
     /* Create the driver object */
     DRIVER_OBJ_CREATE_CONTEXT CreaCtx = {

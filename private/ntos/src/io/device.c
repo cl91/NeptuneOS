@@ -383,17 +383,18 @@ NTSTATUS IopDeviceObjectOpenProc(IN ASYNC_STATE State,
     assert(Context != NULL);
     assert(pOpenedInstance != NULL);
 
-    /* These must come before ASYNC_BEGIN since they are referenced
-     * throughout the whole function (in particular, after the AWAIT call) */
+    /* These input parameters are reinitialized on every invocation, before
+     * control resumes at an AWAIT statement. */
     PIO_DEVICE_OBJECT Device = (PIO_DEVICE_OBJECT)Object;
     PIO_OPEN_CONTEXT OpenContext = (PIO_OPEN_CONTEXT)Context;
-    PIO_FILE_OBJECT FileObject = NULL;
     assert(Device->DriverObject != NULL);
 
     /* This is initialized to STATUS_NTOS_BUG so we can catch bugs */
     NTSTATUS Status = STATUS_NTOS_BUG;
 
-    ASYNC_BEGIN(State, Thread);
+    ASYNC_BEGIN(State, Thread, Locals, {
+	    PIO_FILE_OBJECT FileObject;
+	});
 
     /* Reject the open if the open context is not IO_OPEN_CONTEXT */
     if (Context->Type != OPEN_CONTEXT_DEVICE_OPEN) {
@@ -409,11 +410,11 @@ NTSTATUS IopDeviceObjectOpenProc(IN ASYNC_STATE State,
     }
 
     AWAIT(Status, IopOpenDevice, State, Device, NULL,
-	  SubPath, DesiredAccess, Attributes, OpenContext, &FileObject);
+	  SubPath, DesiredAccess, Attributes, OpenContext, &Locals->FileObject);
 
 out:
     if (NT_SUCCESS(Status)) {
-	*pOpenedInstance = FileObject;
+	*pOpenedInstance = Locals->FileObject;
 	*pRemainingPath = SubPath + strlen(SubPath);
 	Status = STATUS_SUCCESS;
     } else {
