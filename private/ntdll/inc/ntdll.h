@@ -17,6 +17,8 @@
 
 #define CDECL		__cdecl
 
+#define BOOT_MODULES_DIRECTORY	L"\\\\?\\BootModules"
+
 #undef DPRINT
 #undef DPRINT1
 #if DBG

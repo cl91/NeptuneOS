@@ -269,7 +269,6 @@ typedef enum _SYSTEM_INFORMATION_CLASS {
     SystemMemoryChannelInformation                        = 139, // 0x8B
     SystemBootLogoInformation                             = 140, // 0x8C
     SystemProcessorPerformanceInformationEx               = 141, // 0x8D
-    SystemSpare0                                          = 142, // 0x8E - 6.2 to 1511
     SystemCriticalProcessErrorLogInformation              = 142, // 0x8E - 1607 and higher
     SystemSecureBootPolicyInformation                     = 143, // 0x8F
     SystemPageFileInformationEx                           = 144, // 0x90
@@ -376,6 +375,7 @@ typedef enum _SYSTEM_INFORMATION_CLASS {
     SystemResourceDeadlockTimeout                         = 245, // 0xF5
     SystemBreakOnContextUnwindFailureInformation          = 246, // 0xF6
     SystemOslRamdiskInformation                           = 247, // 0xF7
+    SystemRootInformation                                 = 248, // 0xF8
 
     MaxSystemInfoClass
 } SYSTEM_INFORMATION_CLASS, *PSYSTEM_INFORMATION_CLASS;
@@ -1087,6 +1087,11 @@ typedef struct _SYSTEM_SYSTEM_PARTITION_INFORMATION {
 typedef struct _SYSTEM_SYSTEM_DISK_INFORMATION {
     UNICODE_STRING SystemDisk;
 } SYSTEM_SYSTEM_DISK_INFORMATION, *PSYSTEM_SYSTEM_DISK_INFORMATION;
+
+// Class 248
+typedef struct _SYSTEM_ROOT_INFORMATION {
+    WCHAR SystemRoot[260];
+} SYSTEM_ROOT_INFORMATION, *PSYSTEM_ROOT_INFORMATION;
 
 #ifndef _NTOSKRNL_
 NTAPI NTSYSAPI NTSTATUS NtDisplayString(IN PCUNICODE_STRING String);
