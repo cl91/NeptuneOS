@@ -48,9 +48,9 @@ static const INFORMATION_CLASS_INFO PspProcessInfoClass[] = {
 	     ICIF_QUERY),
 
     /* ProcessExceptionPort */
-    IQS_SAME(HANDLE,
+    IQS_SAME(PROCESS_EXCEPTION_PORT,
 	     ULONG,
-	     ICIF_SET),
+	     ICIF_QUERY | ICIF_SET),
 
     /* ProcessAccessToken */
     IQS_SAME(PROCESS_ACCESS_TOKEN,
