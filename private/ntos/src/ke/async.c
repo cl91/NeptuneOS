@@ -145,7 +145,7 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
      * service dispatcher. */
     Thread->Suspended = TRUE;
     Thread->Alertable = Alertable;
-    ASYNC_YIELD(State, _, {
+    ASYNC_YIELD(State, {
 	    /* If we got here, it means that this async await is being canceled.
 	     * Detach the root wait blocks of the async context. */
 	    KiDetachAsyncContextWaitBlocks(State.AsyncContext);
@@ -171,8 +171,8 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
 
 #define CLEAN_UP_WAIT_FOR_MULTIPLE_OBJECTS(State, Locals)   \
     KiDetachAsyncContextWaitBlocks(State.AsyncContext);	    \
-    assert(Locals.WaitBlocks != NULL);                      \
-    ExFreePoolWithTag(Locals.WaitBlocks, NTOS_KE_TAG)
+    assert(Locals->WaitBlocks != NULL);                      \
+    ExFreePoolWithTag(Locals->WaitBlocks, NTOS_KE_TAG)
 
 NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
 				  IN BOOLEAN Alertable,
@@ -228,9 +228,9 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
 
     /* Allocate the wait blocks. Note if Timeout is NULL, the zeroth wait block
      * is not used. */
-    Locals.WaitBlocks = (PKWAIT_BLOCK)ExAllocatePoolWithTag(sizeof(KWAIT_BLOCK) * Count,
+    Locals->WaitBlocks = (PKWAIT_BLOCK)ExAllocatePoolWithTag(sizeof(KWAIT_BLOCK) * Count,
 							    NTOS_KE_TAG);
-    if (Locals.WaitBlocks == NULL) {
+    if (Locals->WaitBlocks == NULL) {
 	ASYNC_RETURN(State, STATUS_NO_MEMORY);
     }
 
@@ -249,16 +249,16 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
     }
     PKWAIT_BLOCK CurrentWaitBlock = &State.AsyncContext->RootWaitBlock;
     for (ULONG i = (TimeOut ? 0 : 1); i < Count; i++) {
-	CurrentWaitBlock->Next = &Locals.WaitBlocks[i];
-	KiInitializeWaitBlock(&Locals.WaitBlocks[i], State.AsyncContext,
+	CurrentWaitBlock->Next = &Locals->WaitBlocks[i];
+	KiInitializeWaitBlock(&Locals->WaitBlocks[i], State.AsyncContext,
 			      DispatcherObjects[i], WaitType, NULL);
-	CurrentWaitBlock = &Locals.WaitBlocks[i];
+	CurrentWaitBlock = &Locals->WaitBlocks[i];
     }
 
     /* Mark the thread as suspended and yield to the system service dispatcher. */
     Thread->Suspended = TRUE;
     Thread->Alertable = Alertable;
-    ASYNC_YIELD(State, Locals, {
+    ASYNC_YIELD(State, {
 	    CLEAN_UP_WAIT_FOR_MULTIPLE_OBJECTS(State, Locals);
 	});
 

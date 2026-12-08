@@ -254,35 +254,8 @@ typedef struct _IRQ_HANDLER {
  *
  * 2. Use the ASYNC_BEGIN macro to define local variables that need to be saved
  *    when the async function suspends. The local variables defined this way will
- *    be restored when the async function resumes. Note that since this restoration
- *    happens after the body of the await statement has returned, you should NOT
- *    pass local variables defined inside the ASYNC_BEGIN macro as OUT or IN OUT
- *    variables of another async function. In other words, suppose we have the
- *    following async function:
- *
- *        VOID AsyncFcn(IN ASYNC_STATE AsyncState,
- *                      OUT ULONG *pVar);
- *
- *    and (in another async function) we tried to pass an async local variable
- *    to it as an OUT variable and wait for it to complete:
- *
- *        ASYNC_BEGIN(AsyncState, Thread, Locals, {
- *            ULONG Var;
- *        });
- *        AWAIT(Status, AsyncFcn, AsyncState, Locals, &Locals.Var);
- *
- *    THIS IS INCORRECT! This is due to the fact that Locals.Var gets overwritten
- *    by the variable restoration macro _ASYNC_RESTORE_LOCALS (see below), as
- *    soon as the AsyncFcn has returned.
- *
- *    The correct way is to achieve this is to define Var as an ordinary variable
- *    outside the ASYNC_BEGIN macro:
- *
- *        ULONG Var;
- *        AWAIT(State, AsyncFcn, AsyncState, Locals, &Var);
- *
- *    and manually save and restore Var if it is needed to survive another AWAIT
- *    call.
+ *    be allocated from the async stack frame in ASYNC_STACK, rather than from the
+ *    ordinary stack frame of the function.
  *
  * 3. Use ASYNC_RETURN when you need to return a status from an async function.
  *    Simply using the C return statement is INCORRECT!
@@ -377,8 +350,6 @@ typedef struct _ASYNC_STATE {
 			  + (State).StackTop))
 #define _ASYNC_GET_LINENUM(State)		\
     (_ASYNC_GET_FRAME(State)->LineNum)
-#define _ASYNC_GET_LOCALS(State)		\
-    (_ASYNC_GET_FRAME(State)->Locals)
 #define _ASYNC_DEFINE_THREAD(State, _Thread)				\
     UNUSED PTHREAD _Thread = (State).AsyncContext->Thread;		\
     assert(_Thread);							\
@@ -393,16 +364,13 @@ typedef struct _ASYNC_STATE {
     } ASYNC_STACK_FRAME, *PASYNC_STACK_FRAME
 #define _ASYNC_BEGIN_LOCALS(State, _Thread, _Locals, Vars)		\
     _ASYNC_DEFINE_THREAD(State, _Thread);				\
-    struct POINTER_ALIGNMENT _ASYNC_SAVED_LOCALS Vars _Locals;		\
     typedef struct POINTER_ALIGNMENT _ASYNC_STACK_FRAME {		\
 	ULONG LineNum;							\
 	ULONG Size;							\
-	struct POINTER_ALIGNMENT _ASYNC_SAVED_LOCALS Locals;		\
+	struct POINTER_ALIGNMENT _ASYNC_SAVED_LOCALS Vars Locals;	\
     } ASYNC_STACK_FRAME, *PASYNC_STACK_FRAME;				\
-    _Locals = _ASYNC_GET_NEXT_FRAME(State)->Locals
-#define _ASYNC_BEGIN_TAIL_NO_LOCALS(State, Thread)
-#define _ASYNC_BEGIN_TAIL_LOCALS(State, Thread, Locals, Vars)	\
-    memset(&(Locals), 0, sizeof(Locals))
+    struct _ASYNC_SAVED_LOCALS *_Locals =				\
+	&_ASYNC_GET_NEXT_FRAME(State)->Locals
 /* This flag is OR-ed with the line number to indicate that the async
  * operation is being canceled. */
 #define _ASYNC_CANCELED_FLAG (0x80000000UL)
@@ -416,17 +384,6 @@ typedef struct _ASYNC_STATE {
     switch (_ASYNC_GET_LINENUM(State)) {				\
     case _ASYNC_CANCELED_FLAG:						\
     case 0: {
-/* This is magic! */
-#define _ASYNC_MAKE_EMPTY_ARG_			,
-#define _ASYNC_GET_SECOND_ARG(_0, _1, ...)	_1
-#define _ASYNC_DEFERRED_EXPAND(_0, ...)		\
-    _ASYNC_GET_SECOND_ARG(_0, __VA_ARGS__)
-#define _ASYNC_SAVE_LOCALS(State, Locals)				\
-    _ASYNC_DEFERRED_EXPAND(_ASYNC_MAKE_EMPTY_ARG##Locals,		\
-			   _ASYNC_GET_LOCALS(State) = Locals, )
-#define _ASYNC_RESTORE_LOCALS(State, Locals)			\
-    _ASYNC_DEFERRED_EXPAND(_ASYNC_MAKE_EMPTY_ARG##Locals,	\
-			   Locals = _ASYNC_GET_LOCALS(State), )
 
 /**
  * Walk the async stack
@@ -483,14 +440,12 @@ typedef struct _ASYNC_STATE {
  *         ...
  *     });
  *     @param AsyncState The current async state
- *     @param Locals The local variables that are saved across async calls
+ *     @param Locals The pointer to the local variables in the async stack frame
  */
 #define ASYNC_BEGIN(...)						\
     _ASYNC_GET_MACRO(__VA_ARGS__, _ASYNC_BEGIN_LOCALS, ,		\
 		     _ASYNC_BEGIN_NO_LOCALS)(__VA_ARGS__);		\
-    _ASYNC_BEGIN_COMMON(__VA_ARGS__);					\
-    _ASYNC_GET_MACRO(__VA_ARGS__, _ASYNC_BEGIN_TAIL_LOCALS, ,		\
-		     _ASYNC_BEGIN_TAIL_NO_LOCALS)(__VA_ARGS__)
+    _ASYNC_BEGIN_COMMON(__VA_ARGS__)
 
 /**
  * Check that we are inside an ASYNC_BEGIN ASYNC_END block
@@ -557,13 +512,9 @@ static inline BOOLEAN KiAsyncIsDone(IN NTSTATUS Status)
  *               STATUS_ASYNC_CANCELED if the wait is canceled.
  * @param Func Function to call
  * @param State Async state of the current function
- * @param Locals Saved local variables declared in ASYNC_BEGIN.
- *        If empty, use _
  *
  * Examples:
- *     AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals, ...)
- *   If no local variables are being saved, use _ in place of Locals:
- *     AWAIT(Status, KeWaitForSingleObject, AsyncState, _, ...)
+ *     AWAIT(Status, KeWaitForSingleObject, AsyncState, ...)
  *
  * Note if STATUS_ASYNC_CANCELED is returned (meaning an async context
  * is in the process of being destroyed), you must perform any
@@ -583,39 +534,32 @@ static inline BOOLEAN KiAsyncIsDone(IN NTSTATUS Status)
  *
  * [1] https://gcc.gnu.org/bugzilla/show_bug.cgi?id=94535
  */
-#define AWAIT(Status, Func, State, Locals, ...)				\
-    _ASYNC_SAVE_LOCALS(State, Locals);					\
-    } case __LINE__: case __LINE__ | _ASYNC_CANCELED_FLAG: {		\
+#define AWAIT(Status, Func, State, ...)					\
+    ; } case __LINE__: case __LINE__ | _ASYNC_CANCELED_FLAG: {		\
     if (!KiAsyncIsDone(Status = Func(State __VA_OPT__(,) __VA_ARGS__)))	\
-	return _KI_ASYNC_YIELD(State, __LINE__);			\
-    _ASYNC_RESTORE_LOCALS(State, Locals)
+	return _KI_ASYNC_YIELD(State, __LINE__)
 
 /**
  * IMPORTANT: You MUST use the following macros, AWAIT_IF if you want to await
  * conditionally. Enclosing the AWAIT statement in an if-statement is INCORRECT!
  */
-#define AWAIT_IF(Cond, Status, Func, State, Locals, ...)		\
+#define AWAIT_IF(Cond, Status, Func, State, ...)			\
     if (Cond) {								\
-	_ASYNC_SAVE_LOCALS(State, Locals);				\
     case __LINE__: case __LINE__ | _ASYNC_CANCELED_FLAG:		\
 	if (!KiAsyncIsDone(Status =					\
 			   Func(State __VA_OPT__(,) __VA_ARGS__)))	\
 	    return _KI_ASYNC_YIELD(State, __LINE__);			\
-	_ASYNC_RESTORE_LOCALS(State, Locals);				\
     } } {
 
 /**
  * Yield execution
  */
-#define ASYNC_YIELD(State, Locals, CancelOps)	\
-    _ASYNC_SAVE_LOCALS(State, Locals);		\
+#define ASYNC_YIELD(State, CancelOps)		\
     return _KI_ASYNC_YIELD(State, __LINE__);	\
     } case __LINE__ | _ASYNC_CANCELED_FLAG: {	\
-	_ASYNC_RESTORE_LOCALS(State, Locals);	\
 	CancelOps;				\
 	return STATUS_ASYNC_CANCELED;		\
-    } case __LINE__: {				\
-    _ASYNC_RESTORE_LOCALS(State, Locals);
+    } case __LINE__: {
 
 /* bugcheck.c */
 VOID KeBugCheckMsg(IN PCSTR Format, ...) __attribute__ ((format(printf, 1, 2)));

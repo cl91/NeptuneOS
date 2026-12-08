@@ -597,21 +597,21 @@ NTSTATUS CcPinData(IN ASYNC_STATE State,
 	    PPIN_DATA_CALLBACK_CONTEXT Context;
 	});
 
-    Locals.Context = CiAllocatePool(sizeof(PIN_DATA_CALLBACK_CONTEXT));
-    if (!Locals.Context) {
+    Locals->Context = CiAllocatePool(sizeof(PIN_DATA_CALLBACK_CONTEXT));
+    if (!Locals->Context) {
 	ASYNC_RETURN(State, STATUS_INSUFFICIENT_RESOURCES);
     }
-    KeInitializeEvent(&Locals.Context->Event, NotificationEvent);
-    CcPinDataEx(Fcb, FileOffset, Length, FALSE, CiPinDataCallback, Locals.Context);
+    KeInitializeEvent(&Locals->Context->Event, NotificationEvent);
+    CcPinDataEx(Fcb, FileOffset, Length, FALSE, CiPinDataCallback, Locals->Context);
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.Context->Event.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->Context->Event.Header, FALSE, NULL);
 
     if (Status != STATUS_ASYNC_CANCELED) {
-	Status = Locals.Context->Status;
+	Status = Locals->Context->Status;
     }
-    KeUninitializeEvent(&Locals.Context->Event);
-    CiFreePool(Locals.Context);
+    KeUninitializeEvent(&Locals->Context->Event);
+    CiFreePool(Locals->Context);
     ASYNC_END(State, Status);
 }
 

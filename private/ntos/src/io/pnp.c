@@ -364,9 +364,9 @@ static NTSTATUS IopLoadDriverByBaseName(IN ASYNC_STATE State,
     ASYNC_BEGIN(State, Thread, Locals, {
 	    CHAR DriverService[256];
 	});
-    snprintf(Locals.DriverService, sizeof(Locals.DriverService),
+    snprintf(Locals->DriverService, sizeof(Locals->DriverService),
 	     REG_SERVICE_KEY "\\%s", BaseName);
-    AWAIT(Status, IopLoadDriver, State, Locals, Locals.DriverService);
+    AWAIT(Status, IopLoadDriver, State, Locals->DriverService);
     ASYNC_END(State, Status);
 }
 
@@ -507,16 +507,16 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
     }
 
     /* Query the device enum key to find the driver service to load */
-    snprintf(Locals.KeyPath, sizeof(Locals.KeyPath), REG_ENUM_KEY "\\%s\\%s",
+    snprintf(Locals->KeyPath, sizeof(Locals->KeyPath), REG_ENUM_KEY "\\%s\\%s",
 	     DeviceNode->DeviceId, DeviceNode->InstanceId);
-    AWAIT(Status, CmReadKeyValueByPath, State, Locals,
-	  Locals.KeyPath, "Service", &EnumKey,
+    AWAIT(Status, CmReadKeyValueByPath, State,
+	  Locals->KeyPath, "Service", &EnumKey,
 	  &RegValueType, (PPVOID)&DriverServiceName);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
     assert(EnumKey);
-    Locals.EnumKey = EnumKey;
+    Locals->EnumKey = EnumKey;
     if (RegValueType != REG_SZ) {
 	Status = STATUS_DRIVER_UNABLE_TO_LOAD;
 	goto out;
@@ -527,28 +527,28 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 	Status = STATUS_NO_MEMORY;
 	goto out;
     }
-    DeviceNode->LoadIntoBusDriver = IopGetRegDword(Locals.EnumKey, "LoadIntoBusDriver");
+    DeviceNode->LoadIntoBusDriver = IopGetRegDword(Locals->EnumKey, "LoadIntoBusDriver");
 
     /* Also query the upper and lower device filter drivers */
-    Locals.DeviceUpperFilterNames = IopGetMultiSz(Locals.EnumKey, "UpperFilters");
-    Locals.DeviceLowerFilterNames = IopGetMultiSz(Locals.EnumKey, "LowerFilters");
+    Locals->DeviceUpperFilterNames = IopGetMultiSz(Locals->EnumKey, "UpperFilters");
+    Locals->DeviceLowerFilterNames = IopGetMultiSz(Locals->EnumKey, "LowerFilters");
 
     /* Query the class key to find the upper and lower class filters */
-    PCSTR ClassGuid = IopGetRegSz(Locals.EnumKey, "ClassGUID");
+    PCSTR ClassGuid = IopGetRegSz(Locals->EnumKey, "ClassGUID");
     if (!ClassGuid) {
 	goto load;
     }
 
-    snprintf(Locals.KeyPath, sizeof(Locals.KeyPath), REG_CLASS_KEY "\\%s",
+    snprintf(Locals->KeyPath, sizeof(Locals->KeyPath), REG_CLASS_KEY "\\%s",
 	     ClassGuid);
-    Locals.ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
-    Locals.ObjectAttributes.ObjectNameBuffer = Locals.KeyPath;
-    Locals.ObjectAttributes.ObjectNameBufferLength = strlen(Locals.KeyPath) + 1;
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
-    Locals.OpenContext.Create = FALSE;
-    AWAIT(Status, ObOpenObjectByName, State, Locals,
-	  Locals.ObjectAttributes, OBJECT_TYPE_KEY, KEY_ENUMERATE_SUB_KEYS,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, &ClassKeyHandle);
+    Locals->ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
+    Locals->ObjectAttributes.ObjectNameBuffer = Locals->KeyPath;
+    Locals->ObjectAttributes.ObjectNameBufferLength = strlen(Locals->KeyPath) + 1;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
+    Locals->OpenContext.Create = FALSE;
+    AWAIT(Status, ObOpenObjectByName, State,
+	  Locals->ObjectAttributes, OBJECT_TYPE_KEY, KEY_ENUMERATE_SUB_KEYS,
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &ClassKeyHandle);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
@@ -566,26 +566,26 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 	KeBugCheckMsg("IopDeviceNodeLoadDrivers: ObReferenceObjectByHandle "
 		      "should always succeed.");
     }
-    Locals.ClassKey = ClassKey;
-    Locals.ClassKeyHandle = ClassKeyHandle;
-    AWAIT(Status, NtClose, State, Locals, Locals.ClassKeyHandle);
+    Locals->ClassKey = ClassKey;
+    Locals->ClassKeyHandle = ClassKeyHandle;
+    AWAIT(Status, NtClose, State, Locals->ClassKeyHandle);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
-    Locals.ClassKeyHandle = NULL;
-    Locals.ClassUpperFilterNames = IopGetMultiSz(Locals.ClassKey, "UpperFilters");
-    Locals.ClassLowerFilterNames = IopGetMultiSz(Locals.ClassKey, "LowerFilters");
+    Locals->ClassKeyHandle = NULL;
+    Locals->ClassUpperFilterNames = IopGetMultiSz(Locals->ClassKey, "UpperFilters");
+    Locals->ClassLowerFilterNames = IopGetMultiSz(Locals->ClassKey, "LowerFilters");
 
 load:
     /* Record the filter driver names in the device node */
     IF_ERR_GOTO(out, Status,
-		IopAllocateFilterDriverNames(Locals.DeviceUpperFilterNames,
-					     Locals.ClassUpperFilterNames,
+		IopAllocateFilterDriverNames(Locals->DeviceUpperFilterNames,
+					     Locals->ClassUpperFilterNames,
 					     &DeviceNode->UpperFilterCount,
 					     &DeviceNode->UpperFilterNames));
     IF_ERR_GOTO(out, Status,
-		IopAllocateFilterDriverNames(Locals.DeviceLowerFilterNames,
-					     Locals.ClassLowerFilterNames,
+		IopAllocateFilterDriverNames(Locals->DeviceLowerFilterNames,
+					     Locals->ClassLowerFilterNames,
 					     &DeviceNode->LowerFilterCount,
 					     &DeviceNode->LowerFilterNames));
 
@@ -597,39 +597,39 @@ load:
     }
 
     /* Otherwise, load lower filter drivers first */
-    Locals.Idx = 0;
+    Locals->Idx = 0;
 lower:
-    if (Locals.Idx >= DeviceNode->LowerFilterCount) {
+    if (Locals->Idx >= DeviceNode->LowerFilterCount) {
 	goto function;
     }
-    AWAIT(Status, IopLoadDriverByBaseName, State, Locals,
-	  DeviceNode->LowerFilterNames[Locals.Idx]);
+    AWAIT(Status, IopLoadDriverByBaseName, State,
+	  DeviceNode->LowerFilterNames[Locals->Idx]);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals.Idx++;
+    Locals->Idx++;
     goto lower;
 
 function:
     /* Load function driver next */
-    AWAIT(Status, IopLoadDriverByBaseName, State, Locals,
+    AWAIT(Status, IopLoadDriverByBaseName, State,
 	  DeviceNode->DriverServiceName);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
 
     /* Finally, load upper filter drivers */
-    Locals.Idx = 0;
+    Locals->Idx = 0;
 upper:
-    if (Locals.Idx >= DeviceNode->UpperFilterCount) {
+    if (Locals->Idx >= DeviceNode->UpperFilterCount) {
 	goto inject;
     }
-    AWAIT(Status, IopLoadDriverByBaseName, State, Locals,
-	  DeviceNode->UpperFilterNames[Locals.Idx]);
+    AWAIT(Status, IopLoadDriverByBaseName, State,
+	  DeviceNode->UpperFilterNames[Locals->Idx]);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals.Idx++;
+    Locals->Idx++;
     goto upper;
 
 inject:
@@ -674,13 +674,13 @@ out:
     }
     /* Dereference the enum key object because the CmReadKeyValueByPath routine
      * increases its reference count. */
-    if (Locals.EnumKey) {
-	ObDereferenceObject(Locals.EnumKey);
+    if (Locals->EnumKey) {
+	ObDereferenceObject(Locals->EnumKey);
     }
-    if (Locals.ClassKey) {
-	ObDereferenceObject(Locals.ClassKey);
+    if (Locals->ClassKey) {
+	ObDereferenceObject(Locals->ClassKey);
     }
-    assert(!Locals.ClassKeyHandle);
+    assert(!Locals->ClassKeyHandle);
     ASYNC_END(State, Status);
 }
 
@@ -790,29 +790,29 @@ static NTSTATUS IopDeviceNodeAddDevice(IN ASYNC_STATE AsyncState,
     }
 
 check:
-    if (Locals.LowerFilterCount < DeviceNode->LowerFilterCount) {
-	Locals.DriverName = DeviceNode->LowerFilterNames[Locals.LowerFilterCount++];
+    if (Locals->LowerFilterCount < DeviceNode->LowerFilterCount) {
+	Locals->DriverName = DeviceNode->LowerFilterNames[Locals->LowerFilterCount++];
 	goto call;
     }
-    if (!Locals.FunctionDriverCalled) {
-	Locals.DriverName = DeviceNode->DriverServiceName;
-	Locals.FunctionDriverCalled = TRUE;
+    if (!Locals->FunctionDriverCalled) {
+	Locals->DriverName = DeviceNode->DriverServiceName;
+	Locals->FunctionDriverCalled = TRUE;
 	goto call;
     }
-    if (Locals.UpperFilterCount < DeviceNode->UpperFilterCount) {
-	Locals.DriverName = DeviceNode->UpperFilterNames[Locals.UpperFilterCount++];
+    if (Locals->UpperFilterCount < DeviceNode->UpperFilterCount) {
+	Locals->DriverName = DeviceNode->UpperFilterNames[Locals->UpperFilterCount++];
 	goto call;
     }
     Status = STATUS_SUCCESS;
     goto end;
 
 call:
-    if (!Locals.DriverName) {
+    if (!Locals->DriverName) {
 	assert(FALSE);
 	Status = STATUS_INTERNAL_ERROR;
 	goto end;
     }
-    PCSTR DriverProcessName = Locals.DriverName;
+    PCSTR DriverProcessName = Locals->DriverName;
     if (DeviceNode->LoadIntoBusDriver) {
 	assert(DeviceNode->Parent);
 	DriverProcessName = IopGetDriverProcessName(DeviceNode);
@@ -821,22 +821,22 @@ call:
     PIO_DRIVER_OBJECT DriverObject = IopGetDriverObject(DriverProcessName);
     IF_ERR_GOTO(end, Status, IopQueueAddDeviceRequest(Thread, DeviceNode,
 						      DriverObject,
-						      Locals.DriverName,
-						      &Locals.PendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+						      Locals->DriverName,
+						      &Locals->PendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
     if (!NT_SUCCESS(Status)) {
 	goto end;
     }
-    IopCleanupPendingIrp(Locals.PendingIrp);
-    Locals.PendingIrp = NULL;
+    IopCleanupPendingIrp(Locals->PendingIrp);
+    Locals->PendingIrp = NULL;
     if (DeviceNode->LoadIntoBusDriver ||
-	Locals.DriverName == DeviceNode->DriverServiceName) {
+	Locals->DriverName == DeviceNode->DriverServiceName) {
 	goto check;
     }
 
@@ -845,20 +845,20 @@ call:
     PIO_DRIVER_OBJECT FunctionDriver = IopGetDriverObject(DeviceNode->DriverServiceName);
     IF_ERR_GOTO(end, Status, IopQueueAddDeviceRequest(Thread, DeviceNode,
 						      FunctionDriver,
-						      Locals.DriverName,
-						      &Locals.PendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+						      Locals->DriverName,
+						      &Locals->PendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
 	goto out;
     }
-    Status = Locals.PendingIrp->IoResponseStatus.Status;
+    Status = Locals->PendingIrp->IoResponseStatus.Status;
     if (!NT_SUCCESS(Status)) {
 	goto end;
     }
-    IopCleanupPendingIrp(Locals.PendingIrp);
-    Locals.PendingIrp = NULL;
+    IopCleanupPendingIrp(Locals->PendingIrp);
+    Locals->PendingIrp = NULL;
     goto check;
 
 end:
@@ -878,8 +878,8 @@ out:
 	IopDeviceNodeSetCurrentState(DeviceNode, DeviceNodeAddDeviceFailed);
 	DeviceNode->ErrorStatus = Status;
     }
-    if (Locals.PendingIrp != NULL) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp != NULL) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
     ASYNC_END(AsyncState, Status);
 }
@@ -1273,9 +1273,9 @@ static NTSTATUS IopDeviceNodeAssignResources(IN ASYNC_STATE AsyncState,
 	    PPENDING_IRP FilterResPendingIrp;
 	    PIO_RESOURCE_REQUIREMENTS_LIST Res;
 	});
-    Locals.QueryResPendingIrp = NULL;
-    Locals.FilterResPendingIrp = NULL;
-    Locals.Res = NULL;
+    Locals->QueryResPendingIrp = NULL;
+    Locals->FilterResPendingIrp = NULL;
+    Locals->Res = NULL;
 
     if (IopDeviceNodeGetCurrentState(DeviceNode) != DeviceNodeDevicesAdded) {
 	DbgTrace("Device node state is %d. Not assigning resources.\n",
@@ -1298,35 +1298,35 @@ static NTSTATUS IopDeviceNodeAssignResources(IN ASYNC_STATE AsyncState,
 	assert(Length);
 	ULONG ListSize = sizeof(IO_RESOURCE_REQUIREMENTS_LIST) + sizeof(IO_RESOURCE_LIST) +
 	    sizeof(IO_RESOURCE_DESCRIPTOR);
-	Locals.Res = ExAllocatePoolWithTag(ListSize, NTOS_IO_TAG);
-	if (!Locals.Res) {
+	Locals->Res = ExAllocatePoolWithTag(ListSize, NTOS_IO_TAG);
+	if (!Locals->Res) {
 	    Status = STATUS_NO_MEMORY;
 	    goto out;
 	}
-	Locals.Res->ListSize = ListSize;
-	Locals.Res->InterfaceType = Internal;
-	Locals.Res->AlternativeLists = 1;
-	Locals.Res->List[0].Count = 1;
-	Locals.Res->List[0].Version = 1;
-	Locals.Res->List[0].Revision = 1;
-	Locals.Res->List[0].Descriptors[0].Type = CmResourceTypeMemory;
-	Locals.Res->List[0].Descriptors[0].ShareDisposition = CmResourceShareDeviceExclusive;
-	Locals.Res->List[0].Descriptors[0].Memory.Length = Length;
-	Locals.Res->List[0].Descriptors[0].Memory.Alignment = 1;
-	Locals.Res->List[0].Descriptors[0].Memory.MinimumAddress.QuadPart = Address;
-	Locals.Res->List[0].Descriptors[0].Memory.MaximumAddress.QuadPart = Address+Length-1;
+	Locals->Res->ListSize = ListSize;
+	Locals->Res->InterfaceType = Internal;
+	Locals->Res->AlternativeLists = 1;
+	Locals->Res->List[0].Count = 1;
+	Locals->Res->List[0].Version = 1;
+	Locals->Res->List[0].Revision = 1;
+	Locals->Res->List[0].Descriptors[0].Type = CmResourceTypeMemory;
+	Locals->Res->List[0].Descriptors[0].ShareDisposition = CmResourceShareDeviceExclusive;
+	Locals->Res->List[0].Descriptors[0].Memory.Length = Length;
+	Locals->Res->List[0].Descriptors[0].Memory.Alignment = 1;
+	Locals->Res->List[0].Descriptors[0].Memory.MinimumAddress.QuadPart = Address;
+	Locals->Res->List[0].Descriptors[0].Memory.MaximumAddress.QuadPart = Address+Length-1;
 	goto filter;
     }
 
     IF_ERR_GOTO(out, Status,
 		IopQueueQueryResourceRequirementsRequest(Thread, DeviceNode->PhyDevObj,
-							 &Locals.QueryResPendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.QueryResPendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+							 &Locals->QueryResPendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->QueryResPendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.QueryResPendingIrp);
+	IopCancelPendingIrp(Locals->QueryResPendingIrp);
     } else {
-	Status = Locals.QueryResPendingIrp->IoResponseStatus.Status;
+	Status = Locals->QueryResPendingIrp->IoResponseStatus.Status;
     }
     if (!NT_SUCCESS(Status)) {
 	DbgTrace("Failed to query device resource requirements for %s\\%s. Status = 0x%x\n",
@@ -1335,17 +1335,17 @@ static NTSTATUS IopDeviceNodeAssignResources(IN ASYNC_STATE AsyncState,
 	goto out;
     }
 
-    Locals.Res = Locals.QueryResPendingIrp->IoResponseData;
-    if (Locals.Res == NULL) {
+    Locals->Res = Locals->QueryResPendingIrp->IoResponseData;
+    if (Locals->Res == NULL) {
 	Status = STATUS_SUCCESS;
 	goto filter;
     }
-    if (Locals.Res->ListSize <= MINIMAL_IO_RESOURCE_REQUIREMENTS_LIST_SIZE ||
-	Locals.Res->ListSize != Locals.QueryResPendingIrp->IoResponseDataSize) {
+    if (Locals->Res->ListSize <= MINIMAL_IO_RESOURCE_REQUIREMENTS_LIST_SIZE ||
+	Locals->Res->ListSize != Locals->QueryResPendingIrp->IoResponseDataSize) {
 	Status = STATUS_INVALID_PARAMETER;
 	goto out;
     }
-    Locals.QueryResPendingIrp->IoResponseData = NULL;
+    Locals->QueryResPendingIrp->IoResponseData = NULL;
 
 filter:
     /* Queue a FILTER-RESOURCE-REQUIREMENTS request to the function driver so it can
@@ -1353,22 +1353,22 @@ filter:
     IF_ERR_GOTO(out, Status,
 		IopQueueFilterResourceRequirementsRequest(Thread,
 							  IopGetTopDevice(DeviceNode->PhyDevObj),
-							  Locals.Res,
-							  &Locals.FilterResPendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.FilterResPendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+							  Locals->Res,
+							  &Locals->FilterResPendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->FilterResPendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.FilterResPendingIrp);
+	IopCancelPendingIrp(Locals->FilterResPendingIrp);
 	goto out;
     }
-    Status = Locals.FilterResPendingIrp->IoResponseStatus.Status;
-    if (NT_SUCCESS(Status) && Locals.FilterResPendingIrp->IoResponseData) {
-	PIO_RESOURCE_REQUIREMENTS_LIST NewList = Locals.FilterResPendingIrp->IoResponseData;
+    Status = Locals->FilterResPendingIrp->IoResponseStatus.Status;
+    if (NT_SUCCESS(Status) && Locals->FilterResPendingIrp->IoResponseData) {
+	PIO_RESOURCE_REQUIREMENTS_LIST NewList = Locals->FilterResPendingIrp->IoResponseData;
 	if (NewList->ListSize > MINIMAL_IO_RESOURCE_REQUIREMENTS_LIST_SIZE &&
-	    NewList->ListSize == Locals.FilterResPendingIrp->IoResponseDataSize) {
-	    IopFreePool(Locals.Res);
-	    Locals.Res = NewList;
-	    Locals.FilterResPendingIrp->IoResponseData = NULL;
+	    NewList->ListSize == Locals->FilterResPendingIrp->IoResponseDataSize) {
+	    IopFreePool(Locals->Res);
+	    Locals->Res = NewList;
+	    Locals->FilterResPendingIrp->IoResponseData = NULL;
 	}
     }
 
@@ -1382,7 +1382,7 @@ filter:
 	DeviceNode->TranslatedResources = NULL;
     }
 
-    if (!Locals.Res) {
+    if (!Locals->Res) {
 	DbgTrace("Device node %s\\%s does not require any IO resource\n",
 		 DeviceNode->DeviceId, DeviceNode->InstanceId);
 	Status = STATUS_SUCCESS;
@@ -1391,26 +1391,26 @@ filter:
 
     DbgTrace("Trying to satisfy the following resource requirements for "
 	     "device node %s\\%s:\n", DeviceNode->DeviceId, DeviceNode->InstanceId);
-    IoDbgPrintResouceRequirementsList(Locals.Res);
-    assert(Locals.Res->AlternativeLists);
+    IoDbgPrintResouceRequirementsList(Locals->Res);
+    assert(Locals->Res->AlternativeLists);
 
     /* For each alternative list, see if we can satisfy its resource requirements.
      * Each list represents a set of resources that must be satisfied simultaneously,
      * and we need at least one list satisfied for the resource arbitration to succeed. */
-    PIO_RESOURCE_LIST List = Locals.Res->List;
-    for (ULONG i = 0; i < Locals.Res->AlternativeLists; i++) {
+    PIO_RESOURCE_LIST List = Locals->Res->List;
+    for (ULONG i = 0; i < Locals->Res->AlternativeLists; i++) {
 	if (!List->Count) {
 	    assert(FALSE);
 	    Status = STATUS_INVALID_PARAMETER;
 	    goto out;
 	}
 	DbgTrace("Trying to assign resources for list %d\n", i);
-	Status = IopAssignResourcesForList(DeviceNode, Locals.Res, &List);
+	Status = IopAssignResourcesForList(DeviceNode, Locals->Res, &List);
 	if (NT_SUCCESS(Status)) {
 	    DbgTrace("Successfully assigned resources for list %d\n", i);
-	    DeviceNode->BusInformation.LegacyBusType = Locals.Res->InterfaceType;
-	    DeviceNode->BusInformation.BusNumber = Locals.Res->BusNumber;
-	    DeviceNode->SlotNumber = Locals.Res->SlotNumber;
+	    DeviceNode->BusInformation.LegacyBusType = Locals->Res->InterfaceType;
+	    DeviceNode->BusInformation.BusNumber = Locals->Res->BusNumber;
+	    DeviceNode->SlotNumber = Locals->Res->SlotNumber;
 	    break;
 	} else {
 	    DbgTrace("Failed to assign resources for list %d, error 0x%x\n", i, Status);
@@ -1418,14 +1418,14 @@ filter:
     }
 
 out:
-    if (Locals.Res) {
-	IopFreePool(Locals.Res);
+    if (Locals->Res) {
+	IopFreePool(Locals->Res);
     }
-    if (Locals.QueryResPendingIrp) {
-	IopCleanupPendingIrp(Locals.QueryResPendingIrp);
+    if (Locals->QueryResPendingIrp) {
+	IopCleanupPendingIrp(Locals->QueryResPendingIrp);
     }
-    if (Locals.FilterResPendingIrp) {
-	IopCleanupPendingIrp(Locals.FilterResPendingIrp);
+    if (Locals->FilterResPendingIrp) {
+	IopCleanupPendingIrp(Locals->FilterResPendingIrp);
     }
     if (!NT_SUCCESS(Status)) {
 	DbgTrace("Failed to assign resources for device node %s\\%s. Status = 0x%x\n",
@@ -1480,7 +1480,7 @@ static NTSTATUS IopDeviceNodeStartDevice(IN ASYNC_STATE AsyncState,
     ASYNC_BEGIN(AsyncState, Thread, Locals, {
 	    PPENDING_IRP PendingIrp;
 	});
-    Locals.PendingIrp = NULL;
+    Locals->PendingIrp = NULL;
 
     if (IopDeviceNodeGetCurrentState(DeviceNode) != DeviceNodeResourcesAssigned) {
 	DbgTrace("Device node state is %d. Not starting device.\n",
@@ -1491,13 +1491,13 @@ static NTSTATUS IopDeviceNodeStartDevice(IN ASYNC_STATE AsyncState,
     IopDeviceNodeSetCurrentState(DeviceNode, DeviceNodeStartPending);
 
     IF_ERR_GOTO(end, Status,
-		IopQueueStartDeviceRequest(Thread, DeviceNode, &Locals.PendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+		IopQueueStartDeviceRequest(Thread, DeviceNode, &Locals->PendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
 
 end:
@@ -1528,9 +1528,9 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
 	    PPENDING_IRP *PendingIrps;
 	    ULONG DeviceCount;
 	});
-    Locals.PendingIrp = NULL;
-    Locals.PendingIrps = NULL;
-    Locals.DeviceCount = 0;
+    Locals->PendingIrp = NULL;
+    Locals->PendingIrps = NULL;
+    Locals->DeviceCount = 0;
 
     if (IopDeviceNodeGetCurrentState(DevNode) != DeviceNodeStarted) {
 	DbgTrace("Device node state is %d. Not enumerating.\n",
@@ -1549,26 +1549,26 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
     /* Ask the device node about its child devices */
     IF_ERR_GOTO(out, Status,
 		IopQueueQueryDeviceRelationsRequest(Thread, IopGetTopDevice(DevNode->PhyDevObj),
-						    BusRelations, &Locals.PendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, AsyncState, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+						    BusRelations, &Locals->PendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, AsyncState,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
 
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
     /* Get the PDO device handles from the response data */
-    Locals.DeviceCount = Locals.PendingIrp->IoResponseStatus.Information;
-    PGLOBAL_HANDLE DeviceHandles = (PGLOBAL_HANDLE)Locals.PendingIrp->IoResponseData;
+    Locals->DeviceCount = Locals->PendingIrp->IoResponseStatus.Information;
+    PGLOBAL_HANDLE DeviceHandles = (PGLOBAL_HANDLE)Locals->PendingIrp->IoResponseData;
     /* In the case where server has run out of memory, IoResponseData will be NULL but
      * IoResponseDataSize is not zero. Otherwise, it means that the device node does not
      * have any child devices. */
     if (DeviceHandles == NULL) {
-	Status = Locals.PendingIrp->IoResponseDataSize != 0 ? STATUS_NO_MEMORY : STATUS_SUCCESS;
+	Status = Locals->PendingIrp->IoResponseDataSize != 0 ? STATUS_NO_MEMORY : STATUS_SUCCESS;
 	goto out;
     }
 
@@ -1576,15 +1576,15 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
      * PendingIrp will be freed at the end of the routine. Now allocate the PPENDING_IRP
      * array so we can query the child devices of their IDs. Note that we need two pointers
      * for each child device because we need to send two IRPs each. */
-    Locals.PendingIrps = ExAllocatePoolWithTag(sizeof(PPENDING_IRP) * Locals.DeviceCount * 5,
+    Locals->PendingIrps = ExAllocatePoolWithTag(sizeof(PPENDING_IRP) * Locals->DeviceCount * 5,
 					       NTOS_IO_TAG);
-    if (Locals.PendingIrps == NULL) {
+    if (Locals->PendingIrps == NULL) {
 	Status = STATUS_NO_MEMORY;
 	goto out;
     }
 
     /* Build the child device nodes and send the QUERY_ID requests to the child devices. */
-    for (ULONG i = 0; i < Locals.DeviceCount; i++) {
+    for (ULONG i = 0; i < Locals->DeviceCount; i++) {
 	PIO_DRIVER_OBJECT DriverObject = IopGetTopDevice(DevNode->PhyDevObj)->DriverObject;
 	assert(DriverObject != NULL);
 	PIO_DEVICE_OBJECT ChildPhyDev = IopGetDeviceObject(DeviceHandles[i],
@@ -1601,25 +1601,25 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
 	IopSetDeviceNode(ChildPhyDev, ChildNode);
 	IF_ERR_GOTO(out, Status,
 		    IopQueueBusQueryIdRequest(Thread, ChildPhyDev, BusQueryDeviceID,
-					      &Locals.PendingIrps[5*i]));
+					      &Locals->PendingIrps[5*i]));
 	IF_ERR_GOTO(out, Status,
 		    IopQueueBusQueryIdRequest(Thread, ChildPhyDev, BusQueryInstanceID,
-					      &Locals.PendingIrps[5*i+1]));
+					      &Locals->PendingIrps[5*i+1]));
 	IF_ERR_GOTO(out, Status,
 		    IopQueueBusQueryIdRequest(Thread, ChildPhyDev, BusQueryHardwareIDs,
-					      &Locals.PendingIrps[5*i+2]));
+					      &Locals->PendingIrps[5*i+2]));
 	IF_ERR_GOTO(out, Status,
 		    IopQueueBusQueryIdRequest(Thread, ChildPhyDev, BusQueryCompatibleIDs,
-					      &Locals.PendingIrps[5*i+3]));
+					      &Locals->PendingIrps[5*i+3]));
 	IF_ERR_GOTO(out, Status,
 		    IopQueueBusQueryInformationRequest(Thread, ChildPhyDev,
-						       &Locals.PendingIrps[5*i+4]));
+						       &Locals->PendingIrps[5*i+4]));
     }
-    AWAIT(Status, IopWaitForMultipleIoCompletions, AsyncState, Locals,
-	  FALSE, WaitAll, Locals.PendingIrps, Locals.DeviceCount * 5);
+    AWAIT(Status, IopWaitForMultipleIoCompletions, AsyncState,
+	  FALSE, WaitAll, Locals->PendingIrps, Locals->DeviceCount * 5);
     if (Status == STATUS_ASYNC_CANCELED) {
-	for (ULONG i = 0; i < Locals.DeviceCount * 5; i++) {
-	    IopCancelPendingIrp(Locals.PendingIrps[i]);
+	for (ULONG i = 0; i < Locals->DeviceCount * 5; i++) {
+	    IopCancelPendingIrp(Locals->PendingIrps[i]);
 	}
     }
     if (!NT_SUCCESS(Status)) {
@@ -1627,8 +1627,8 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
     }
 
     /* Set the device IDs of the child nodes. */
-    for (ULONG i = 0; i < Locals.DeviceCount * 5; i++) {
-	PPENDING_IRP PendingIrp = Locals.PendingIrps[i];
+    for (ULONG i = 0; i < Locals->DeviceCount * 5; i++) {
+	PPENDING_IRP PendingIrp = Locals->PendingIrps[i];
 	assert(PendingIrp != NULL);
 	assert(PendingIrp->IoPacket->Type == IoPacketTypeRequest);
 	assert(PendingIrp->IoPacket->Request.MajorFunction == IRP_MJ_PNP);
@@ -1671,16 +1671,16 @@ out:
 	    IopFreeDeviceNode(ChildDev);
 	}
     }
-    if (Locals.PendingIrp != NULL) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp != NULL) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
-    if (Locals.PendingIrps != NULL) {
-	for (ULONG i = 0; i < Locals.DeviceCount * 5; i++) {
-	    if (Locals.PendingIrps[i] != NULL) {
-		IopCleanupPendingIrp(Locals.PendingIrps[i]);
+    if (Locals->PendingIrps != NULL) {
+	for (ULONG i = 0; i < Locals->DeviceCount * 5; i++) {
+	    if (Locals->PendingIrps[i] != NULL) {
+		IopCleanupPendingIrp(Locals->PendingIrps[i]);
 	    }
 	}
-	IopFreePool(Locals.PendingIrps);
+	IopFreePool(Locals->PendingIrps);
     }
     ASYNC_END(AsyncState, Status);
 }
@@ -1728,18 +1728,18 @@ static NTSTATUS IopDeviceNodeTraverseChildrenSyncEx(IN ASYNC_STATE AsyncState,
 	Status = STATUS_SUCCESS;
 	goto end;
     }
-    Locals.ChildNode = CONTAINING_RECORD(DeviceNode->ChildrenList.Flink,
+    Locals->ChildNode = CONTAINING_RECORD(DeviceNode->ChildrenList.Flink,
 					 DEVICE_NODE, SiblingLink);
 more:
-    AWAIT(Status, Visitor, AsyncState, Locals, Locals.ChildNode, Context);
+    AWAIT(Status, Visitor, AsyncState, Locals->ChildNode, Context);
     if (Status == STATUS_ASYNC_CANCELED) {
 	ASYNC_RETURN(AsyncState, Status);
     }
     if (StopOnError && !NT_SUCCESS(Status)) {
 	ASYNC_RETURN(AsyncState, Status);
     }
-    if (Locals.ChildNode->SiblingLink.Flink != &DeviceNode->ChildrenList) {
-	Locals.ChildNode = CONTAINING_RECORD(Locals.ChildNode->SiblingLink.Flink,
+    if (Locals->ChildNode->SiblingLink.Flink != &DeviceNode->ChildrenList) {
+	Locals->ChildNode = CONTAINING_RECORD(Locals->ChildNode->SiblingLink.Flink,
 					     DEVICE_NODE, SiblingLink);
 	goto more;
     }
@@ -1780,19 +1780,19 @@ static NTSTATUS IopDeviceTreeEnumerate(IN ASYNC_STATE AsyncState,
 
     /* We ignore the errors of the following function calls. This is ok since these
      * functions will not process the device node if it's not in the correct state. */
-    AWAIT(Status, IopDeviceNodeLoadDrivers, AsyncState, _, DeviceNode);
+    AWAIT(Status, IopDeviceNodeLoadDrivers, AsyncState, DeviceNode);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
-    AWAIT(Status, IopDeviceNodeAddDevice, AsyncState, _, DeviceNode);
+    AWAIT(Status, IopDeviceNodeAddDevice, AsyncState, DeviceNode);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
-    AWAIT(Status, IopDeviceNodeAssignResources, AsyncState, _, DeviceNode);
+    AWAIT(Status, IopDeviceNodeAssignResources, AsyncState, DeviceNode);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
-    AWAIT(Status, IopDeviceNodeStartDevice, AsyncState, _, DeviceNode);
+    AWAIT(Status, IopDeviceNodeStartDevice, AsyncState, DeviceNode);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
@@ -1804,14 +1804,14 @@ static NTSTATUS IopDeviceTreeEnumerate(IN ASYNC_STATE AsyncState,
     }
 
     /* Now enumerate the device node. This will build child device nodes. */
-    AWAIT(Status, IopDeviceNodeEnumerate, AsyncState, _, DeviceNode);
+    AWAIT(Status, IopDeviceNodeEnumerate, AsyncState, DeviceNode);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
 
     /* For each child node, recursively enumerate it. This will build the entire
      * device tree in a depth-first fashion. */
-    AWAIT(Status, IopDeviceNodeTraverseChildrenSync, AsyncState, _,
+    AWAIT(Status, IopDeviceNodeTraverseChildrenSync, AsyncState,
 	  DeviceNode, IopDeviceTreeEnumerate);
 
 out:
@@ -1870,10 +1870,9 @@ static NTSTATUS PiControlEnumerateDevice(IN ASYNC_STATE State,
 					 IN PDEVICE_NODE DevNode)
 {
     NTSTATUS Status;
-    ASYNC_BEGIN(State, Thread, Locals, {
-	});
+    ASYNC_BEGIN(State, Thread);
 
-    AWAIT(Status, IopDeviceTreeEnumerate, State, Locals, DevNode);
+    AWAIT(Status, IopDeviceTreeEnumerate, State, DevNode);
     ASYNC_END(State, Status);
 }
 
@@ -1905,16 +1904,16 @@ static NTSTATUS PiControlPerformDeviceAction(IN ASYNC_STATE State,
            ControlClass == PlugPlayControlStartDevice ||
            ControlClass == PlugPlayControlResetDevice);
 
-    Locals.DeviceNode = IopGetDeviceNodeFromDeviceInstance(DeviceInstance);
-    if (!Locals.DeviceNode) {
+    Locals->DeviceNode = IopGetDeviceNodeFromDeviceInstance(DeviceInstance);
+    if (!Locals->DeviceNode) {
         ASYNC_RETURN(State, STATUS_NO_SUCH_DEVICE);
     }
     /* Reference the PDO so the device node won't get deleted during the
      * device action below. Note for the root PnP device node the PDO may
      * be NULL if we are doing the very first PnP enumeration. */
-    if (Locals.DeviceNode->PhyDevObj) {
-	ObReferenceObjectByPointer(Locals.DeviceNode->PhyDevObj);
-	Locals.Deref = TRUE;
+    if (Locals->DeviceNode->PhyDevObj) {
+	ObReferenceObjectByPointer(Locals->DeviceNode->PhyDevObj);
+	Locals->Deref = TRUE;
     }
 
     if (ControlClass == PlugPlayControlEnumerateDevice) {
@@ -1926,25 +1925,25 @@ static NTSTATUS PiControlPerformDeviceAction(IN ASYNC_STATE State,
     }
 
 enumerate:
-    AWAIT(Status, PiControlEnumerateDevice, State, Locals,
-	  Locals.DeviceNode);
+    AWAIT(Status, PiControlEnumerateDevice, State,
+	  Locals->DeviceNode);
     goto out;
 
 start:
-    AWAIT(Status, PiControlStartDevice, State, Locals,
-	  Locals.DeviceNode);
+    AWAIT(Status, PiControlStartDevice, State,
+	  Locals->DeviceNode);
     goto out;
 
 reset:
-    AWAIT(Status, PiControlResetDevice, State, Locals,
-	  Locals.DeviceNode);
+    AWAIT(Status, PiControlResetDevice, State,
+	  Locals->DeviceNode);
     goto out;
 
 out:
-    if (Locals.Deref) {
-	assert(Locals.DeviceNode);
-	assert(Locals.DeviceNode->PhyDevObj);
-	ObDereferenceObject(Locals.DeviceNode->PhyDevObj);
+    if (Locals->Deref) {
+	assert(Locals->DeviceNode);
+	assert(Locals->DeviceNode->PhyDevObj);
+	ObDereferenceObject(Locals->DeviceNode->PhyDevObj);
     }
     ASYNC_END(State, Status);
 }
@@ -2227,21 +2226,21 @@ static NTSTATUS IopDeviceNodeSetPower(IN ASYNC_STATE State,
 	    PPENDING_IRP PendingIrp;
 	});
     Status = IopQueueSetPowerRequest(Thread, IopGetTopDevice(DeviceNode->PhyDevObj),
-				     Type, Action, &Locals.PendingIrp);
+				     Type, Action, &Locals->PendingIrp);
     if (!NT_SUCCESS(Status)) {
 	assert(FALSE);
 	goto done;
     }
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
 	assert(NT_SUCCESS(Status));
     }
-    IopCleanupPendingIrp(Locals.PendingIrp);
-    Locals.PendingIrp = NULL;
+    IopCleanupPendingIrp(Locals->PendingIrp);
+    Locals->PendingIrp = NULL;
 done:
     ASYNC_END(State, Status);
 }
@@ -2257,22 +2256,22 @@ NTSTATUS IoShutdownSystem(IN ASYNC_STATE State,
 	});
 
     /* Send the shutdown notifications to devices that have registered for them. */
-    Locals.Entry = IopShutdownNotificationList.Flink;
+    Locals->Entry = IopShutdownNotificationList.Flink;
 devices:
-    if (Locals.Entry == &IopShutdownNotificationList) {
+    if (Locals->Entry == &IopShutdownNotificationList) {
 	goto fs;
     }
-    AWAIT(Status, IopShutdownDevice, State, Locals,
-	  CONTAINING_RECORD(Locals.Entry, IO_DEVICE_OBJECT, ShutdownNotificationLink));
+    AWAIT(Status, IopShutdownDevice, State,
+	  CONTAINING_RECORD(Locals->Entry, IO_DEVICE_OBJECT, ShutdownNotificationLink));
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto done;
     }
-    Locals.Entry = Locals.Entry->Flink;
+    Locals->Entry = Locals->Entry->Flink;
     goto devices;
 
 fs:
     /* Call the file systems to flush dirty buffers to the storage devices */
-    AWAIT(Status, IopShutdownFileSystems, State, Locals);
+    AWAIT(Status, IopShutdownFileSystems, State);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto done;
     }
@@ -2284,40 +2283,40 @@ fs:
     /* Send the IRP_MN_SET_POWER IRPs to PnP devices to poweroff/reboot system.
      * Parent device is powered off after its child devices are powered off. In
      * other words, we do a depth-first post-order traversal of the device tree. */
-    Locals.DeviceNode = IopRootDeviceNode;
-    while (!IsListEmpty(&Locals.DeviceNode->ChildrenList)) {
-	Locals.DeviceNode = GetIndexedElementOfList(&Locals.DeviceNode->ChildrenList,
+    Locals->DeviceNode = IopRootDeviceNode;
+    while (!IsListEmpty(&Locals->DeviceNode->ChildrenList)) {
+	Locals->DeviceNode = GetIndexedElementOfList(&Locals->DeviceNode->ChildrenList,
 						    0, DEVICE_NODE, SiblingLink);
     }
 power:
-    AWAIT(Status, IopDeviceNodeSetPower, State, Locals,
-	  Locals.DeviceNode, SystemPowerState, Action);
+    AWAIT(Status, IopDeviceNodeSetPower, State,
+	  Locals->DeviceNode, SystemPowerState, Action);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto done;
     }
     assert(NT_SUCCESS(Status));
-    AWAIT(Status, IopDeviceNodeSetPower, State, Locals,
-	  Locals.DeviceNode, DevicePowerState, Action);
+    AWAIT(Status, IopDeviceNodeSetPower, State,
+	  Locals->DeviceNode, DevicePowerState, Action);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto done;
     }
     assert(NT_SUCCESS(Status));
     /* Move on to the next device node: first of all, if we have hit the root device
      * node, we are done. */
-    if (!Locals.DeviceNode->Parent) {
+    if (!Locals->DeviceNode->Parent) {
 	goto done;
     }
     /* Secondly, if we have hit the end of the sibling list of the current node,
      * move on to the parent node. */
-    if (Locals.DeviceNode->SiblingLink.Flink == &Locals.DeviceNode->Parent->ChildrenList) {
-	Locals.DeviceNode = Locals.DeviceNode->Parent;
+    if (Locals->DeviceNode->SiblingLink.Flink == &Locals->DeviceNode->Parent->ChildrenList) {
+	Locals->DeviceNode = Locals->DeviceNode->Parent;
 	goto power;
     }
     /* Otherwise, move to the next sibling node. */
-    Locals.DeviceNode = CONTAINING_RECORD(Locals.DeviceNode->SiblingLink.Flink,
+    Locals->DeviceNode = CONTAINING_RECORD(Locals->DeviceNode->SiblingLink.Flink,
 					  DEVICE_NODE, SiblingLink);
-    while (!IsListEmpty(&Locals.DeviceNode->ChildrenList)) {
-	Locals.DeviceNode = GetIndexedElementOfList(&Locals.DeviceNode->ChildrenList,
+    while (!IsListEmpty(&Locals->DeviceNode->ChildrenList)) {
+	Locals->DeviceNode = GetIndexedElementOfList(&Locals->DeviceNode->ChildrenList,
 						    0, DEVICE_NODE, SiblingLink);
     }
     goto power;
@@ -2386,7 +2385,7 @@ NTSTATUS NtGetPlugPlayEvent(IN ASYNC_STATE State,
     /* TODO: check for Tcb privilege */
 
     /* Wait for a PnP event */
-    AWAIT_IF(!Poll, Status, KeWaitForSingleObject, State, _,
+    AWAIT_IF(!Poll, Status, KeWaitForSingleObject, State,
 	     &IopPnpNotifyEvent.Header, FALSE, NULL);
     if (!NT_SUCCESS(Status)) {
 	ASYNC_RETURN(State, Status);

@@ -664,14 +664,14 @@ NTSTATUS NtOpenKey(IN ASYNC_STATE AsyncState,
 	  ObjectAttributes.ObjectNameBuffer, ObjectAttributes.RootDirectory);
     /* Windows registry is always case insensitive so we set the
      * OBJ_CASE_INSENSITIVE even if the client did not. */
-    Locals.ObjectAttributes = ObjectAttributes;
-    Locals.ObjectAttributes.Attributes |= OBJ_CASE_INSENSITIVE;
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
-    Locals.OpenContext.Create = FALSE;
+    Locals->ObjectAttributes = ObjectAttributes;
+    Locals->ObjectAttributes.Attributes |= OBJ_CASE_INSENSITIVE;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
+    Locals->OpenContext.Create = FALSE;
 
-    AWAIT(Status, ObOpenObjectByName, AsyncState, Locals,
-	  Locals.ObjectAttributes, OBJECT_TYPE_KEY, DesiredAccess,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, KeyHandle);
+    AWAIT(Status, ObOpenObjectByName, AsyncState,
+	  Locals->ObjectAttributes, OBJECT_TYPE_KEY, DesiredAccess,
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, KeyHandle);
     ASYNC_END(AsyncState, Status);
 }
 
@@ -694,18 +694,18 @@ NTSTATUS NtCreateKey(IN ASYNC_STATE AsyncState,
 	  ObjectAttributes.ObjectNameBuffer, ObjectAttributes.RootDirectory);
     /* Windows registry is always case insensitive so we set the
      * OBJ_CASE_INSENSITIVE even if the client did not. */
-    Locals.ObjectAttributes = ObjectAttributes;
-    Locals.ObjectAttributes.Attributes |= OBJ_CASE_INSENSITIVE;
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
-    Locals.OpenContext.Create = TRUE;
-    Locals.OpenContext.TitleIndex = TitleIndex;
-    Locals.OpenContext.Class = Class;
-    Locals.OpenContext.CreateOptions = CreateOptions;
-    Locals.OpenContext.Disposition = Disposition;
+    Locals->ObjectAttributes = ObjectAttributes;
+    Locals->ObjectAttributes.Attributes |= OBJ_CASE_INSENSITIVE;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
+    Locals->OpenContext.Create = TRUE;
+    Locals->OpenContext.TitleIndex = TitleIndex;
+    Locals->OpenContext.Class = Class;
+    Locals->OpenContext.CreateOptions = CreateOptions;
+    Locals->OpenContext.Disposition = Disposition;
 
-    AWAIT(Status, ObOpenObjectByName, AsyncState, Locals,
-	  Locals.ObjectAttributes, OBJECT_TYPE_KEY, DesiredAccess,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, KeyHandle);
+    AWAIT(Status, ObOpenObjectByName, AsyncState,
+	  Locals->ObjectAttributes, OBJECT_TYPE_KEY, DesiredAccess,
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, KeyHandle);
     ASYNC_END(AsyncState, Status);
 }
 

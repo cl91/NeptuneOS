@@ -224,7 +224,7 @@ NTSTATUS NtOpenEvent(IN ASYNC_STATE State,
 
     ASYNC_BEGIN(State, Thread);
     assert(Thread->Process != NULL);
-    AWAIT(Status, ObOpenObjectByName, State, _,
+    AWAIT(Status, ObOpenObjectByName, State,
 	  ObjectAttributes, OBJECT_TYPE_EVENT, DesiredAccess,
 	  NULL, EventHandle);
     ASYNC_END(State, Status);
@@ -320,18 +320,18 @@ NTSTATUS NtWaitForSingleObject(IN ASYNC_STATE State,
 	    PDISPATCHER_HEADER DispatcherObject;
 	});
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ObjectHandle,
-						   OBJECT_TYPE_ANY, &Locals.Object));
+						   OBJECT_TYPE_ANY, &Locals->Object));
     /* We cannot deference the object now because if we did, during the wait below
      * someone else might be able to delete the object. */
-    Locals.DispatcherObject = EiObjectGetDispatcherHeader(Locals.Object);
-    if (!Locals.DispatcherObject) {
-	ObDereferenceObject(Locals.Object);
+    Locals->DispatcherObject = EiObjectGetDispatcherHeader(Locals->Object);
+    if (!Locals->DispatcherObject) {
+	ObDereferenceObject(Locals->Object);
 	ASYNC_RETURN(State, STATUS_OBJECT_TYPE_MISMATCH);
     }
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  Locals.DispatcherObject, Alertable, TimeOut);
-    ObDereferenceObject(Locals.Object);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  Locals->DispatcherObject, Alertable, TimeOut);
+    ObDereferenceObject(Locals->Object);
     ASYNC_END(State, Status);
 }
 
@@ -352,42 +352,42 @@ NTSTATUS NtWaitForMultipleObjects(IN ASYNC_STATE State,
 	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER);
     }
 
-    Locals.Objects = ExAllocatePoolWithTag(sizeof(POBJECT) * Count,
+    Locals->Objects = ExAllocatePoolWithTag(sizeof(POBJECT) * Count,
 					   NTOS_EX_TAG);
-    if (Locals.Objects == NULL) {
+    if (Locals->Objects == NULL) {
 	ASYNC_RETURN(State, STATUS_NO_MEMORY);
     }
-    Locals.DispatcherObjects = ExAllocatePoolWithTag(sizeof(PDISPATCHER_HEADER) * Count,
+    Locals->DispatcherObjects = ExAllocatePoolWithTag(sizeof(PDISPATCHER_HEADER) * Count,
 						     NTOS_EX_TAG);
-    if (Locals.DispatcherObjects == NULL) {
-	ExFreePoolWithTag(Locals.Objects, NTOS_EX_TAG);
+    if (Locals->DispatcherObjects == NULL) {
+	ExFreePoolWithTag(Locals->Objects, NTOS_EX_TAG);
 	ASYNC_RETURN(State, STATUS_NO_MEMORY);
     }
 
-    Locals.ReferencedCount = 0;
+    Locals->ReferencedCount = 0;
     for (ULONG i = 0; i < Count; i++) {
 	Status = ObReferenceObjectByHandle(Thread, Handles[i], OBJECT_TYPE_ANY,
-					   &Locals.Objects[i]);
+					   &Locals->Objects[i]);
 	if (!NT_SUCCESS(Status)) {
 	    goto out;
 	}
-	Locals.ReferencedCount++;
-	Locals.DispatcherObjects[i] = EiObjectGetDispatcherHeader(Locals.Objects[i]);
-	if (Locals.DispatcherObjects[i] == NULL) {
+	Locals->ReferencedCount++;
+	Locals->DispatcherObjects[i] = EiObjectGetDispatcherHeader(Locals->Objects[i]);
+	if (Locals->DispatcherObjects[i] == NULL) {
 	    Status = STATUS_OBJECT_TYPE_MISMATCH;
 	    goto out;
 	}
     }
 
-    AWAIT(Status, KeWaitForMultipleObjects, State, Locals, Alertable,
-	  WaitType, Locals.DispatcherObjects, Count, TimeOut);
+    AWAIT(Status, KeWaitForMultipleObjects, State, Alertable,
+	  WaitType, Locals->DispatcherObjects, Count, TimeOut);
 
 out:
-    while (Locals.ReferencedCount != 0) {
-	ObDereferenceObject(Locals.Objects[--Locals.ReferencedCount]);
+    while (Locals->ReferencedCount != 0) {
+	ObDereferenceObject(Locals->Objects[--Locals->ReferencedCount]);
     }
-    ExFreePoolWithTag(Locals.DispatcherObjects, NTOS_EX_TAG);
-    ExFreePoolWithTag(Locals.Objects, NTOS_EX_TAG);
+    ExFreePoolWithTag(Locals->DispatcherObjects, NTOS_EX_TAG);
+    ExFreePoolWithTag(Locals->Objects, NTOS_EX_TAG);
     ASYNC_END(State, Status);
 }
 

@@ -7,7 +7,7 @@ NTSTATUS NtShutdownSystem(IN ASYNC_STATE State,
 
     ASYNC_BEGIN(State, Thread);
     HalVgaPrint("Syncing disks...\n");
-    AWAIT(Status, IoShutdownSystem, State, _, Action);
+    AWAIT(Status, IoShutdownSystem, State, Action);
     assert(NT_SUCCESS(Status));
     if (NT_SUCCESS(Status)) {
 	/* The system doesn't seem to have the ability to turn itself off.
