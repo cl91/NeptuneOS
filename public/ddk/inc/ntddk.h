@@ -680,6 +680,7 @@ typedef struct _DRIVER_OBJECT {
     PVOID DriverStart;
     UNICODE_STRING RegistryPath;
     UNICODE_STRING DriverName;
+    ULONG DriverInstanceId;
     PUNICODE_STRING HardwareDatabase;
     PIO_CLIENT_EXTENSION ClientDriverExtension;
     LIST_ENTRY ReinitListHead;

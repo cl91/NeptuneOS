@@ -907,6 +907,11 @@
     <parameter annotation="in" type="UnicodeString" name="DriverServiceName" />
   </svc>
 
+  <svc name="NtLoadDriverEx">
+    <parameter annotation="in" type="UnicodeString" name="DriverServiceName" />
+    <parameter annotation="out opt" type="ptr::ULONG" name="DriverInstanceId" />
+  </svc>
+
   <svc name="NtCreateTimer">
     <parameter annotation="out" type="ptr::HANDLE" name="Handle" />
     <parameter annotation="in" type="ACCESS_MASK" name="DesiredAccess" />

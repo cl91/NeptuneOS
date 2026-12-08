@@ -1112,6 +1112,12 @@ NTAPI NTSYSAPI NTSTATUS NtLoadDriver(IN PCUNICODE_STRING DriverServiceName);
 
 NTAPI NTSYSAPI NTSTATUS NtLoadDriverA(IN PCSTR DriverServiceName);
 
+NTAPI NTSYSAPI NTSTATUS NtLoadDriverEx(IN PCUNICODE_STRING DriverServiceName,
+				       OUT OPTIONAL ULONG *DriverInstanceId);
+
+NTAPI NTSYSAPI NTSTATUS NtLoadDriverExA(IN PCSTR DriverServiceName,
+					OUT OPTIONAL ULONG *DriverInstanceId);
+
 NTAPI NTSYSAPI NTSTATUS NtCreateFile(OUT PHANDLE FileHandle,
 				     IN ACCESS_MASK DesiredAccess,
 				     IN POBJECT_ATTRIBUTES ObjectAttributes,

@@ -42,6 +42,7 @@ typedef struct _DRIVER_OBJ_CREATE_CONTEXT {
     PCSTR DriverImagePath;
     PCSTR DriverServicePath;
     PSECTION ImageSection;
+    ULONG DriverInstanceId;
 } DRIVER_OBJ_CREATE_CONTEXT, *PDRIVER_OBJ_CREATE_CONTEXT;
 
 NTSTATUS IopDriverObjectCreateProc(IN POBJECT Object,
@@ -56,6 +57,7 @@ NTSTATUS IopDriverObjectCreateProc(IN POBJECT Object,
     if (Driver->DriverImagePath == NULL || Driver->DriverRegistryPath == NULL) {
 	return STATUS_NO_MEMORY;
     }
+    Driver->DriverInstanceId = Ctx->DriverInstanceId;
     InitializeListHead(&Driver->DeviceList);
     InitializeListHead(&Driver->IoMutexList);
     InitializeListHead(&Driver->IoPortList);
@@ -115,6 +117,7 @@ NTSTATUS IopDriverObjectCreateProc(IN POBJECT Object,
     InitInfo->DriverInitInfo.ExecutiveNotificationCap =
 	Process->InitInfo.DriverInitInfo.ExecutiveNotificationCap =
 	PsThreadCNodeIndexToGuardedCap(Driver->ServiceNotification.TreeNode.Cap, 0, Thread);
+    InitInfo->DriverInitInfo.DriverInstanceId = Driver->DriverInstanceId;
 
     /* We place the IO_PACKET_BUFFER_POINTERS structure at the end of the TEB page
      * of the event loop thread. */
@@ -294,8 +297,9 @@ VOID IopDriverObjectDeleteProc(IN POBJECT Self)
  * Create the driver object specified by the driver service path. If the driver
  * object already exists, this routine does nothing.
  */
-NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
-		       IN PCSTR DriverServicePath)
+NTSTATUS IopLoadDriverEx(IN ASYNC_STATE State,
+			 IN PCSTR DriverServicePath,
+			 OUT OPTIONAL ULONG *pDriverInstanceId)
 {
     NTSTATUS Status;
 
@@ -304,14 +308,21 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 	    PCSTR DriverName;
 	    PCSTR DriverImagePath;
 	    POBJECT KeyObject;
-	    ULONG RegValueType;
+	    ULONG AllowMultipleInstancesRegValueType;
+	    ULONG ImagePathRegValueType;
 	    OB_OBJECT_ATTRIBUTES ObjectAttributes;
 	    IO_OPEN_CONTEXT OpenContext;
 	    PVOID DriverImageHandle;
 	    PIO_FILE_OBJECT DriverImageFile;
 	    PSECTION DriverImageSection;
 	    PIO_DRIVER_OBJECT DriverObject;
+	    PULONG AllowMultipleInstances;
+	    POBJECT_DIRECTORY PlaceholderObject;
+	    ULONG DriverInstanceId;
+	    ULONG DefaultAllowMultipleInstances;
+	    CHAR DriverInstanceIdString[32];
 	});
+    Locals->AllowMultipleInstances = &Locals->DefaultAllowMultipleInstances;
 
     /* Get the object directory for all driver objects. Note on Windows
      * and ReactOS, device driver objects are placed under \Driver while
@@ -340,32 +351,82 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER);
     }
 
-    /* Check the \Driver object directory to see if the driver has already
-     * been loaded. If it is, just return the existing driver object. */
-    PIO_DRIVER_OBJECT DriverObject = NULL;
-    Status = ObReferenceObjectByName(Locals->DriverName, OBJECT_TYPE_DRIVER,
-				     Locals->DriverObjectDirectory, FALSE,
-				     (POBJECT *)&DriverObject);
-    if (NT_SUCCESS(Status)) {
-	assert(DriverObject);
-	/* Loading an already loaded driver does NOT increase its reference
-	 * count, so decrease the reference count increased by the call above. */
-	ObDereferenceObject(DriverObject);
-	ASYNC_RETURN(State, STATUS_SUCCESS);
+    /* Read the AllowMultipleInstances value from the driver service registry key. */
+    AWAIT(Status, CmReadKeyValueByPath, State,
+	  DriverServicePath, "AllowMultipleInstances", &Locals->KeyObject,
+	  &Locals->AllowMultipleInstancesRegValueType,
+	  (PPVOID)&Locals->AllowMultipleInstances);
+    if (!NT_SUCCESS(Status)) {
+	goto single;
+    }
+    assert(Locals->KeyObject);
+
+    if (Locals->AllowMultipleInstancesRegValueType != REG_DWORD) {
+	Status = STATUS_OBJECT_TYPE_MISMATCH;
+	goto out;
+    }
+
+    /* If the driver allows multiple instances, check to see if there is an object
+     * directory with the driver service name under \Driver. If not, create one. */
+single:
+    if (*Locals->AllowMultipleInstances) {
+	POBJECT_DIRECTORY DriverObjDir = NULL;
+	Status = ObReferenceObjectByName(Locals->DriverName,
+					 OBJECT_TYPE_DIRECTORY,
+					 Locals->DriverObjectDirectory, TRUE,
+					 (POBJECT *)&DriverObjDir);
+	if (!NT_SUCCESS(Status)) {
+	    Status = ObCreateDirectoryEx(Locals->DriverObjectDirectory,
+					 Locals->DriverName,
+					 &DriverObjDir);
+	    if (Status == STATUS_OBJECT_NAME_COLLISION) {
+		Status = ObReferenceObjectByName(Locals->DriverName,
+						 OBJECT_TYPE_DIRECTORY,
+						 Locals->DriverObjectDirectory, TRUE,
+						 (POBJECT *)&DriverObjDir);
+	    }
+	    if (!NT_SUCCESS(Status)) {
+		goto out;
+	    }
+	}
+	ObDereferenceObject(Locals->DriverObjectDirectory);
+	Locals->DriverObjectDirectory = DriverObjDir;
+    } else {
+	/* Check the \Driver object directory to see if the driver has already
+	 * been loaded. If it is, just return the existing driver object. */
+	PIO_DRIVER_OBJECT DriverObject = NULL;
+	Status = ObReferenceObjectByName(Locals->DriverName, OBJECT_TYPE_DRIVER,
+					 Locals->DriverObjectDirectory, TRUE,
+					 (POBJECT *)&DriverObject);
+	if (NT_SUCCESS(Status)) {
+	    assert(DriverObject);
+	    /* Loading an already loaded driver does NOT increase its reference
+	     * count, so decrease the reference count increased by the call above. */
+	    ObDereferenceObject(DriverObject);
+	    goto out;
+	}
     }
 
     /* Read the ImagePath value from the driver service registry key. */
-    AWAIT(Status, CmReadKeyValueByPath, State,
-	  DriverServicePath, "ImagePath", &Locals->KeyObject,
-	  &Locals->RegValueType, (PPVOID)&Locals->DriverImagePath);
+    if (Locals->KeyObject) {
+	IF_ERR_GOTO(out, Status,
+		    CmReadKeyValueByPointer(Locals->KeyObject, "ImagePath",
+					    &Locals->ImagePathRegValueType,
+					    (PPVOID)&Locals->DriverImagePath));
+	goto check;
+    }
+    AWAIT(Status, CmReadKeyValueByPath, State, DriverServicePath,
+	  "ImagePath", &Locals->KeyObject, &Locals->ImagePathRegValueType,
+	  (PPVOID)&Locals->DriverImagePath);
+check:
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    assert(Locals->KeyObject);
     assert(Locals->DriverImagePath);
 
-    if (Locals->RegValueType != REG_SZ && Locals->RegValueType != REG_EXPAND_SZ) {
-	Status = STATUS_OBJECT_NAME_INVALID;
+    if (Locals->ImagePathRegValueType != REG_SZ &&
+	Locals->ImagePathRegValueType != REG_EXPAND_SZ) {
+	Status = STATUS_OBJECT_TYPE_MISMATCH;
 	goto out;
     }
     assert(Locals->DriverImagePath);
@@ -416,26 +477,53 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 	goto out;
     }
 
+    /* If the driver service allows multiple instances, try creating a placeholder
+     * object (it could be any object type, but we will create an object directory
+     * for simplicity) under \Driver\<DriverName> in order to reserve an instance id. */
+    if (*Locals->AllowMultipleInstances) {
+	for (; Locals->DriverInstanceId < LONG_MAX; Locals->DriverInstanceId++) {
+	    snprintf(Locals->DriverInstanceIdString,
+		     sizeof(Locals->DriverInstanceIdString), "%d",
+		     Locals->DriverInstanceId);
+	    Status = ObCreateDirectoryEx(Locals->DriverObjectDirectory,
+					 Locals->DriverInstanceIdString,
+					 &Locals->PlaceholderObject);
+	    if (NT_SUCCESS(Status)) {
+		break;
+	    } else if (Status != STATUS_OBJECT_NAME_COLLISION) {
+		goto out;
+	    }
+	}
+    }
+
     /* Create the driver object */
     DRIVER_OBJ_CREATE_CONTEXT CreaCtx = {
 	.DriverImagePath = Locals->DriverImagePath,
 	.DriverServicePath = DriverServicePath,
-	.ImageSection = Locals->DriverImageSection
+	.ImageSection = Locals->DriverImageSection,
+	.DriverInstanceId = Locals->DriverInstanceId
     };
     PIO_DRIVER_OBJECT DriverObject = NULL;
     Status = ObCreateObject(OBJECT_TYPE_DRIVER, (POBJECT *)&DriverObject, &CreaCtx);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Status = ObInsertObject(Locals->DriverObjectDirectory, DriverObject,
-			    Locals->DriverName, 0);
+    PCSTR Path = Locals->DriverName;
+    if (*Locals->AllowMultipleInstances) {
+	Path = Locals->DriverInstanceIdString;
+	ObDereferenceObject(Locals->PlaceholderObject);
+	Locals->PlaceholderObject = NULL;
+    }
+    Status = ObInsertObject(Locals->DriverObjectDirectory, DriverObject, Path, 0);
     if (!NT_SUCCESS(Status)) {
-	/* This insertion may fail since another process might have attempted to
-	 * load the same driver concurrently. In this case we should delete the
-	 * driver object that we just created. */
+	/* This insertion should always succeed if multiple instances are allowed,
+	 * because we have no AWAIT statement between the instance ID reservation
+	 * and the object insertion here. */
+	assert(!*Locals->AllowMultipleInstances);
 	ObDereferenceObject(DriverObject);
 	goto out;
     }
+    DriverObject->DriverInstanceId = Locals->DriverInstanceId;
 
     /* Now wait on the InitializationDoneEvent for the main event loop of the
      * driver process to start. We need to increase the refcount of the driver
@@ -462,6 +550,9 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     ObDereferenceObject(Locals->DriverObject);
 
 out:
+    if (NT_SUCCESS(Status) && pDriverInstanceId) {
+	*pDriverInstanceId = Locals->DriverInstanceId;
+    }
     /* Regardless of success or error, we need to dereference the objects
      * referenced above. */
     if (Locals->DriverObjectDirectory) {
@@ -475,6 +566,9 @@ out:
     }
     if (Locals->DriverImageFile) {
 	ObDereferenceObject(Locals->DriverImageFile);
+    }
+    if (Locals->PlaceholderObject) {
+	ObDereferenceObject(Locals->PlaceholderObject);
     }
     ASYNC_END(State, Status);
 }
@@ -592,6 +686,13 @@ NTSTATUS NtLoadDriver(IN ASYNC_STATE State,
 		      IN PCSTR DriverServicePath)
 {
     return IopLoadDriver(State, DriverServicePath);
+}
+
+NTSTATUS NtLoadDriverEx(IN ASYNC_STATE State,
+			IN PCSTR DriverServicePath,
+			OUT OPTIONAL ULONG *DriverInstanceId)
+{
+    return IopLoadDriverEx(State, DriverServicePath, DriverInstanceId);
 }
 
 NTSTATUS WdmCreateIoMutex(IN ASYNC_STATE AsyncState,

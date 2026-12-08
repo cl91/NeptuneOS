@@ -167,7 +167,8 @@ VOID IopDeleteDeviceObject(IN PDEVICE_OBJECT DeviceObject);
 VOID HalpInitDma(VOID);
 
 /* driver.c */
-NTSTATUS IopDriverInitialize(IN PUNICODE_STRING RegistryPath);
+NTSTATUS IopDriverInitialize(IN PUNICODE_STRING RegistryPath,
+			     IN ULONG DriverInstanceId);
 PDRIVER_OBJECT IopLocateDriverObject(IN PCSTR BaseName);
 NTSTATUS IopLoadDriver(IN PCSTR BaseName);
 VOID IopHandleFrameBufferDamage(IN PVOID VirtBase,

@@ -601,9 +601,16 @@ FORCEINLINE BOOLEAN IopDeviceHandleIsGranted(IN PIO_DEVICE_OBJECT DeviceObject,
 NTSTATUS IopDriverObjectCreateProc(POBJECT Object,
 				   IN PVOID CreaCtx);
 VOID IopDriverObjectDeleteProc(IN POBJECT Self);
-NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
-		       IN PCSTR DriverServicePath);
+NTSTATUS IopLoadDriverEx(IN ASYNC_STATE State,
+			 IN PCSTR DriverServicePath,
+			 OUT OPTIONAL ULONG *pDriverInstanceId);
 PIO_DRIVER_OBJECT IopGetDriverObject(IN PCSTR DriverName);
+
+FORCEINLINE NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
+				   IN PCSTR DriverServicePath)
+{
+    return IopLoadDriverEx(State, DriverServicePath, NULL);
+}
 
 FORCEINLINE BOOLEAN IopThreadIsAtPassiveLevel(IN PTHREAD Thread)
 {
