@@ -1325,10 +1325,10 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
                          IN HANDLE FileHandle)
 {
     NTSTATUS Status;
-    PSECTION Section;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PIO_FILE_OBJECT FileObject;
+	    PSECTION Section;
 	});
 
     Locals->FileObject = NULL;
@@ -1342,21 +1342,21 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
 
     AWAIT(Status, MmCreateSectionEx, State, Locals->FileObject,
 	  MaximumSize ? MaximumSize->QuadPart : 0, SectionPageProtection,
-	  SectionAttributes, &Section);
+	  SectionAttributes, &Locals->Section);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    assert(Section);
+    assert(Locals->Section);
     assert(SectionHandle);
-    Status = ObCreateHandle(Thread->Process, Section, FALSE, SectionHandle, NULL);
+    Status = ObCreateHandle(Thread->Process, Locals->Section, FALSE, SectionHandle, NULL);
     if (!NT_SUCCESS(Status)) {
-	ObDereferenceObject(Section);
+	ObDereferenceObject(Locals->Section);
     }
     /* Note here since NT semantics requires that section objects be always created
      * as temporary objects by default, we decrease the refcount from two (one from
      * ObCreateObject, one from ObCreateHandle) to one so a subsequent NtClose will
      * delete the section if no other reference to the section has been made. */
-    ObMakeTemporaryObject(Section);
+    ObMakeTemporaryObject(Locals->Section);
 
 out:
     if (Locals->FileObject) {

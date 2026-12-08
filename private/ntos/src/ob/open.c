@@ -141,14 +141,14 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
     assert(pHandle != NULL);
 
     NTSTATUS Status = STATUS_NTOS_BUG;
-    PCSTR RemainingPath = NULL;
-    POBJECT OpenedInstance = NULL;
 
     ASYNC_BEGIN(AsyncState, Thread, Locals, {
 	    POBJECT UserRootDirectory;
 	    POBJECT Object;
 	    POBJECT OpenedInstance;
+	    POBJECT OpenResult;
 	    PCSTR Path;
+	    PCSTR RemainingPath;
 	    PCSTR StringToFree;
 	});
 
@@ -184,15 +184,15 @@ parse:
 	goto open;
     }
     POBJECT Subobject = NULL;
-    RemainingPath = Locals->Path;
+    Locals->RemainingPath = Locals->Path;
     Status = OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.ParseProc(
 	Locals->Object, Locals->Path,
 	!!(ObjectAttributes.Attributes & OBJ_CASE_INSENSITIVE),
-	&Subobject, &RemainingPath);
+	&Subobject, &Locals->RemainingPath);
     if (!NT_SUCCESS(Status) || Status == STATUS_NTOS_STOP_PARSING) {
 	ObDbg("Parsing path %s returned error status 0x%x\n", Locals->Path, Status);
 	/* In this case the parse routine should not modify the remaining path. */
-	assert(RemainingPath == Locals->Path);
+	assert(Locals->RemainingPath == Locals->Path);
 	/* If the remaining path is empty, or if the parse routine returned NTOS_STOP_PARSING,
 	 * OBJECT_NAME_NOT_FOUND or OBJECT_PATH_NOT_FOUND, we should invoke the open routine.
 	 * Otherwise we simply fail. */
@@ -206,12 +206,12 @@ parse:
     if (NeedReparse(Status)) {
 	/* If the parse routine indicates reparse, RemainingPath will be the
 	 * new path with which we should restart the parse from. */
-	ObDbg("Reparsing with new path %s\n", RemainingPath);
-	assert(ExCheckPoolObjectTag(RemainingPath, OB_PARSE_TAG));
+	ObDbg("Reparsing with new path %s\n", Locals->RemainingPath);
+	assert(ExCheckPoolObjectTag(Locals->RemainingPath, OB_PARSE_TAG));
 	if (Locals->StringToFree) {
 	    ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
 	}
-	Locals->StringToFree = RemainingPath;
+	Locals->StringToFree = Locals->RemainingPath;
 	/* If the parse routine returned a subobject, use that as the new object to
 	 * start the reparse from. Otherwise, assume the root object directory. */
         Locals->Object = Subobject ? Subobject : ObpRootObjectDirectory;
@@ -222,9 +222,9 @@ parse:
 	 * either the remaining path is empty, or the process errors out. */
 	Locals->Object = Subobject;
 	ObDbg("Invoking parse routine on sub-object %p sub-path %s\n",
-	      Subobject, RemainingPath);
+	      Subobject, Locals->RemainingPath);
     }
-    Locals->Path = RemainingPath;
+    Locals->Path = Locals->RemainingPath;
     /* Continue parsing until the object does not define a parse routine. */
     goto parse;
 
@@ -257,45 +257,47 @@ open:
     /* Call the open procedure, and wait asynchronously. */
     ObDbg("Invoking open routine for object %p with path %s\n",
 	  Locals->Object, Locals->Path);
+    Locals->OpenResult = NULL;
     AWAIT(Status,
 	  OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.OpenProc,
 	  AsyncState, Locals->Object, Locals->Path, DesiredAccess,
-	  ObjectAttributes.Attributes, OpenContext, &OpenedInstance, &RemainingPath);
+	  ObjectAttributes.Attributes, OpenContext, &Locals->OpenResult,
+	  &Locals->RemainingPath);
 
     /* Now that the open is done, dereference the object. */
     ObDereferenceObject(Locals->Object);
 
     /* The open routine should always set the remaining path. */
-    assert(RemainingPath != NULL);
+    assert(Locals->RemainingPath != NULL);
     if (!NT_SUCCESS(Status)) {
 	ObDbg("Opening path %s on object %p failed, remaining path = %s\n",
-	      Locals->Path, Locals->Object, RemainingPath);
+	      Locals->Path, Locals->Object, Locals->RemainingPath);
 	goto out;
     }
-    Locals->Path = RemainingPath;
+    Locals->Path = Locals->RemainingPath;
 
     if (NeedReparse(Status)) {
 	/* If the open procedure returned REPARSE, restart the whole process from the
 	 * very beginning. In this case the RemainingPath will be the new path with
 	 * which we should restart the parse from. */
-	ObDbg("Reparsing with new path %s\n", RemainingPath);
-	assert(ExCheckPoolObjectTag(RemainingPath, OB_PARSE_TAG));
+	ObDbg("Reparsing with new path %s\n", Locals->RemainingPath);
+	assert(ExCheckPoolObjectTag(Locals->RemainingPath, OB_PARSE_TAG));
 	if (Locals->StringToFree) {
 	    ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
 	}
-	Locals->StringToFree = RemainingPath;
+	Locals->StringToFree = Locals->RemainingPath;
 	/* If the open routine returned a subobject, use that as the new object to
 	 * start the reparse from. Otherwise, assume the root object directory. */
-        Locals->Object = OpenedInstance ? OpenedInstance : ObpRootObjectDirectory;
+	Locals->Object = Locals->OpenResult ? Locals->OpenResult : ObpRootObjectDirectory;
 	assert(!Locals->OpenedInstance);
     } else {
 	/* If the open succeeded, OpenedInstance should not be NULL. Note in this
 	 * case the open procedure must increase the reference count of the opened
 	 * instance before returning. */
-	assert(OpenedInstance != NULL);
+	assert(Locals->OpenResult != NULL);
 	/* Record the newly opened instance. */
-	Locals->Object = OpenedInstance;
-	Locals->OpenedInstance = OpenedInstance;
+	Locals->Object = Locals->OpenResult;
+	Locals->OpenedInstance = Locals->OpenResult;
     }
     /* If the remaining path is not empty, invoke the parse routine of the newly
      * opened instance with the remaining path, until the remaining path is empty.

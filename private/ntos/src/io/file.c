@@ -208,10 +208,11 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 
     NTSTATUS Status = STATUS_NTOS_BUG;
     PIO_FILE_OBJECT FileObject = Self;
-    PIO_FILE_OBJECT OpenedFile = NULL;
     PIO_OPEN_CONTEXT OpenContext = (PIO_OPEN_CONTEXT)Context;
     POPEN_PACKET OpenPacket = &OpenContext->OpenPacket;
-    ASYNC_BEGIN(State, Thread);
+    ASYNC_BEGIN(State, Thread, Locals, {
+	    PIO_FILE_OBJECT OpenedFile;
+	});
 
     /* Reject the open if the open context is not IO_OPEN_CONTEXT. */
     if (Context->Type != OPEN_CONTEXT_DEVICE_OPEN) {
@@ -276,17 +277,18 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	    .DirectIo = OpenPacket->CreateOptions & FILE_NO_INTERMEDIATE_BUFFERING
 	};
 	IF_ERR_GOTO(out, Status,
-		    ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&OpenedFile, &CreaCtx));
-	InsertTailList(&FileObject->Fcb->SlaveList, &OpenedFile->SlaveLink);
+		    ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&Locals->OpenedFile,
+				   &CreaCtx));
+	InsertTailList(&FileObject->Fcb->SlaveList, &Locals->OpenedFile->SlaveLink);
 	if (OpenPacket->CreateOptions & (FILE_SYNCHRONOUS_IO_ALERT |
 					 FILE_SYNCHRONOUS_IO_NONALERT)) {
-	    OpenedFile->Flags |= FO_SYNCHRONOUS_IO;
+	    Locals->OpenedFile->Flags |= FO_SYNCHRONOUS_IO;
 	    if (OpenPacket->CreateOptions & FILE_SYNCHRONOUS_IO_ALERT) {
-		OpenedFile->Flags |= FO_ALERTABLE_IO;
+		Locals->OpenedFile->Flags |= FO_ALERTABLE_IO;
 	    }
 	}
 	if (Attributes & OBJ_CASE_INSENSITIVE) {
-	    OpenedFile->Flags |= FO_OPENED_CASE_SENSITIVE;
+	    Locals->OpenedFile->Flags |= FO_OPENED_CASE_SENSITIVE;
 	}
 	Status = STATUS_SUCCESS;
 	goto out;
@@ -294,7 +296,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 
     AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject,
 	  FileObject, FileObject->Fcb->FileName, DesiredAccess, Attributes,
-	  OpenContext, &OpenedFile);
+	  OpenContext, &Locals->OpenedFile);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
@@ -308,7 +310,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 
 out:
     if (NT_SUCCESS(Status)) {
-	*pOpenedInstance = OpenedFile;
+	*pOpenedInstance = Locals->OpenedFile;
 	*pRemainingPath = SubPath + strlen(SubPath);
 	Status = STATUS_SUCCESS;
     } else {
@@ -1164,8 +1166,6 @@ NTSTATUS NtDeleteFile(IN ASYNC_STATE State,
                       IN OB_OBJECT_ATTRIBUTES ObjectAttributes)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
-    HANDLE FileHandle = NULL;
-    IO_STATUS_BLOCK IoStatus;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    HANDLE FileHandle;
@@ -1176,10 +1176,9 @@ NTSTATUS NtDeleteFile(IN ASYNC_STATE State,
      * driver so it can mark the file as being delete. Once all open handles
      * to the file are closed, the file system driver deletes the file in the
      * IRP_MJ_CLEANUP dispatch function. */
-    AWAIT(Status, IopCreateFile, State, &FileHandle, DELETE,
-	     ObjectAttributes, &IoStatus, NULL, 0, FILE_SHARE_DELETE,
+    AWAIT(Status, IopCreateFile, State, &Locals->FileHandle, DELETE,
+	     ObjectAttributes, NULL, NULL, 0, FILE_SHARE_DELETE,
 	     FILE_OPEN, FILE_DELETE_ON_CLOSE, FALSE);
-    Locals->FileHandle = FileHandle;
     if (!NT_SUCCESS(Status)) {
 	ASYNC_RETURN(State, Status);
     }
@@ -1204,7 +1203,6 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
                                OUT FILE_BASIC_INFORMATION *FileInformation)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
-    HANDLE FileHandle = NULL;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    HANDLE FileHandle;
@@ -1223,14 +1221,13 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
 
     AWAIT(Status, ObOpenObjectByName, State,
 	  ObjectAttributes, OBJECT_TYPE_FILE, FILE_READ_ATTRIBUTES,
-	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &FileHandle);
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &Locals->FileHandle);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals->FileHandle = FileHandle;
     assert(Locals->FileHandle != NULL);
     IF_ERR_GOTO(out, Status,
-		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
+		ObReferenceObjectByHandle(Thread, Locals->FileHandle, OBJECT_TYPE_FILE,
 					  (PVOID *)&Locals->FileObject));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
@@ -1476,11 +1473,11 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
 				       OUT HANDLE *TargetDirectoryHandle)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
-    IO_STATUS_BLOCK IoStatus;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PCHAR FileName;
 	    OB_OBJECT_ATTRIBUTES ObjAttr;
+	    IO_STATUS_BLOCK IoStatus;
 	});
     *TargetDirectory = NULL;
     *TargetDirectoryHandle = NULL;
@@ -1506,12 +1503,13 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
     assert(FileObject->Fcb);
     AWAIT(Status, IopCreateFile, State, TargetDirectoryHandle,
 	  (FileObject->Fcb->IsDirectory ? FILE_ADD_SUBDIRECTORY : 0) | SYNCHRONIZE,
-	  Locals->ObjAttr, &IoStatus, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+	  Locals->ObjAttr, &Locals->IoStatus, NULL, 0,
+	  FILE_SHARE_READ | FILE_SHARE_WRITE,
 	  FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, TRUE);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    if (IoStatus.Information == FILE_EXISTS && !RenameInfo->ReplaceIfExists) {
+    if (Locals->IoStatus.Information == FILE_EXISTS && !RenameInfo->ReplaceIfExists) {
 	Status = STATUS_OBJECT_NAME_COLLISION;
 	goto close;
     }
@@ -1556,8 +1554,6 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
                               IN FILE_INFORMATION_CLASS FileInfoClass)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
-    PIO_FILE_OBJECT TargetDirectory = NULL;
-    HANDLE TargetDirectoryHandle = NULL;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PIO_FILE_OBJECT FileObject;
@@ -1651,9 +1647,7 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
 
 open_target:
     AWAIT(Status, IopOpenTargetDirectory, State, Locals->RenameInfo,
-	  Locals->FileObject, &TargetDirectory, &TargetDirectoryHandle);
-    Locals->TargetDirectory = TargetDirectory;
-    Locals->TargetDirectoryHandle = TargetDirectoryHandle;
+	  Locals->FileObject, &Locals->TargetDirectory, &Locals->TargetDirectoryHandle);
     goto target_opened;
 
 call_driver:
