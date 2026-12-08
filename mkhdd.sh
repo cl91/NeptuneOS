@@ -88,10 +88,18 @@ mformat -i "${IMG}@@${PART_OFFSET}" -T $PART_SECTORS -F ::
 dd if="$SYSLINUX_FILES/mbr.bin" of="$IMG" conv=notrunc
 syslinux -t $PART_OFFSET --install "$IMG"
 
+OS_FILE_LIST="$SYSLINUX_FILES/mboot.c32 $SYSLINUX_FILES/menu.c32
+$SYSLINUX_FILES/libutil.c32 $SYSLINUX_FILES/libcom32.c32
+base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
+win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
+win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll
+win32/console/cmd/cmd.exe"
+
 mcopy -i "${IMG}@@${PART_OFFSET}" $KERNELGZ ::kernel
 mcopy -i "${IMG}@@${PART_OFFSET}" $NTOSGZ ::ntos
 mcopy -i "${IMG}@@${PART_OFFSET}" $SYSLINUXCFG ::syslinux.cfg
-mcopy -i "${IMG}@@${PART_OFFSET}" $SYSLINUX_FILES/mboot.c32 $SYSLINUX_FILES/menu.c32 $SYSLINUX_FILES/libutil.c32 $SYSLINUX_FILES/libcom32.c32 ::
-mcopy -i "${IMG}@@${PART_OFFSET}" base/umtests/umtests.exe ::
+for i in $OS_FILE_LIST; do
+    mcopy -i "${IMG}@@${PART_OFFSET}" $i ::
+done
 
 echo "Done: $IMG created"
