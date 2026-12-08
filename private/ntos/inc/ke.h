@@ -361,7 +361,8 @@ typedef struct _ASYNC_STATE {
     typedef struct POINTER_ALIGNMENT _ASYNC_STACK_FRAME {		\
 	ULONG LineNum;							\
 	ULONG Size;							\
-    } ASYNC_STACK_FRAME, *PASYNC_STACK_FRAME
+    } ASYNC_STACK_FRAME, *PASYNC_STACK_FRAME;				\
+    KiCheckAsyncStackPush(State, sizeof(ASYNC_STACK_FRAME))
 #define _ASYNC_BEGIN_LOCALS(State, _Thread, _Locals, Vars)		\
     _ASYNC_DEFINE_THREAD(State, _Thread);				\
     typedef struct POINTER_ALIGNMENT _ASYNC_STACK_FRAME {		\
@@ -369,6 +370,7 @@ typedef struct _ASYNC_STATE {
 	ULONG Size;							\
 	struct POINTER_ALIGNMENT _ASYNC_SAVED_LOCALS Vars Locals;	\
     } ASYNC_STACK_FRAME, *PASYNC_STACK_FRAME;				\
+    KiCheckAsyncStackPush(State, sizeof(ASYNC_STACK_FRAME));		\
     struct _ASYNC_SAVED_LOCALS *_Locals =				\
 	&_ASYNC_GET_NEXT_FRAME(State)->Locals
 /* This flag is OR-ed with the line number to indicate that the async
@@ -564,12 +566,21 @@ static inline BOOLEAN KiAsyncIsDone(IN NTSTATUS Status)
 /* bugcheck.c */
 VOID KeBugCheckMsg(IN PCSTR Format, ...) __attribute__ ((format(printf, 1, 2)));
 
+static inline VOID KiCheckAsyncStackPush(IN ASYNC_STATE State,
+					 IN SIZE_T FrameSize)
+{
+    if ((SIZE_T)State.StackTop > ASYNC_MAX_CALL_STACK ||
+	FrameSize > ASYNC_MAX_CALL_STACK - (SIZE_T)State.StackTop) {
+	KeBugCheckMsg("BUGBUG Async call stack overflow.\n");
+    }
+}
+
 static inline VOID KiCheckAsyncStack(IN ASYNC_STATE State)
 {
     if (State.StackTop <= 0) {
 	KeBugCheckMsg("BUGBUG Async call stack underflow.\n");
     }
-    if (State.StackTop >= ASYNC_MAX_CALL_STACK) {
+    if ((SIZE_T)State.StackTop > ASYNC_MAX_CALL_STACK) {
 	KeBugCheckMsg("BUGBUG Async call stack overflow.\n");
     }
 }
