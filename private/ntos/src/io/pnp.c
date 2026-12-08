@@ -458,15 +458,13 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 					 IN PDEVICE_NODE DeviceNode)
 {
     NTSTATUS Status;
-    PVOID ClassKeyHandle;
-    POBJECT EnumKey = NULL;
-    ULONG RegValueType = 0;
-    PCSTR DriverServiceName = NULL;
     PCSTR DriverProcessName = NULL;
 
     ASYNC_BEGIN(State, Thread, Locals, {
 	    CHAR KeyPath[256];
 	    POBJECT EnumKey;
+	    ULONG RegValueType;
+	    PCSTR DriverServiceName;
 	    PVOID ClassKeyHandle;
 	    POBJECT ClassKey;
 	    PCSTR DeviceUpperFilterNames;
@@ -510,19 +508,19 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
     snprintf(Locals->KeyPath, sizeof(Locals->KeyPath), REG_ENUM_KEY "\\%s\\%s",
 	     DeviceNode->DeviceId, DeviceNode->InstanceId);
     AWAIT(Status, CmReadKeyValueByPath, State,
-	  Locals->KeyPath, "Service", &EnumKey,
-	  &RegValueType, (PPVOID)&DriverServiceName);
+	  Locals->KeyPath, "Service", &Locals->EnumKey,
+	  &Locals->RegValueType, (PPVOID)&Locals->DriverServiceName);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    assert(EnumKey);
-    Locals->EnumKey = EnumKey;
-    if (RegValueType != REG_SZ) {
+    assert(Locals->EnumKey);
+    if (Locals->RegValueType != REG_SZ) {
 	Status = STATUS_DRIVER_UNABLE_TO_LOAD;
 	goto out;
     }
-    assert(DriverServiceName);
-    DeviceNode->DriverServiceName = RtlDuplicateString(DriverServiceName, NTOS_IO_TAG);
+    assert(Locals->DriverServiceName);
+    DeviceNode->DriverServiceName = RtlDuplicateString(Locals->DriverServiceName,
+							NTOS_IO_TAG);
     if (DeviceNode->DriverServiceName == NULL) {
 	Status = STATUS_NO_MEMORY;
 	goto out;
@@ -548,17 +546,16 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
     Locals->OpenContext.Create = FALSE;
     AWAIT(Status, ObOpenObjectByName, State,
 	  Locals->ObjectAttributes, OBJECT_TYPE_KEY, KEY_ENUMERATE_SUB_KEYS,
-	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &ClassKeyHandle);
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &Locals->ClassKeyHandle);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
     if (!NT_SUCCESS(Status)) {
 	goto load;
     }
-    POBJECT ClassKey;
-    Status = ObReferenceObjectByHandle(Thread, ClassKeyHandle, OBJECT_TYPE_KEY,
-				       &ClassKey);
-    assert(ClassKey);
+    Status = ObReferenceObjectByHandle(Thread, Locals->ClassKeyHandle,
+				       OBJECT_TYPE_KEY, &Locals->ClassKey);
+    assert(Locals->ClassKey);
     /* Like the case in IopLoadDriver, there is no async routine invocation between
      * ObOpenObjectByName and ObReferenceObjectByHandle, so this should always succeed.
      * If it did not, we should bugcheck. */
@@ -566,8 +563,6 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 	KeBugCheckMsg("IopDeviceNodeLoadDrivers: ObReferenceObjectByHandle "
 		      "should always succeed.");
     }
-    Locals->ClassKey = ClassKey;
-    Locals->ClassKeyHandle = ClassKeyHandle;
     AWAIT(Status, NtClose, State, Locals->ClassKeyHandle);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
