@@ -1,4 +1,5 @@
 #include "ldrp.h"
+#include <wchar.h>
 
 /* TLS ***********************************************************************/
 
@@ -635,32 +636,48 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
 	}
     }
 
-    /* Set up the default DLL search path. Processes created by the session manager
-     * or by the Executive may not have one, so fall back to the system root. */
+    /* Set up the default DLL search path. If no default DLL search path is given,
+     * we fallback to \\?\BootModules. Once the system root has been switched away
+     * from BootModules, append %SystemRoot%\base, and for drivers also
+     * %SystemRoot%\drivers. */
     if (Peb->ProcessParameters->DllPath.Length &&
 	Peb->ProcessParameters->DllPath.Buffer) {
 	LdrpDefaultPath = Peb->ProcessParameters->DllPath;
     } else {
+	WCHAR DefaultPathBuffer[ARRAYSIZE(SharedUserData->NtSystemRoot) * 2 + 32 +
+				ARRAYSIZE(BOOT_MODULES_DIRECTORY)] = {};
+	INT Length;
+	if (!_wcsicmp(SharedUserData->NtSystemRoot, BOOT_MODULES_DIRECTORY)) {
+	    Length = _snwprintf(DefaultPathBuffer, ARRAYSIZE(DefaultPathBuffer),
+				L"%ws", BOOT_MODULES_DIRECTORY);
+	} else if (LdrpDriverProcess) {
+	    Length = _snwprintf(DefaultPathBuffer, ARRAYSIZE(DefaultPathBuffer),
+				BOOT_MODULES_DIRECTORY L";%ws\\base;%ws\\drivers",
+				SharedUserData->NtSystemRoot,
+				SharedUserData->NtSystemRoot);
+	} else {
+	    Length = _snwprintf(DefaultPathBuffer, ARRAYSIZE(DefaultPathBuffer),
+				BOOT_MODULES_DIRECTORY L";%ws\\base",
+				SharedUserData->NtSystemRoot);
+	}
+	if (Length < 0 || Length >= ARRAYSIZE(DefaultPathBuffer)) {
+	    return STATUS_NAME_TOO_LONG;
+	}
 	UNICODE_STRING DefaultPath;
-	RtlInitUnicodeString(&DefaultPath, SharedUserData->NtSystemRoot);
-	if (!Peb->ProcessParameters->DllPath.Buffer ||
-	    Peb->ProcessParameters->DllPath.MaximumLength <
-		(DefaultPath.Length + sizeof(UNICODE_NULL))) {
-	    Peb->ProcessParameters->DllPath.Buffer =
-		RtlAllocateHeap(LdrpHeap, 0,
-				DefaultPath.Length + sizeof(UNICODE_NULL));
-	    if (!Peb->ProcessParameters->DllPath.Buffer) {
+	RtlInitUnicodeString(&DefaultPath, DefaultPathBuffer);
+	PUNICODE_STRING DllPath = &Peb->ProcessParameters->DllPath;
+	if (!DllPath->Buffer || DllPath->MaximumLength < DefaultPath.MaximumLength) {
+	    DllPath->Buffer = RtlAllocateHeap(LdrpHeap, 0,
+					      DefaultPath.MaximumLength);
+	    if (!DllPath->Buffer) {
 		return STATUS_NO_MEMORY;
 	    }
-	    Peb->ProcessParameters->DllPath.MaximumLength =
-		DefaultPath.Length + sizeof(UNICODE_NULL);
+	    DllPath->MaximumLength = DefaultPath.MaximumLength;
 	}
-	RtlCopyMemory(Peb->ProcessParameters->DllPath.Buffer,
-		      DefaultPath.Buffer, DefaultPath.Length);
-	Peb->ProcessParameters->DllPath.Length = DefaultPath.Length;
-	Peb->ProcessParameters->DllPath.Buffer[DefaultPath.Length / sizeof(WCHAR)] =
-	    UNICODE_NULL;
-	LdrpDefaultPath = Peb->ProcessParameters->DllPath;
+	DllPath->Length = DefaultPath.Length;
+	RtlCopyMemory(DllPath->Buffer, DefaultPath.Buffer,
+		      DefaultPath.MaximumLength);
+	LdrpDefaultPath = *DllPath;
     }
 
     /* If the the process parameters did not specify a current directory, use the

@@ -13,22 +13,11 @@ if [[ ${args[@]} =~ "amd64" ]]; then
     ARCH=amd64
 fi
 
-if [[ ${BUILD_TYPE} == Release ]]; then
-    KERNEL=kernel
-    NTOS=ntos
-else
-    KERNEL=kernel-stripped
-    NTOS=ntos-stripped
-fi
-
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 cd "$(dirname "$0")"
 cd $BUILDDIR
 mkdir -p iso/boot/grub
-gzip -c $IMAGEDIR/$KERNEL > iso/kernel.gz
-gzip -c $IMAGEDIR/$NTOS > iso/ntos.gz
 echo "set timeout=2" > iso/boot/grub/grub.cfg
 echo "menuentry 'Neptune OS $ARCH ($BUILD_TYPE Build)' --class fedora --class gnu-linux --class gnu --class os {" >> iso/boot/grub/grub.cfg
 cat <<EOF >> iso/boot/grub/grub.cfg
@@ -43,10 +32,16 @@ cat <<EOF >> iso/boot/grub/grub.cfg
     module2 /ntos.gz
 }
 EOF
-grub-mkrescue -o boot.iso iso/
+grub-mkrescue -o boot.iso -graft-points iso/ \
+    "/boot.ini=$PWD/rootfs/boot.ini" \
+    "/kernel.gz=$PWD/rootfs/kernel.gz" \
+    "/ntos.gz=$PWD/rootfs/ntos.gz" \
+    "/NeptuneOS=$PWD/rootfs/NeptuneOS"
 
 IMG="efi_disk.img"
-SIZE_MB=300
+SPARE_MB=128
+ROOTFS_KB=$(du -sk rootfs | cut -f1)
+SIZE_MB=$(((ROOTFS_KB + 1023) / 1024 + SPARE_MB))
 
 # 1. Create raw disk image
 dd if=/dev/zero of="$IMG" bs=1M count=$SIZE_MB status=progress
@@ -73,15 +68,16 @@ grub-mkstandalone \
     -o BOOTX64.EFI \
     -d /usr/lib/grub/x86_64-efi \
     "boot/grub/grub.cfg=iso/boot/grub/grub.cfg" \
-    "kernel.gz=iso/kernel.gz" \
-    "ntos.gz=iso/ntos.gz"
+    "kernel.gz=rootfs/kernel.gz" \
+    "ntos.gz=rootfs/ntos.gz"
 
 # 6. Copy GRUB EFI binary into FAT partition
 mmd -i "${IMG}@@${PART_OFFSET}" ::/EFI
 mmd -i "${IMG}@@${PART_OFFSET}" ::/EFI/BOOT
 
 mcopy -i "${IMG}@@${PART_OFFSET}" BOOTX64.EFI ::/EFI/BOOT/
-mcopy -i "${IMG}@@${PART_OFFSET}" base/umtests/umtests.exe ::/umtests.exe
+mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/boot.ini ::
+mcopy -s -i "${IMG}@@${PART_OFFSET}" rootfs/NeptuneOS ::/
 
 rm BOOTX64.EFI
 

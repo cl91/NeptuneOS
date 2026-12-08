@@ -14,27 +14,27 @@ NTSTATUS CreateNativeProcess(IN PCWSTR FileName, IN PCWSTR CmdLine,
 {
     UNICODE_STRING NtFileName;
     PCWSTR FilePath;
-    NTSTATUS Status;		// Status
-    UNICODE_STRING ImageName;	// ImageName
-    UNICODE_STRING ImagePath;	// Nt ImagePath
-    UNICODE_STRING DllPath;	// Nt DllPath (DOS Name)
-    UNICODE_STRING UnicodeCmdLine;	// Nt CommandLine
-    PRTL_USER_PROCESS_PARAMETERS ProcessParameters;	// ProcessParameters
-    RTL_USER_PROCESS_INFORMATION ProcessInformation = { 0 };	// ProcessInformation
-    WCHAR Env[2] = { 0, 0 };	// Process Envirnoment
-    PKUSER_SHARED_DATA SharedData = (PKUSER_SHARED_DATA)USER_SHARED_DATA;	// Kernel Shared Data
+    NTSTATUS Status;
+    UNICODE_STRING ImageName;
+    UNICODE_STRING ImagePath;
+    UNICODE_STRING CurrentDirectory;
+    UNICODE_STRING UnicodeCmdLine;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters;
+    RTL_USER_PROCESS_INFORMATION ProcessInformation = { 0 };
+    WCHAR Env[2] = { 0, 0 };
+    PKUSER_SHARED_DATA SharedData = (PKUSER_SHARED_DATA)USER_SHARED_DATA;
 
     *hProcess = NULL;
 
     RtlDosPathNameToNtPathName_U(FileName, &NtFileName, &FilePath, NULL);
 
-    RtlInitUnicodeString(&ImagePath, NtFileName.Buffer);	// Image path
-    RtlInitUnicodeString(&ImageName, FilePath);	// Image name
-    RtlInitUnicodeString(&DllPath, SharedData->NtSystemRoot);	// DLL Path is %wsystemRoot%
-    RtlInitUnicodeString(&UnicodeCmdLine, CmdLine);	// Command Line parameters
+    RtlInitUnicodeString(&ImagePath, NtFileName.Buffer);
+    RtlInitUnicodeString(&ImageName, FilePath);
+    RtlInitUnicodeString(&CurrentDirectory, SharedData->NtSystemRoot);
+    RtlInitUnicodeString(&UnicodeCmdLine, CmdLine);
 
-    Status = RtlCreateProcessParameters(&ProcessParameters, &ImageName, &DllPath,
-					&DllPath, &UnicodeCmdLine, Env, 0, 0, 0, 0);
+    Status = RtlCreateProcessParameters(&ProcessParameters, &ImageName, NULL,
+					&CurrentDirectory, &UnicodeCmdLine, Env, 0, 0, 0, 0);
 
     if (!NT_SUCCESS(Status)) {
 	RtlCliDisplayString("RtlCreateProcessParameters failed with error 0x%08x\n",
@@ -42,8 +42,8 @@ NTSTATUS CreateNativeProcess(IN PCWSTR FileName, IN PCWSTR CmdLine,
 	return STATUS_UNSUCCESSFUL;
     }
 
-    DbgPrint("Launching Process: %wZ, DllPath=%wZ, CmdLine=%wZ", &ImageName,
-	     &DllPath, &UnicodeCmdLine);
+    DbgPrint("Launching Process: %wZ, CurrentDirectory=%wZ, CmdLine=%wZ", &ImageName,
+	     &CurrentDirectory, &UnicodeCmdLine);
     Status = RtlCreateUserProcess(&ImagePath, OBJ_CASE_INSENSITIVE,
 				  ProcessParameters, NULL, NULL, NULL, FALSE,
 				  0, 0, &ProcessInformation);

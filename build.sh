@@ -68,7 +68,6 @@ PLATFORM=${PLATFORM:=$DEFAULT_PLATFORM}
 I18N_LANG=${I18N_LANG:=$DEFAULT_LANGUAGE}
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 function build_failed
 {
@@ -89,7 +88,7 @@ echo "####################################################"
 cd "$(dirname "$0")"
 RTLIB=$(echo ${PWD}/compiler-rt/libclang_rt.builtins-${RTLIB_ARCH}.a)
 
-mkdir -p $BUILDDIR/{host,ntos,pe_inc,ntdll,wdm,ntpsx,base,drivers/linux/{build,install},win32,posix/{psxdll,psxss},initcpio,ndk_lib,ddk_lib,$IMAGEDIR}
+mkdir -p $BUILDDIR/{host,ntos,pe_inc,ntdll,wdm,ntpsx,base,drivers/linux/{build,install},win32,posix/{psxdll,psxss},initcpio,ndk_lib,ddk_lib,images}
 
 cd $BUILDDIR
 PE_INC=$(echo ${PWD}/pe_inc)
@@ -390,23 +389,21 @@ echo "---- Building INITCPIO ----"
 echo
 cd ../../initcpio
 PE_COPY_LIST='ntdll/ntdll.dll wdm/wdm.dll'
-BASE_COPY_LIST='sm/smlib/smdll.dll sm/smss/smss.exe ntcmd/ntcmd.exe'
-DRIVER_COPY_LIST='base/null/null.sys base/beep/beep.sys base/pnp/pnp.sys
-base/mem/mem.sys base/pvpanic/pvpanic.sys
-bus/acpi/acpi.sys bus/pci/pci.sys input/kbdclass/kbdclass.sys
-storage/class/classpnp/classpnp.sys storage/class/disk/disk.sys
-storage/partmgr/partmgr.sys storage/mountmgr/mountmgr.sys
+BASE_COPY_LIST='sm/smss/smss.exe ntcmd/ntcmd.exe'
+DRIVER_COPY_LIST='base/pnp/pnp.sys bus/acpi/acpi.sys bus/pci/pci.sys
+input/kbdclass/kbdclass.sys storage/class/classpnp/classpnp.sys
+storage/class/disk/disk.sys storage/partmgr/partmgr.sys storage/mountmgr/mountmgr.sys
 storage/port/storport/storport.sys storage/miniport/storahci/storahci.sys
 storage/miniport/stornvme/stornvme.sys filesystems/fatfs/fatfs.sys
-usb/usbhci/usbhci.sys net/ethernet/ethernet.sys video/videoprt/videoprt.sys
-video/intelgpu/intelgpu.sys video/amdgpu/amdgpu.sys video/nvgpu/nvgpu.sys
-video/virtio_gpu/virtio_gpu.sys lib/lnxdrv/lnxdrv.sys linux/build/lnxdrv.elf'
-FW_COPY_LIST='rtl_nic/rtl8168* radeon/CAICOS_* radeon/BTC_rlc.bin amdgpu/oland*
-amdgpu/polaris* amdgpu/si58_mc.bin'
+usb/usbhci/usbhci.sys lib/lnxdrv/lnxdrv.sys linux/build/lnxdrv.elf'
+BOOT_FW_COPY_LIST=''
 if [[ "${ARCH}" == "i386" || "${ARCH}" == "amd64" ]]; then
     DRIVER_COPY_LIST+=' input/i8042prt/i8042prt.sys storage/fdc/fdc.sys'
 fi
-LNXDRV_COPY_LIST='modules.alias modules.dep'
+BOOT_LNXDRV_COPY_LIST='modules.alias modules.dep
+kernel/drivers/usb/common/usb-common.ko kernel/drivers/usb/core/usbcore.ko
+kernel/drivers/usb/host/xhci-hcd.ko kernel/drivers/usb/host/xhci-pci.ko
+kernel/drivers/usb/host/ehci-hcd.ko kernel/drivers/usb/host/ehci-pci.ko'
 for i in ${PE_COPY_LIST}; do
     cp ../$i . || build_failed
 done
@@ -416,13 +413,10 @@ done
 for i in ${DRIVER_COPY_LIST}; do
     cp ../drivers/$i . || build_failed
 done
-for i in ${LNXDRV_COPY_LIST}; do
+for i in ${BOOT_LNXDRV_COPY_LIST}; do
     cp $LNX_MODDIR/$i . || build_failed
 done
-for i in $(find $LNX_MODDIR -name "*.ko"); do
-    cp $i . || build_failed
-done
-for i in ${FW_COPY_LIST}; do
+for i in ${BOOT_FW_COPY_LIST}; do
     for j in $(ls ../../drivers/linux-firmware/$i); do
 	cp $j . || build_failed
     done
@@ -435,9 +429,8 @@ $STRIP --strip-debug lnxdrv.elf *.ko
 { for i in ${PE_COPY_LIST}; do echo $(basename $i); done } > image-list
 { for i in ${BASE_COPY_LIST}; do echo $(basename $i); done } >> image-list
 { for i in ${DRIVER_COPY_LIST}; do echo $(basename $i); done } >> image-list
-{ for i in ${LNXDRV_COPY_LIST}; do echo $(basename $i); done } >> image-list
-{ for i in $(find $LNX_MODDIR -name "*.ko"); do echo $(basename $i); done } >> image-list
-{ for i in ${FW_COPY_LIST}; do for j in $(ls ../../drivers/linux-firmware/$i); do echo $(basename $j); done; done } >> image-list
+{ for i in ${BOOT_LNXDRV_COPY_LIST}; do echo $(basename $i); done } >> image-list
+{ for i in ${BOOT_FW_COPY_LIST}; do for j in $(ls ../../drivers/linux-firmware/$i); do echo $(basename $j); done; done } >> image-list
 cpio -H newc -o < image-list > initcpio || build_failed
 llvm-objcopy -I binary -O ${OUTPUT_TARGET} \
 	--rename-section .data=initcpio,CONTENTS,ALLOC,LOAD,READONLY,DATA \
@@ -452,7 +445,7 @@ fi
 echo
 echo "---- Linking NTOS image ----"
 echo
-cd ../$IMAGEDIR
+cd ../images
 cp ../ntos/kernel-$SEL4_ARCH-$PLATFORM kernel || build_failed
 if [[ ${BUILD_TYPE} == Release ]]; then
     LLD_OPTIONS="--gc-sections -O 3"
@@ -508,13 +501,13 @@ if [[ ${ARCH} == "arm64" ]]; then
 	  -DPLATFORM=${PLATFORM} \
 	  -DKernelDTBPath=$PWD/../ntos/kernel/kernel.dtb \
 	  -DHARDWARE_GEN_PATH=$PWD/../../sel4/tools/hardware_gen.py \
-	  -DKERNEL_IMAGE=$PWD/../$IMAGEDIR/kernel \
-	  -DNTOS_IMAGE=$PWD/../$IMAGEDIR/ntos \
+	  -DKERNEL_IMAGE=$PWD/../images/kernel \
+	  -DNTOS_IMAGE=$PWD/../images/ntos \
 	  -DKERNEL_GEN_CONFIG_DIR=$PWD/../ntos/kernel/gen_config \
 	  -DCMAKE_EXPORT_COMPILE_COMMANDS=1 \
 	  -G Ninja ../../tools/elfloader || build_failed
     ninja bootimg || build_failed
-    cp elfloader-bin ../$IMAGEDIR/bootimg-$SEL4_ARCH-$PLATFORM-${BUILD_TYPE,,}
+    cp elfloader-bin ../images/bootimg-$SEL4_ARCH-$PLATFORM-${BUILD_TYPE,,}
     if [[ $? == 0 ]]; then
 	echo "Success."
     else
@@ -533,6 +526,79 @@ if [[ $(which jq) ]]; then
 else
     echo "You'll need to install jq (https://jqlang.github.io/jq)."
 fi
+
+echo
+echo "---- Preparing root filesystem ----"
+echo
+rm -rf rootfs
+mkdir -p rootfs/NeptuneOS
+if [[ ${BUILD_TYPE} == Release ]]; then
+    KERNEL=kernel
+    NTOS=ntos
+else
+    KERNEL=kernel-stripped
+    NTOS=ntos-stripped
+fi
+gzip -c images/$KERNEL > rootfs/kernel.gz || build_failed
+gzip -c images/$NTOS > rootfs/ntos.gz || build_failed
+cat <<'EOF' > rootfs/boot.ini
+[NeptuneOS]
+SystemRoot=\NeptuneOS
+EOF
+
+OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
+base/sm/smlib/smdll.dll drivers/base/null/null.sys drivers/base/beep/beep.sys
+drivers/base/mem/mem.sys drivers/base/pvpanic/pvpanic.sys
+drivers/net/ethernet/ethernet.sys drivers/video/videoprt/videoprt.sys
+drivers/video/intelgpu/intelgpu.sys drivers/video/amdgpu/amdgpu.sys
+drivers/video/nvgpu/nvgpu.sys drivers/video/virtio_gpu/virtio_gpu.sys
+win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
+win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll win32/console/cmd/cmd.exe"
+for i in $OS_FILE_LIST; do
+    mkdir -p "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')" || build_failed
+    cp "$i" "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')/" || build_failed
+done
+
+FW_COPY_LIST='rtl_nic radeon amdgpu'
+mkdir rootfs/NeptuneOS/firmware
+for i in ${FW_COPY_LIST}; do
+    cp -r ../drivers/linux-firmware/$i rootfs/NeptuneOS/firmware/ || build_failed
+done
+
+# Some firmware files differ only by case. Rename the lowercase variant so
+# the rootfs can be placed on case-insensitive filesystems.
+declare -A FirmwareFileCounts
+while IFS= read -r -d '' FirmwareFile; do
+    FirmwareFileKey=${FirmwareFile,,}
+    (( ++FirmwareFileCounts[$FirmwareFileKey] ))
+done < <(find rootfs/NeptuneOS/firmware -type f -print0)
+
+for FirmwareFileKey in "${!FirmwareFileCounts[@]}"; do
+    if (( FirmwareFileCounts[$FirmwareFileKey] > 2 )); then
+	echo "More than two firmware files share the case-insensitive name ${FirmwareFileKey}."
+	build_failed
+    fi
+done
+
+while IFS= read -r -d '' FirmwareFile; do
+    FirmwareFileKey=${FirmwareFile,,}
+    FirmwareFileName=${FirmwareFile##*/}
+    FirmwareFileLowerName=${FirmwareFileName,,}
+    if (( FirmwareFileCounts[$FirmwareFileKey] == 2 )) &&
+       [[ $FirmwareFileName == "$FirmwareFileLowerName" ]]; then
+	FirmwareFileDir=${FirmwareFile%/*}
+	FirmwareFileTarget=$FirmwareFileDir/_$FirmwareFileName
+	if [[ -e $FirmwareFileTarget ]]; then
+	    echo "Cannot rename ${FirmwareFile}: ${FirmwareFileTarget} already exists."
+	    build_failed
+	fi
+	mv -- "$FirmwareFile" "$FirmwareFileTarget" || build_failed
+    fi
+done < <(find rootfs/NeptuneOS/firmware -type f -print0)
+
+cp -r $LNX_MODDIR/kernel rootfs/NeptuneOS/drivers/lnxdrv || build_failed
+
+echo "Done."
 
 if (( $BUILD_FAILED )); then
     echo
