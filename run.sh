@@ -40,7 +40,7 @@ BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
 cd "$(dirname "$0")"
 
 if [[ ARCH == "i386" ]]; then
-    QEMU="qemu-system-i386  -cpu pentium3,-vme,-pdpe1gb,-xsave,-xsaveopt,-xsavec,-fsgsbase,-invpcid,enforce"
+    QEMU="qemu-system-i386  -cpu max"
 else
     QEMU="qemu-system-x86_64  -cpu IvyBridge,+fsgsbase,-pdpe1gb -machine q35"
 fi

@@ -6,137 +6,62 @@
 #define BOOT_INI_SECTION "NeptuneOS"
 #define BOOT_INI_SYSTEM_ROOT_KEY "SystemRoot"
 
-static PCSTR SmSkipHorizontalSpace(IN PCSTR Cursor, IN PCSTR End)
-{
-    while (Cursor < End && (*Cursor == ' ' || *Cursor == '\t')) {
-	Cursor++;
-    }
-    return Cursor;
-}
+typedef struct _BOOT_INI_CONTEXT {
+    PWSTR SystemRoot;
+    ULONG SystemRootLength;
+    BOOLEAN Found;
+} BOOT_INI_CONTEXT, *PBOOT_INI_CONTEXT;
 
-static PCSTR SmTrimHorizontalSpace(IN PCSTR Start, IN PCSTR End)
+static NTSTATUS SmParseBootIniEntry(IN PINI_ENTRY Entry, IN PVOID Context)
 {
-    while (End > Start && (End[-1] == ' ' || End[-1] == '\t')) {
-	End--;
+    PBOOT_INI_CONTEXT BootIni = Context;
+    if (Entry->Type == IniEntryTypeSection || BootIni->Found ||
+	!Entry->Section ||
+	!SmIniEquals(Entry->Section, Entry->SectionLength, BOOT_INI_SECTION) ||
+	!SmIniEquals(Entry->Key, Entry->KeyLength, BOOT_INI_SYSTEM_ROOT_KEY)) {
+	return STATUS_SUCCESS;
     }
-    return End;
-}
 
-static BOOLEAN SmBufferEqualsIgnoreCase(IN PCSTR Buffer, IN ULONG Length,
-					IN PCSTR Literal)
-{
-    ULONG LiteralLength = (ULONG)strlen(Literal);
-    return Length == LiteralLength && _strnicmp(Buffer, Literal, Length) == 0;
+    PCSTR ValueStart = Entry->Value;
+    PCSTR ValueEnd = Entry->Value + Entry->ValueLength;
+    /* A system root is an absolute NT path, such as \NeptuneOS. */
+    if (ValueEnd - ValueStart <= 1 || *ValueStart != '\\') {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    ANSI_STRING AnsiValue;
+    UNICODE_STRING UnicodeValue;
+    RtlInitAnsiString(&AnsiValue, NULL);
+    AnsiValue.Buffer = (PCHAR)ValueStart;
+    AnsiValue.Length = (USHORT)(ValueEnd - ValueStart);
+    AnsiValue.MaximumLength = AnsiValue.Length;
+    RtlInitEmptyUnicodeString(&UnicodeValue, BootIni->SystemRoot,
+			      BootIni->SystemRootLength * sizeof(WCHAR));
+    NTSTATUS Status = RtlAnsiStringToUnicodeString(&UnicodeValue, &AnsiValue, FALSE);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    if (UnicodeValue.Length == 0 ||
+	UnicodeValue.Length > (BootIni->SystemRootLength - 1) * sizeof(WCHAR)) {
+	return STATUS_BUFFER_TOO_SMALL;
+    }
+    BootIni->SystemRoot[UnicodeValue.Length / sizeof(WCHAR)] = UNICODE_NULL;
+    BootIni->Found = TRUE;
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS SmParseBootIni(IN PCSTR Data, IN ULONG Length, OUT PWSTR SystemRoot,
 			       IN ULONG SystemRootLength)
 {
-    PCSTR Cursor = Data;
-    PCSTR End = Data + Length;
-    BOOLEAN InNeptuneSection = FALSE;
-
-    /* Accept a UTF-8 BOM, but otherwise parse the file using the ANSI code page. */
-    if (Length >= 3 && (UCHAR)Cursor[0] == 0xef && (UCHAR)Cursor[1] == 0xbb &&
-	(UCHAR)Cursor[2] == 0xbf) {
-	Cursor += 3;
+    BOOT_INI_CONTEXT Context = {
+	.SystemRoot = SystemRoot,
+	.SystemRootLength = SystemRootLength
+    };
+    NTSTATUS Status = SmParseIni(Data, Length, SmParseBootIniEntry, &Context);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
     }
-
-    while (Cursor < End) {
-	PCSTR LineStart = Cursor;
-	PCSTR LineEnd;
-	PCSTR Start;
-
-	while (Cursor < End && *Cursor != '\r' && *Cursor != '\n') {
-	    Cursor++;
-	}
-	LineEnd = Cursor;
-	if (Cursor < End && *Cursor == '\r') {
-	    Cursor++;
-	}
-	if (Cursor < End && *Cursor == '\n') {
-	    Cursor++;
-	}
-
-	Start = SmSkipHorizontalSpace(LineStart, LineEnd);
-	LineEnd = SmTrimHorizontalSpace(Start, LineEnd);
-	if (Start == LineEnd || *Start == ';' || *Start == '#') {
-	    continue;
-	}
-
-	if (*Start == '[') {
-	    PCSTR SectionStart = Start + 1;
-	    PCSTR SectionEnd = SectionStart;
-	    while (SectionEnd < LineEnd && *SectionEnd != ']') {
-		SectionEnd++;
-	    }
-	    if (SectionEnd == LineEnd) {
-		InNeptuneSection = FALSE;
-		continue;
-	    }
-	    SectionStart = SmSkipHorizontalSpace(SectionStart, SectionEnd);
-	    SectionEnd = SmTrimHorizontalSpace(SectionStart, SectionEnd);
-	    InNeptuneSection = SmBufferEqualsIgnoreCase(SectionStart,
-							(ULONG)(SectionEnd - SectionStart),
-							BOOT_INI_SECTION);
-	    continue;
-	}
-
-	if (InNeptuneSection) {
-	    PCSTR Equals = Start;
-	    PCSTR KeyEnd;
-	    PCSTR ValueStart;
-	    PCSTR ValueEnd;
-	    ANSI_STRING AnsiValue;
-	    UNICODE_STRING UnicodeValue;
-	    NTSTATUS Status;
-
-	    while (Equals < LineEnd && *Equals != '=') {
-		Equals++;
-	    }
-	    if (Equals == LineEnd) {
-		continue;
-	    }
-
-	    KeyEnd = SmTrimHorizontalSpace(Start, Equals);
-	    if (!SmBufferEqualsIgnoreCase(Start, (ULONG)(KeyEnd - Start),
-					  BOOT_INI_SYSTEM_ROOT_KEY)) {
-		continue;
-	    }
-
-	    ValueStart = SmSkipHorizontalSpace(Equals + 1, LineEnd);
-	    ValueEnd = SmTrimHorizontalSpace(ValueStart, LineEnd);
-	    if (ValueStart < ValueEnd && (*ValueStart == '"' || *ValueStart == '\'') &&
-		ValueEnd[-1] == *ValueStart && ValueEnd - ValueStart >= 2) {
-		ValueStart++;
-		ValueEnd--;
-	    }
-
-	    /* A system root is an absolute NT path, such as \NeptuneOS. */
-	    if (ValueEnd - ValueStart <= 1 || *ValueStart != '\\') {
-		return STATUS_INVALID_PARAMETER;
-	    }
-
-	    RtlInitAnsiString(&AnsiValue, NULL);
-	    AnsiValue.Buffer = (PCHAR)ValueStart;
-	    AnsiValue.Length = (USHORT)(ValueEnd - ValueStart);
-	    AnsiValue.MaximumLength = AnsiValue.Length;
-	    RtlInitEmptyUnicodeString(&UnicodeValue, SystemRoot,
-				      SystemRootLength * sizeof(WCHAR));
-	    Status = RtlAnsiStringToUnicodeString(&UnicodeValue, &AnsiValue, FALSE);
-	    if (!NT_SUCCESS(Status)) {
-		return Status;
-	    }
-	    if (UnicodeValue.Length == 0 ||
-		UnicodeValue.Length > (SystemRootLength - 1) * sizeof(WCHAR)) {
-		return STATUS_BUFFER_TOO_SMALL;
-	    }
-	    SystemRoot[UnicodeValue.Length / sizeof(WCHAR)] = UNICODE_NULL;
-	    return STATUS_SUCCESS;
-	}
-    }
-
-    return STATUS_NOT_FOUND;
+    return Context.Found ? STATUS_SUCCESS : STATUS_NOT_FOUND;
 }
 
 static NTSTATUS SmReadBootIni(IN PUNICODE_STRING BootIniPath, OUT PWSTR SystemRoot,

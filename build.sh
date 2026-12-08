@@ -426,11 +426,85 @@ done
 grep 'd0000.*amdgpu' $LNX_MODDIR/modules.alias > modules.alias
 grep -v 'd0000.*amdgpu' $LNX_MODDIR/modules.alias >> modules.alias
 $STRIP --strip-debug lnxdrv.elf *.ko
+
+cat <<'EOF' > drivers.ini || build_failed
+; Boot driver configuration loaded by smss.exe from \??\BootModules.
+;
+; [Service.<name>] declares a boot driver service whose image is
+; \??\BootModules\<name>.sys.
+;   Match             Comma-separated device instance, hardware, or compatible IDs.
+;   LoadIntoBusDriver 0 or 1.
+;   Parameter.<name>  REG_DWORD:<value>, REG_SZ:<value>, or
+;                     REG_MULTI_SZ:<comma-separated values>.
+;
+; [Class.<name>] declares a device class.
+;   ClassName, ClassGuid, Match, LowerFilters, UpperFilters.
+
+[Service.fatfs]
+
+[Service.pnp]
+Match = HTREE\ROOT\0
+
+[Service.acpi]
+Match = ROOT\ACPI\0
+
+[Service.pci]
+Match = *PNP0A03, *PNP0A08, PCI\CC_0604, CC_0607
+
+[Service.fdc]
+Match = *PNP0700, FDC\GENERIC_FLOPPY_DRIVE
+
+[Service.i8042prt]
+Match = *PNP0303
+
+[Service.kbdclass]
+Parameter.ConnectMultiplePorts = REG_DWORD:1
+
+[Service.storahci]
+Match = PCI\CC_0106
+Parameter.BusType = REG_DWORD:0xb
+
+[Service.stornvme]
+Match = PCI\CC_010802
+Parameter.BusType = REG_DWORD:0x11
+
+[Service.disk]
+Match = GenDisk
+LoadIntoBusDriver = 1
+
+[Service.partmgr]
+Match = STORAGE\Volume
+LoadIntoBusDriver = 1
+
+[Service.mountmgr]
+
+[Service.lnxdrv]
+Parameter.DriverExtensionImage = REG_SZ:\??\BootModules\lnxdrv.elf
+Parameter.ModulesAliasDatabase = REG_SZ:\??\BootModules\modules.alias
+Parameter.ModulesDepDatabase = REG_SZ:\??\BootModules\modules.dep
+
+[Service.usbhci]
+Match = PCI\CC_0C03
+
+[Class.Keyboard]
+ClassName = Keyboard
+ClassGuid = {4D36E96B-E325-11CE-BFC1-08002BE10318}
+Match = *PNP0303
+UpperFilters = kbdclass
+
+[Class.Disk]
+ClassName = Disk
+ClassGuid = {4D36E967-E325-11CE-BFC1-08002BE10318}
+Match = GenDisk
+UpperFilters = partmgr
+EOF
+
 { for i in ${PE_COPY_LIST}; do echo $(basename $i); done } > image-list
 { for i in ${BASE_COPY_LIST}; do echo $(basename $i); done } >> image-list
 { for i in ${DRIVER_COPY_LIST}; do echo $(basename $i); done } >> image-list
 { for i in ${BOOT_LNXDRV_COPY_LIST}; do echo $(basename $i); done } >> image-list
 { for i in ${BOOT_FW_COPY_LIST}; do for j in $(ls ../../drivers/linux-firmware/$i); do echo $(basename $j); done; done } >> image-list
+echo drivers.ini >> image-list
 cpio -H newc -o < image-list > initcpio || build_failed
 llvm-objcopy -I binary -O ${OUTPUT_TARGET} \
 	--rename-section .data=initcpio,CONTENTS,ALLOC,LOAD,READONLY,DATA \
@@ -597,6 +671,48 @@ while IFS= read -r -d '' FirmwareFile; do
 done < <(find rootfs/NeptuneOS/firmware -type f -print0)
 
 cp -r $LNX_MODDIR/kernel rootfs/NeptuneOS/drivers/lnxdrv || build_failed
+
+cat <<'EOF' > rootfs/NeptuneOS/drivers/drivers.ini || build_failed
+; Driver configuration loaded by smss.exe from the system root
+;
+; [Service.<name>] declares a driver service whose image is
+; %SystemRoot%\drivers\<name>.sys.
+;   Match             Comma-separated device instance, hardware, or compatible IDs.
+;   LoadIntoBusDriver 0 or 1.
+;   Parameter.<name>  REG_DWORD:<value>, REG_SZ:<value>, or
+;                     REG_MULTI_SZ:<comma-separated values>.
+;
+; [Class.<name>] declares a device class.
+;   ClassName, ClassGuid, Match, LowerFilters, UpperFilters.
+
+[Service.null]
+
+[Service.beep]
+
+[Service.condrv]
+Parameter.AllowMultipleInstances = REG_DWORD:1
+
+[Service.mem]
+Parameter.Modules = REG_MULTI_SZ:%SystemRoot%\drivers\lnxdrv\drivers\char\mem.ko
+
+[Service.pvpanic]
+Match = PCI\VEN_1B36&DEV_0011
+
+[Service.ethernet]
+Match = PCI\CC_0200
+
+[Service.intelgpu]
+Match = PCI\VEN_8086&CC_0300
+
+[Service.amdgpu]
+Match = PCI\VEN_1002&CC_0300
+
+[Service.nvgpu]
+Match = PCI\VEN_10DE&CC_0300
+
+[Service.virtio_gpu]
+Match = PCI\VEN_1AF4&CC_0300
+EOF
 
 echo "Done."
 

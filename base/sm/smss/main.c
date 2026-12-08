@@ -424,6 +424,11 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     }
     *DllPath = NewDllPath;
 
+    Status = SmReinitHardware();
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Failed to reinitialize hardware. Error = 0x%x\n", Status);
+    }
+
 ntcmd:
     SmPrint("\n");
 
