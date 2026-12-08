@@ -9,10 +9,11 @@ NTSTATUS NtRaiseHardError(IN NTSTATUS ErrorStatus,
 {
     ULONG ReturnLength = 0;
     PROCESS_EXCEPTION_PORT PortInfo = {};
-    NtQueryInformationProcess(NtCurrentProcess(), ProcessExceptionPort,
-			     (PVOID)&PortInfo, sizeof(PortInfo), &ReturnLength);
+    NTSTATUS Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessExceptionPort,
+						(PVOID)&PortInfo, sizeof(PortInfo),
+						&ReturnLength);
     assert(ReturnLength);
-    if (!PortInfo.ExceptionPortHandle) {
+    if (!NT_SUCCESS(Status) || !PortInfo.ExceptionPortHandle) {
 	/* If the process has hard error disabled (or the subsystem does not use
 	 * hard errors), just return to caller. */
         *Response = ResponseReturnToCaller;
@@ -36,8 +37,8 @@ NTSTATUS NtRaiseHardError(IN NTSTATUS ErrorStatus,
 		      sizeof(ULONG_PTR) * NumberOfParameters);
     }
 
-    NTSTATUS Status = NtRequestWaitReceivePort(PortInfo.ExceptionPortHandle, &Message->Header,
-					       &Message->Header, sizeof(Buffer), NULL);
+    Status = NtRequestWaitReceivePort(PortInfo.ExceptionPortHandle, &Message->Header,
+				      &Message->Header, sizeof(Buffer), NULL);
     if (NT_SUCCESS(Status)) {
 	/* Check what kind of response we got */
 	if ((Message->Response != ResponseReturnToCaller) &&
