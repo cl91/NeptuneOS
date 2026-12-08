@@ -270,13 +270,13 @@ NTSTATUS PsTerminateProcess(IN ASYNC_STATE State,
     /* If we are terminating a running driver process, unload the driver.
      * This will eventually detach the driver object from the process, once
      * the refcount of the driver object goes to zero. */
-    Locals.DriverObject = IoGetDriverObjectFromProcess(Process);
-    if (!Locals.DriverObject) {
+    Locals->DriverObject = IoGetDriverObjectFromProcess(Process);
+    if (!Locals->DriverObject) {
 	goto close;
     }
-    AWAIT(Status, IoUnloadDriver, State, Locals, Locals.DriverObject,
+    AWAIT(Status, IoUnloadDriver, State, Locals->DriverObject,
 	  FALSE, ExitStatus);
-    Locals.DriverObject = NULL;
+    Locals->DriverObject = NULL;
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
@@ -287,9 +287,9 @@ close:
 	if (!Node) {
 	    goto out;
 	}
-	Locals.HandleToClose = (HANDLE)(ULONG_PTR)Node->Key;
+	Locals->HandleToClose = (HANDLE)(ULONG_PTR)Node->Key;
     }
-    AWAIT(Status, NtClose, State, Locals, Locals.HandleToClose);
+    AWAIT(Status, NtClose, State, Locals->HandleToClose);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     } else {
@@ -316,14 +316,14 @@ NTSTATUS NtTerminateProcess(IN ASYNC_STATE State,
 	});
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ProcessHandle,
 						   OBJECT_TYPE_PROCESS,
-						   (POBJECT *)&Locals.Process));
+						   (POBJECT *)&Locals->Process));
     /* Before we terminate the give process we need to increase the refcount of the
      * calling thread to make sure it is not deleted prematurely. Otherwise the whole
      * async routine mechanism breaks down (we use the THREAD object to store the async
      * stack, and if the THREAD object is deleted, the async stack becomes invalid). */
     ObReferenceObjectByPointer(Thread);
-    AWAIT(Status, PsTerminateProcess, State, Locals, Locals.Process, ExitStatus);
-    ObDereferenceObject(Locals.Process);
+    AWAIT(Status, PsTerminateProcess, State, Locals->Process, ExitStatus);
+    ObDereferenceObject(Locals->Process);
     ObDereferenceObject(Thread);
     if (Status != STATUS_ASYNC_CANCELED) {
 	/* If the current process is terminating, do not reply to the calling thread. */

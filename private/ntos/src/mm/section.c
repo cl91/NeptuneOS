@@ -940,7 +940,7 @@ NTSTATUS MmCreateSectionEx(IN ASYNC_STATE State,
      * before calling MmCreateSection, because it needs to read the image headers
      * to create the image section. */
     AWAIT_IF(FileObject && (SectionAttributes & SEC_IMAGE), Status, CcPinData,
-	     State, _, FileObject->Fcb, 0, FileObject->Fcb->FileSize);
+	     State, FileObject->Fcb, 0, FileObject->Fcb->FileSize);
     if (!NT_SUCCESS(Status)) {
 	ASYNC_RETURN(State, Status);
     }
@@ -1331,16 +1331,16 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
 	    PIO_FILE_OBJECT FileObject;
 	});
 
-    Locals.FileObject = NULL;
+    Locals->FileObject = NULL;
 
     if (FileHandle) {
 	ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, FileHandle,
 						       OBJECT_TYPE_FILE,
-						       (POBJECT *)&Locals.FileObject));
-	assert(Locals.FileObject);
+						       (POBJECT *)&Locals->FileObject));
+	assert(Locals->FileObject);
     }
 
-    AWAIT(Status, MmCreateSectionEx, State, Locals, Locals.FileObject,
+    AWAIT(Status, MmCreateSectionEx, State, Locals->FileObject,
 	  MaximumSize ? MaximumSize->QuadPart : 0, SectionPageProtection,
 	  SectionAttributes, &Section);
     if (!NT_SUCCESS(Status)) {
@@ -1359,8 +1359,8 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
     ObMakeTemporaryObject(Section);
 
 out:
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
     ASYNC_END(State, Status);
 }

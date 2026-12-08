@@ -53,7 +53,7 @@ NTSTATUS IopMountVolume(IN ASYNC_STATE State,
     /* If another mount is already in progress, wait for it to complete. */
     Status = STATUS_SUCCESS;
     AWAIT_IF(DevObj->Vcb && DevObj->Vcb->MountInProgress, Status, KeWaitForSingleObject,
-	     State, Locals, &DevObj->MountCompleted.Header, FALSE, NULL);
+	     State, &DevObj->MountCompleted.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
 	ASYNC_RETURN(State, Status);
     }
@@ -88,52 +88,52 @@ NTSTATUS IopMountVolume(IN ASYNC_STATE State,
     /* Select the appropriate list of file systems to send the mount request to. */
     if ((DevObj->DeviceInfo.DeviceType == FILE_DEVICE_DISK) ||
 	(DevObj->DeviceInfo.DeviceType == FILE_DEVICE_VIRTUAL_DISK)) {
-	Locals.FsList = &IopDiskFileSystemList;
+	Locals->FsList = &IopDiskFileSystemList;
     } else if (DevObj->DeviceInfo.DeviceType == FILE_DEVICE_CD_ROM) {
-	Locals.FsList = &IopCdRomFileSystemList;
+	Locals->FsList = &IopCdRomFileSystemList;
     } else {
-	Locals.FsList = &IopTapeFileSystemList;
+	Locals->FsList = &IopTapeFileSystemList;
     }
-    Locals.Entry = Locals.FsList->Flink;
+    Locals->Entry = Locals->FsList->Flink;
     Status = STATUS_UNRECOGNIZED_VOLUME;
 
 next:
     /* Loop over the fs list and send the mount request to each FS, until one of them
      * is able to mount the volume. */
-    if (Locals.Entry == Locals.FsList) {
-	Locals.CurrentFs = NULL;
+    if (Locals->Entry == Locals->FsList) {
+	Locals->CurrentFs = NULL;
 	goto out;
     }
-    Locals.CurrentFs = CONTAINING_RECORD(Locals.Entry, IO_FILE_SYSTEM, ListEntry);
+    Locals->CurrentFs = CONTAINING_RECORD(Locals->Entry, IO_FILE_SYSTEM, ListEntry);
 
     IO_REQUEST_PARAMETERS Irp = {
 	.MajorFunction = IRP_MJ_FILE_SYSTEM_CONTROL,
 	.MinorFunction = IRP_MN_MOUNT_VOLUME,
-	.Device.Object = Locals.CurrentFs->FsctlDevObj,
+	.Device.Object = Locals->CurrentFs->FsctlDevObj,
 	.MountVolume.StorageDeviceInfo = DevObj->DeviceInfo
     };
     /* Grant the storage device handle to the file system driver in case the storage
      * driver stack runs in a separate process from the file system driver. */
     IF_ERR_GOTO(out, Status,
 		IopGrantDeviceHandleToDriver(DevObj,
-					     Locals.CurrentFs->FsctlDevObj->DriverObject,
+					     Locals->CurrentFs->FsctlDevObj->DriverObject,
 					     &Irp.MountVolume.StorageDevice));
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
     /* Increase the refcount of the FSCTL device object, so it won't get deleted
      * if the file system driver crashed during the mount. */
-    ObReferenceObjectByPointer(Locals.CurrentFs->FsctlDevObj);
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    ObReferenceObjectByPointer(Locals->CurrentFs->FsctlDevObj);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
 	goto out;
     }
 
-    Status = Locals.PendingIrp->IoResponseStatus.Status;
+    Status = Locals->PendingIrp->IoResponseStatus.Status;
     if (NT_SUCCESS(Status)) {
 	/* Get the volume device that the FS driver has created, and link it with our VCB. */
-	PIO_RESPONSE_DATA Response = Locals.PendingIrp->IoResponseData;
+	PIO_RESPONSE_DATA Response = Locals->PendingIrp->IoResponseData;
 	if (!Response) {
 	    /* In case of success the client should supply us with valid IO response data.
 	     * On debug build we stop so we can find out what's going on. */
@@ -148,7 +148,7 @@ next:
 	}
 	PIO_DEVICE_OBJECT VolumeDevice =
 	    IopGetDeviceObject(Response->VolumeMounted.VolumeDeviceHandle,
-			       Locals.CurrentFs->FsctlDevObj->DriverObject);
+			       Locals->CurrentFs->FsctlDevObj->DriverObject);
 	if (!VolumeDevice) {
 	    assert(FALSE);
 	    Status = STATUS_UNRECOGNIZED_VOLUME;
@@ -166,19 +166,19 @@ next:
 	VolumeDevice->Vcb = DevObj->Vcb;
 	DevObj->Vcb->VolumeFcb->FileSize = Response->VolumeMounted.VolumeSize;
     } else {
-	IopCleanupPendingIrp(Locals.PendingIrp);
-	Locals.PendingIrp = NULL;
-	Locals.Entry = Locals.Entry->Flink;
-	ObDereferenceObject(Locals.CurrentFs->FsctlDevObj);
+	IopCleanupPendingIrp(Locals->PendingIrp);
+	Locals->PendingIrp = NULL;
+	Locals->Entry = Locals->Entry->Flink;
+	ObDereferenceObject(Locals->CurrentFs->FsctlDevObj);
 	goto next;
     }
 
 out:
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
-    if (Locals.CurrentFs && Locals.CurrentFs->FsctlDevObj) {
-	ObDereferenceObject(Locals.CurrentFs->FsctlDevObj);
+    if (Locals->CurrentFs && Locals->CurrentFs->FsctlDevObj) {
+	ObDereferenceObject(Locals->CurrentFs->FsctlDevObj);
     }
     if (DevObj->Vcb && !NT_SUCCESS(Status)) {
 	if (DevObj->Vcb->VolumeFcb) {
@@ -380,18 +380,18 @@ static NTSTATUS IopShutdownFileSystemList(IN ASYNC_STATE State,
 	    PIO_FILE_SYSTEM Fs;
 	});
 
-    Locals.Entry = FsList->Flink;
+    Locals->Entry = FsList->Flink;
 loop:
-    if (Locals.Entry == FsList) {
+    if (Locals->Entry == FsList) {
 	goto done;
     }
-    Locals.Fs = CONTAINING_RECORD(Locals.Entry, IO_FILE_SYSTEM, ListEntry);
-    assert(Locals.Fs->FsctlDevObj);
-    AWAIT(Status, IopShutdownDevice, State, Locals, Locals.Fs->FsctlDevObj);
+    Locals->Fs = CONTAINING_RECORD(Locals->Entry, IO_FILE_SYSTEM, ListEntry);
+    assert(Locals->Fs->FsctlDevObj);
+    AWAIT(Status, IopShutdownDevice, State, Locals->Fs->FsctlDevObj);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto done;
     }
-    Locals.Entry = Locals.Entry->Flink;
+    Locals->Entry = Locals->Entry->Flink;
     goto loop;
 
 done:
@@ -402,19 +402,19 @@ NTSTATUS IopShutdownFileSystems(IN ASYNC_STATE State)
 {
     NTSTATUS Status;
     ASYNC_BEGIN(State, Thread);
-    AWAIT(Status, IopShutdownFileSystemList, State, _, &IopDiskFileSystemList);
+    AWAIT(Status, IopShutdownFileSystemList, State, &IopDiskFileSystemList);
     if (Status == STATUS_ASYNC_CANCELED) {
 	ASYNC_RETURN(State, Status);
     }
-    AWAIT(Status, IopShutdownFileSystemList, State, _, &IopNetworkFileSystemList);
+    AWAIT(Status, IopShutdownFileSystemList, State, &IopNetworkFileSystemList);
     if (Status == STATUS_ASYNC_CANCELED) {
 	ASYNC_RETURN(State, Status);
     }
-    AWAIT(Status, IopShutdownFileSystemList, State, _, &IopCdRomFileSystemList);
+    AWAIT(Status, IopShutdownFileSystemList, State, &IopCdRomFileSystemList);
     if (Status == STATUS_ASYNC_CANCELED) {
 	ASYNC_RETURN(State, Status);
     }
-    AWAIT(Status, IopShutdownFileSystemList, State, _, &IopTapeFileSystemList);
+    AWAIT(Status, IopShutdownFileSystemList, State, &IopTapeFileSystemList);
     ASYNC_END(State, Status);
 }
 
