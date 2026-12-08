@@ -54,6 +54,7 @@ VOID WdmStartup(IN seL4_CPtr WdmServiceCap,
     IopOutgoingIoPacketBuffer = InitInfo->OutgoingIoPacketBuffer;
     IopEventLoopNotification = InitInfo->EventLoopNotificationCap;
     IopExecutiveNotification = InitInfo->ExecutiveNotificationCap;
+    ULONG DriverInstanceId = InitInfo->DriverInstanceId;
     PVOID CoroutineStackChainHead = (PVOID)InitInfo->InitialCoroutineStackTop;
     ULONG TscFreqInMHz = SharedUserData->TscFrequencyInMHz;
     KiCounterTimeMultiplier = (10ULL << TIME_MULTIPLIER_SHIFT) / TscFreqInMHz;
@@ -82,7 +83,7 @@ VOID WdmStartup(IN seL4_CPtr WdmServiceCap,
 	goto fail;
     }
 
-    Status = IopDriverInitialize(RegistryPath);
+    Status = IopDriverInitialize(RegistryPath, DriverInstanceId);
     if (!NT_SUCCESS(Status)) {
 	goto fail;
     }

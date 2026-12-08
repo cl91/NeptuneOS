@@ -52,6 +52,7 @@ static VOID IopCallReinitRoutine(IN PDRIVER_OBJECT DriverObject)
 
 static NTSTATUS IopCreateDriverObject(IN PUNICODE_STRING RegistryPath,
 				      IN PVOID BaseAddress,
+				      IN OPTIONAL ULONG DriverInstanceId,
 				      OUT PDRIVER_OBJECT *pDriverObject)
 {
     /* Get the base name of the driver service from the registry path */
@@ -73,6 +74,7 @@ static NTSTATUS IopCreateDriverObject(IN PUNICODE_STRING RegistryPath,
     DriverObject->DriverName.Buffer = RegistryPath->Buffer + Position / sizeof(WCHAR);
     DriverObject->DriverName.MaximumLength = DriverObject->DriverName.Length =
 	RegistryPath->Length - Position;
+    DriverObject->DriverInstanceId = DriverInstanceId;
     InsertHeadList(&IopDriverList, &DriverObject->ListEntry);
     InitializeListHead(&DriverObject->ReinitListHead);
     *pDriverObject = DriverObject;
@@ -85,11 +87,13 @@ static VOID IopFreeDriverObject(IN PDRIVER_OBJECT DriverObject)
     IopFreePool(DriverObject);
 }
 
-static NTSTATUS IopInitDriverObject(PUNICODE_STRING RegistryPath,
-				    PVOID ImageBaseAddress)
+static NTSTATUS IopInitDriverObject(IN PUNICODE_STRING RegistryPath,
+				    IN OPTIONAL ULONG DriverInstanceId,
+				    IN PVOID ImageBaseAddress)
 {
     PDRIVER_OBJECT DriverObject = NULL;
-    NTSTATUS Status = IopCreateDriverObject(RegistryPath, ImageBaseAddress, &DriverObject);
+    NTSTATUS Status = IopCreateDriverObject(RegistryPath, ImageBaseAddress,
+					    DriverInstanceId, &DriverObject);
     if (!NT_SUCCESS(Status)) {
 	return Status;
     }
@@ -104,7 +108,8 @@ static NTSTATUS IopInitDriverObject(PUNICODE_STRING RegistryPath,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS IopDriverInitialize(IN PUNICODE_STRING RegistryPath)
+NTSTATUS IopDriverInitialize(IN PUNICODE_STRING RegistryPath,
+			     IN ULONG DriverInstanceId)
 {
     InitializeListHead(&IopDriverList);
     InitializeListHead(&PiNotifyDeviceInterfaceList);
@@ -139,10 +144,11 @@ NTSTATUS IopDriverInitialize(IN PUNICODE_STRING RegistryPath)
 	    .Length = ServiceBufSize - sizeof(WCHAR),
 	    .MaximumLength = ServiceBufSize
 	};
-	RET_ERR(IopInitDriverObject(&ServicePath, Entry->DllBase));
+	RET_ERR(IopInitDriverObject(&ServicePath, 0, Entry->DllBase));
     }
 
-    return IopInitDriverObject(RegistryPath, NtCurrentPeb()->ImageBaseAddress);
+    return IopInitDriverObject(RegistryPath, DriverInstanceId,
+			       NtCurrentPeb()->ImageBaseAddress);
 }
 
 PDRIVER_OBJECT IopLocateDriverObject(IN PCSTR BaseName)
@@ -209,7 +215,7 @@ NTSTATUS IopLoadDriver(IN PCSTR BaseName)
 	.MaximumLength = PartialInfo->DataLength
     };
     IF_ERR_GOTO(out, Status, LdrLoadDll(NULL, NULL, &ImagePath, &BaseAddress));
-    Status = IopInitDriverObject(&DriverServiceKey, BaseAddress);
+    Status = IopInitDriverObject(&DriverServiceKey, 0, BaseAddress);
     if (!NT_SUCCESS(Status)) {
 	LdrUnloadDll(BaseAddress);
     }
