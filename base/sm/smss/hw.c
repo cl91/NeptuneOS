@@ -38,6 +38,11 @@ static DRIVER_SERVICE_PARAMETER KbdclassParameters[] = {
     { "ConnectMultiplePorts", REG_DWORD, sizeof(ULONG), &DefaultConnectMultiplePorts }
 };
 
+static ULONG AllowMultipleInstances = 1;
+static DRIVER_SERVICE_PARAMETER CondrvParameters[] = {
+    { "AllowMultipleInstances", REG_DWORD, sizeof(ULONG), &AllowMultipleInstances }
+};
+
 static ULONG StorAhciBusType = 0xb;
 static DRIVER_SERVICE_PARAMETER StorAhciParameters[] = {
     { "BusType", REG_DWORD, sizeof(ULONG), &StorAhciBusType }
@@ -72,6 +77,7 @@ static DRIVER_SERVICE BootDrivers[] = {
     { "null" },
     { "beep" },
     { "fatfs" },
+    { "condrv", NULL, ARRAYSIZE(CondrvParameters), CondrvParameters },
     { "pnp", L"HTREE\\ROOT\\0\0" },
     { "acpi", L"ROOT\\ACPI\\0\0" },
     { "pci", L"*PNP0A03\0*PNP0A08\0PCI\\CC_0604\0CC_0607\0" },
