@@ -176,21 +176,22 @@ FORCEINLINE NTSTATUS RtlpUtf8ToUnicodeString(IN PVOID Heap,
 	UnicodeString->Length = UnicodeString->MaximumLength = 0;
 	return STATUS_SUCCESS;
     }
-    SIZE_T BufferSize = sizeof(WCHAR) * Length;
+    ULONG BufferSize = (Length + 1) * sizeof(WCHAR);
     PWCHAR Buffer = RtlAllocateHeap(Heap, 0, BufferSize);
     if (Buffer == NULL) {
         return STATUS_NO_MEMORY;
     }
     ULONG UnicodeStringLength = 0;
-    NTSTATUS Status = RtlUTF8ToUnicodeN(Buffer, BufferSize, &UnicodeStringLength,
-                                        String, Length);
+    NTSTATUS Status = RtlUTF8ToUnicodeN(Buffer, Length * sizeof(WCHAR),
+					&UnicodeStringLength, String, Length);
     if (!NT_SUCCESS(Status)) {
         RtlFreeHeap(Heap, 0, Buffer);
-        return STATUS_NO_MEMORY;
+        return Status;
     }
     UnicodeString->Buffer = Buffer;
     UnicodeString->Length = UnicodeStringLength;
     UnicodeString->MaximumLength = BufferSize;
+    Buffer[UnicodeStringLength / sizeof(WCHAR)] = UNICODE_NULL;
     return STATUS_SUCCESS;
 }
 
