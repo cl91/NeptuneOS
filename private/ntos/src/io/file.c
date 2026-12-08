@@ -1235,9 +1235,16 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
 	goto out;
     }
     if (!Locals->FileObject->DeviceObject) {
-	/* TODO! */
-	assert(FALSE);
-	Status = STATUS_NOT_IMPLEMENTED;
+	/* For deviceless files, their basic attributes are available directly
+	 * from the FCB, so no driver IRP is required. */
+	if (!Locals->FileObject->Fcb) {
+	    Status = STATUS_INVALID_DEVICE_REQUEST;
+	    goto out;
+	}
+	RtlZeroMemory(FileInformation, sizeof(*FileInformation));
+	FileInformation->FileAttributes = Locals->FileObject->Fcb->IsDirectory ?
+	    FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+	Status = STATUS_SUCCESS;
 	goto out;
     }
     assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
