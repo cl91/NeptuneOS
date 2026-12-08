@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdio.h>
+#include "ini.h"
 
 #define SM_BOOT_DRIVE_MAX_LENGTH	3
 #define SM_SYSTEM_ROOT_MAX_LENGTH	260
@@ -88,4 +89,5 @@ NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints,
 
 /* hw.c */
 NTSTATUS SmInitHardwareDatabase();
+NTSTATUS SmReinitHardware();
 NTSTATUS SmLoadDriver(IN PCSTR DriverToLoad);
