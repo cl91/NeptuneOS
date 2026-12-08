@@ -78,6 +78,9 @@ typedef struct _IO_DRIVER_OBJECT {
     MWORD OutgoingIoPacketsClientAddr;
     PIO_PACKET_BUFFER_POINTERS IoPacketBufferPointers; /* In NTOS server address space */
     ULONG SignalGroupIndex; /* Index within the array IopDriverSignalGroups */
+    ULONG DriverInstanceId; /* If a driver service allows multiple instances, this is the
+			     * instance id under which it is inserted into its driver object
+			     * directory. Otherwise, this member is always zero. */
     BOOLEAN DriverUnloading; /* TRUE if IoUnlinkDriverFromServiceLoop has been called
 			      * for the driver and no more IO packets should be queued. */
 } IO_DRIVER_OBJECT, *PIO_DRIVER_OBJECT;
