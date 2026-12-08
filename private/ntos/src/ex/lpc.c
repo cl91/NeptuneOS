@@ -320,24 +320,24 @@ NTSTATUS NtListenPort(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, PortHandle, OBJECT_TYPE_LPC_PORT,
-					  (POBJECT *)&Locals.PortObject));
+					  (POBJECT *)&Locals->PortObject));
 
 wait:
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PortObject->ConnectionRequested.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PortObject->ConnectionRequested.Header, FALSE, NULL);
 
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
 
-    if (IsListEmpty(&Locals.PortObject->QueuedConnections)) {
+    if (IsListEmpty(&Locals->PortObject->QueuedConnections)) {
 	goto wait;
     }
 
     PLPC_PORT_CONNECTION Connection =
-	GetIndexedElementOfList(&Locals.PortObject->QueuedConnections, 0,
+	GetIndexedElementOfList(&Locals->PortObject->QueuedConnections, 0,
 				LPC_PORT_CONNECTION, Link);
-    assert(Connection->PortObject == Locals.PortObject);
+    assert(Connection->PortObject == Locals->PortObject);
     if (Connection->ClientExitStatus) {
 	assert(!Connection->ClientThread);
 	*ClientId = Connection->OldClientId;
@@ -362,7 +362,7 @@ wait:
 	    Status = STATUS_BUFFER_TOO_SMALL;
 	    /* We signal the ConnectionRequested semaphore so the server can try allocating
 	     * a larger buffer and call NtListenPort again. */
-	    KeReleaseSemaphore(&Locals.PortObject->ConnectionRequested);
+	    KeReleaseSemaphore(&Locals->PortObject->ConnectionRequested);
 	    goto out;
 	}
 	assert(ConnectionInformation);
@@ -376,7 +376,7 @@ wait:
     assert(ListHasEntry(&Connection->ClientThread->LpcConnectionList,
 			&Connection->ThreadLink));
     ULONG64 Key = PsGetThreadId(Connection->ClientThread);
-    PAVL_NODE Parent = AvlTreeFindNodeOrParent(&Locals.PortObject->Connections, Key);
+    PAVL_NODE Parent = AvlTreeFindNodeOrParent(&Locals->PortObject->Connections, Key);
     if (Parent && Parent->Key == Key) {
 	assert(FALSE);
 	Status = STATUS_INTERNAL_ERROR;
@@ -384,15 +384,15 @@ wait:
     }
     RemoveEntryList(&Connection->Link);
     Connection->Node.Key = Key;
-    AvlTreeInsertNode(&Locals.PortObject->Connections, Parent, &Connection->Node);
+    AvlTreeInsertNode(&Locals->PortObject->Connections, Parent, &Connection->Node);
     Connection->ConnectionInserted = TRUE;
     ClientId->UniqueProcess = (HANDLE)PsGetProcessId(Connection->ClientThread->Process);
     ClientId->UniqueThread = (HANDLE)PsGetThreadId(Connection->ClientThread);
     Status = STATUS_SUCCESS;
 
 out:
-    if (Locals.PortObject) {
-	ObDereferenceObject(Locals.PortObject);
+    if (Locals->PortObject) {
+	ObDereferenceObject(Locals->PortObject);
     }
     ASYNC_END(State, Status);
 }
@@ -566,12 +566,12 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     }
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, PortHandle,
 						       OBJECT_TYPE_LPC_PORT,
-						       (POBJECT *)&Locals.PortObject));
+						       (POBJECT *)&Locals->PortObject));
 
     /* Check if we already have established a connection. In this case we deny the
      * new connection request. */
     ULONG64 Key = PsGetThreadId(Thread);
-    if (AvlTreeFindNode(&Locals.PortObject->Connections, Key)) {
+    if (AvlTreeFindNode(&Locals->PortObject->Connections, Key)) {
 	Status = STATUS_PORT_ALREADY_SET;
 	goto out;
     }
@@ -579,9 +579,9 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     /* Also check the queued connections, because a thread can call NtConnectPort
      * multiple times in the asynchronous execution mode. We deny the subsequent
      * connection request. */
-    LoopOverList(QueuedConnection, &Locals.PortObject->QueuedConnections,
+    LoopOverList(QueuedConnection, &Locals->PortObject->QueuedConnections,
 		 LPC_PORT_CONNECTION, Link) {
-	assert(QueuedConnection->PortObject == Locals.PortObject);
+	assert(QueuedConnection->PortObject == Locals->PortObject);
 	assert(!QueuedConnection->ConnectionInserted);
 	if (QueuedConnection->ClientThread == Thread) {
 	    Status = STATUS_PORT_ALREADY_SET;
@@ -590,53 +590,53 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     }
 
     /* Allocate a new LPC_PORT_CONNECTION and queue the connection. */
-    Locals.Connection = ExAllocatePoolWithTag(sizeof(LPC_PORT_CONNECTION),
+    Locals->Connection = ExAllocatePoolWithTag(sizeof(LPC_PORT_CONNECTION),
 					      NTOS_EX_TAG);
-    if (!Locals.Connection) {
+    if (!Locals->Connection) {
 	Status = STATUS_INSUFFICIENT_RESOURCES;
 	goto out;
     }
     if (ConnectionInformation && ConnectionInformationLength) {
-	Locals.Connection->ConnectionInformation =
+	Locals->Connection->ConnectionInformation =
 	    ExAllocatePoolWithTag(ConnectionInformationLength, NTOS_EX_TAG);
-	if (!Locals.Connection->ConnectionInformation) {
-	    ExFreePoolWithTag(Locals.Connection, NTOS_EX_TAG);
+	if (!Locals->Connection->ConnectionInformation) {
+	    ExFreePoolWithTag(Locals->Connection, NTOS_EX_TAG);
 	    Status = STATUS_INSUFFICIENT_RESOURCES;
 	    goto out;
 	}
-	Locals.Connection->ConnectionInformationLength = ConnectionInformationLength;
-	RtlCopyMemory(Locals.Connection->ConnectionInformation,
+	Locals->Connection->ConnectionInformationLength = ConnectionInformationLength;
+	RtlCopyMemory(Locals->Connection->ConnectionInformation,
 		      ConnectionInformation, ConnectionInformationLength);
     }
-    Locals.Connection->PortObject = Locals.PortObject;
-    ObReferenceObjectByPointer(Locals.PortObject);
-    Locals.Connection->ClientThread = Thread;
+    Locals->Connection->PortObject = Locals->PortObject;
+    ObReferenceObjectByPointer(Locals->PortObject);
+    Locals->Connection->ClientThread = Thread;
     ObReferenceObjectByPointer(Thread);
-    InsertHeadList(&Thread->LpcConnectionList, &Locals.Connection->ThreadLink);
-    KeInitializeEvent(&Locals.Connection->Connected, SynchronizationEvent);
-    InsertTailList(&Locals.PortObject->QueuedConnections, &Locals.Connection->Link);
-    KeReleaseSemaphore(&Locals.PortObject->ConnectionRequested);
+    InsertHeadList(&Thread->LpcConnectionList, &Locals->Connection->ThreadLink);
+    KeInitializeEvent(&Locals->Connection->Connected, SynchronizationEvent);
+    InsertTailList(&Locals->PortObject->QueuedConnections, &Locals->Connection->Link);
+    KeReleaseSemaphore(&Locals->PortObject->ConnectionRequested);
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.Connection->Connected.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->Connection->Connected.Header, FALSE, NULL);
 
     if (Status == STATUS_ASYNC_CANCELED) {
-	ExClosePortConnection(Locals.Connection, STATUS_REQUEST_CANCELED);
+	ExClosePortConnection(Locals->Connection, STATUS_REQUEST_CANCELED);
 	goto out;
     }
 
-    assert(!Locals.Connection->ClientExitStatus);
+    assert(!Locals->Connection->ClientExitStatus);
     PHANDLE_TABLE_ENTRY Entry = NULL;
-    if (Locals.Connection->ConnectionRefused) {
+    if (Locals->Connection->ConnectionRefused) {
 	Status = STATUS_CONNECTION_REFUSED;
 	goto err;
     }
 
     if (EventHandle) {
 	*EventHandle = NULL;
-	if (Locals.Connection->EventObject) {
+	if (Locals->Connection->EventObject) {
 	    IF_ERR_GOTO(err, Status, ObCreateHandle(Thread->Process,
-						    Locals.Connection->EventObject,
+						    Locals->Connection->EventObject,
 						    FALSE, EventHandle, &Entry));
 	}
     }
@@ -644,28 +644,28 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     /* Derive the server communication endpoint with the specified badge and
      * place it into the thread-private CNode of the client thread. */
     IF_ERR_GOTO(err, Status,
-		KeDeriveEndpoint(&Locals.Connection->ClientEndpoint,
-				 Thread->CSpace, &Locals.PortObject->Endpoint,
+		KeDeriveEndpoint(&Locals->Connection->ClientEndpoint,
+				 Thread->CSpace, &Locals->PortObject->Endpoint,
 				 ENDPOINT_RIGHTS_SEND_GRANTREPLY,
-				 Locals.Connection->PortContext));
+				 Locals->Connection->PortContext));
 
     *CommPortHandle =
-	PsThreadCNodeIndexToGuardedCap(Locals.Connection->ClientEndpoint.TreeNode.Cap,
+	PsThreadCNodeIndexToGuardedCap(Locals->Connection->ClientEndpoint.TreeNode.Cap,
 				       0, Thread);
     if (MaxMessageLength) {
-	*MaxMessageLength = Locals.PortObject->MaxMessageLength;
+	*MaxMessageLength = Locals->PortObject->MaxMessageLength;
     }
     Status = STATUS_SUCCESS;
     goto out;
 
 err:
-    EiDeletePortConnection(Locals.Connection);
+    EiDeletePortConnection(Locals->Connection);
     if (Entry) {
 	ObRemoveHandle(Entry);
     }
 out:
-    if (Locals.PortObject) {
-	ObDereferenceObject(Locals.PortObject);
+    if (Locals->PortObject) {
+	ObDereferenceObject(Locals->PortObject);
     }
     ASYNC_END(State, Status);
 }

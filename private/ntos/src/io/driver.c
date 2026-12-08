@@ -324,8 +324,8 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     ASYNC_RET_ERR(State, ObReferenceObjectByName(DRIVER_OBJECT_DIRECTORY,
 						 OBJECT_TYPE_DIRECTORY,
 						 FALSE, NULL,
-						 &Locals.DriverObjectDirectory));
-    assert(Locals.DriverObjectDirectory);
+						 &Locals->DriverObjectDirectory));
+    assert(Locals->DriverObjectDirectory);
 
     /* Find the driver service basename, ie. "null" in
      * "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\null" */
@@ -338,17 +338,17 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 	    break;
 	}
     }
-    Locals.DriverName = &DriverServicePath[SepIndex+1];
+    Locals->DriverName = &DriverServicePath[SepIndex+1];
     /* DriverName must not be an empty string */
-    if (*Locals.DriverName == '\0') {
+    if (*Locals->DriverName == '\0') {
 	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER);
     }
 
     /* Check the \Driver object directory to see if the driver has already
      * been loaded. If it is, just return the existing driver object. */
     PIO_DRIVER_OBJECT DriverObject = NULL;
-    Status = ObReferenceObjectByName(Locals.DriverName, OBJECT_TYPE_DRIVER,
-				     Locals.DriverObjectDirectory, FALSE,
+    Status = ObReferenceObjectByName(Locals->DriverName, OBJECT_TYPE_DRIVER,
+				     Locals->DriverObjectDirectory, FALSE,
 				     (POBJECT *)&DriverObject);
     if (NT_SUCCESS(Status)) {
 	assert(DriverObject);
@@ -359,7 +359,7 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     }
 
     /* Read the ImagePath value from the driver service registry key. */
-    AWAIT(Status, CmReadKeyValueByPath, State, Locals,
+    AWAIT(Status, CmReadKeyValueByPath, State,
 	  DriverServicePath, "ImagePath", &KeyObject,
 	  &RegValueType, (PPVOID)&DriverImagePath);
     if (!NT_SUCCESS(Status)) {
@@ -367,35 +367,35 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     }
     assert(KeyObject);
     assert(DriverImagePath);
-    Locals.KeyObject = KeyObject;
-    Locals.DriverImagePath = DriverImagePath;
+    Locals->KeyObject = KeyObject;
+    Locals->DriverImagePath = DriverImagePath;
 
     if (RegValueType != REG_SZ && RegValueType != REG_EXPAND_SZ) {
 	Status = STATUS_OBJECT_NAME_INVALID;
 	goto out;
     }
-    assert(Locals.DriverImagePath);
+    assert(Locals->DriverImagePath);
 
     /* Open the driver image file */
-    Locals.ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
-    Locals.ObjectAttributes.ObjectNameBuffer = Locals.DriverImagePath;
-    Locals.ObjectAttributes.ObjectNameBufferLength = strlen(Locals.DriverImagePath) + 1;
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
-    Locals.OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
-    Locals.OpenContext.OpenPacket.CreateOptions = FILE_SYNCHRONOUS_IO_NONALERT
+    Locals->ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
+    Locals->ObjectAttributes.ObjectNameBuffer = Locals->DriverImagePath;
+    Locals->ObjectAttributes.ObjectNameBufferLength = strlen(Locals->DriverImagePath) + 1;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
+    Locals->OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
+    Locals->OpenContext.OpenPacket.CreateOptions = FILE_SYNCHRONOUS_IO_NONALERT
 	| FILE_NON_DIRECTORY_FILE;
-    Locals.OpenContext.OpenPacket.FileAttributes = 0;
-    Locals.OpenContext.OpenPacket.ShareAccess = FILE_SHARE_DELETE | FILE_SHARE_READ;
-    Locals.OpenContext.OpenPacket.Disposition = 0;
+    Locals->OpenContext.OpenPacket.FileAttributes = 0;
+    Locals->OpenContext.OpenPacket.ShareAccess = FILE_SHARE_DELETE | FILE_SHARE_READ;
+    Locals->OpenContext.OpenPacket.Disposition = 0;
 
-    AWAIT(Status, ObOpenObjectByName, State, Locals,
-	  Locals.ObjectAttributes, OBJECT_TYPE_FILE, FILE_EXECUTE,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, &DriverImageHandle);
+    AWAIT(Status, ObOpenObjectByName, State,
+	  Locals->ObjectAttributes, OBJECT_TYPE_FILE, FILE_EXECUTE,
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &DriverImageHandle);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
     Status = ObReferenceObjectByHandle(Thread, DriverImageHandle, OBJECT_TYPE_FILE,
-				       (PVOID *)&Locals.DriverImageFile);
+				       (PVOID *)&Locals->DriverImageFile);
     /* Since there is no async routine invocation between ObOpenObjectByName and
      * ObReferenceObjectByHandle, this handle cannot be closed by another thread.
      * Therefore ObReferenceObjectByHandle should always succeed. If it did not,
@@ -404,37 +404,37 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     if (!NT_SUCCESS(Status)) {
 	KeBugCheckMsg("IopLoadDriver: ObReferenceObjectByHandle should always succeed.");
     }
-    Locals.DriverImageHandle = DriverImageHandle;
-    AWAIT(Status, NtClose, State, Locals, Locals.DriverImageHandle);
+    Locals->DriverImageHandle = DriverImageHandle;
+    AWAIT(Status, NtClose, State, Locals->DriverImageHandle);
     /* If NtClose failed for some reason here (eg. if the async ops was canceled), we will
      * have to leak this handle. This is fine as the handle table is eventually cleaned up
      * during process termination. */
-    Locals.DriverImageHandle = NULL;
+    Locals->DriverImageHandle = NULL;
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
 
     /* Create the driver image section */
-    AWAIT(Status, MmCreateSectionEx, State, Locals,
-	  Locals.DriverImageFile, 0, PAGE_EXECUTE, SEC_IMAGE, &DriverImageSection);
+    AWAIT(Status, MmCreateSectionEx, State,
+	  Locals->DriverImageFile, 0, PAGE_EXECUTE, SEC_IMAGE, &DriverImageSection);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals.DriverImageSection = DriverImageSection;
+    Locals->DriverImageSection = DriverImageSection;
 
     /* Create the driver object */
     DRIVER_OBJ_CREATE_CONTEXT CreaCtx = {
-	.DriverImagePath = Locals.DriverImagePath,
+	.DriverImagePath = Locals->DriverImagePath,
 	.DriverServicePath = DriverServicePath,
-	.ImageSection = Locals.DriverImageSection
+	.ImageSection = Locals->DriverImageSection
     };
     PIO_DRIVER_OBJECT DriverObject = NULL;
     Status = ObCreateObject(OBJECT_TYPE_DRIVER, (POBJECT *)&DriverObject, &CreaCtx);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Status = ObInsertObject(Locals.DriverObjectDirectory, DriverObject,
-			    Locals.DriverName, 0);
+    Status = ObInsertObject(Locals->DriverObjectDirectory, DriverObject,
+			    Locals->DriverName, 0);
     if (!NT_SUCCESS(Status)) {
 	/* This insertion may fail since another process might have attempted to
 	 * load the same driver concurrently. In this case we should delete the
@@ -446,17 +446,17 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
     /* Now wait on the InitializationDoneEvent for the main event loop of the
      * driver process to start. We need to increase the refcount of the driver
      * object as the driver process may crash during the load. */
-    Locals.DriverObject = DriverObject;
+    Locals->DriverObject = DriverObject;
     ObReferenceObjectByPointer(DriverObject);
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.DriverObject->InitializationDoneEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->DriverObject->InitializationDoneEvent.Header, FALSE, NULL);
 
     /* If the driver initialization failed, inform the caller of the error status.
      * Otherwise return success (in case of success, MainEventLoopThread->ExitStatus
      * will contain STATUS_SUCCESS), or the async cancel status if our async ops
      * has been canceled. */
     if (Status != STATUS_ASYNC_CANCELED) {
-	PPROCESS DriverProcess = IoDriverObjectToProcess(Locals.DriverObject);
+	PPROCESS DriverProcess = IoDriverObjectToProcess(Locals->DriverObject);
 	PTHREAD MainEventLoopThread = DriverProcess ?
 	    PsGetProcessInitialThread(DriverProcess) : NULL;
 	if (MainEventLoopThread) {
@@ -465,22 +465,22 @@ NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 	    Status = STATUS_UNSUCCESSFUL;
 	}
     }
-    ObDereferenceObject(Locals.DriverObject);
+    ObDereferenceObject(Locals->DriverObject);
 
 out:
     /* Regardless of success or error, we need to dereference the objects
      * referenced above. */
-    if (Locals.DriverObjectDirectory) {
-	ObDereferenceObject(Locals.DriverObjectDirectory);
+    if (Locals->DriverObjectDirectory) {
+	ObDereferenceObject(Locals->DriverObjectDirectory);
     }
-    if (Locals.KeyObject) {
-	ObDereferenceObject(Locals.KeyObject);
+    if (Locals->KeyObject) {
+	ObDereferenceObject(Locals->KeyObject);
     }
-    if (Locals.DriverImageSection) {
-	ObDereferenceObject(Locals.DriverImageSection);
+    if (Locals->DriverImageSection) {
+	ObDereferenceObject(Locals->DriverImageSection);
     }
-    if (Locals.DriverImageFile) {
-	ObDereferenceObject(Locals.DriverImageFile);
+    if (Locals->DriverImageFile) {
+	ObDereferenceObject(Locals->DriverImageFile);
     }
     ASYNC_END(State, Status);
 }
@@ -829,30 +829,30 @@ NTSTATUS WdmDisconnectInterrupt(IN ASYNC_STATE State,
 	});
     assert(Thread != NULL);
     assert(Thread->Process != NULL);
-    Locals.DriverObject = IoGetDriverObjectFromProcess(Thread->Process);
-    assert(Locals.DriverObject != NULL);
+    Locals->DriverObject = IoGetDriverObjectFromProcess(Thread->Process);
+    assert(Locals->DriverObject != NULL);
     assert(Thread->InitialThread);
-    LoopOverList(Entry, &Locals.DriverObject->InterruptServiceList,
+    LoopOverList(Entry, &Locals->DriverObject->InterruptServiceList,
 		 INTERRUPT_SERVICE, Link) {
 	if (Vector == Entry->Vector) {
-	    Locals.Svc = Entry;
+	    Locals->Svc = Entry;
 	    break;
 	}
     }
-    if (!Locals.Svc) {
+    if (!Locals->Svc) {
 	ASYNC_RETURN(State, STATUS_NOT_FOUND);
     }
-    Status = ObReferenceObjectByHandle(Thread, Locals.Svc->ThreadHandle, OBJECT_TYPE_THREAD,
-				       (POBJECT *)&Locals.IsrThread);
+    Status = ObReferenceObjectByHandle(Thread, Locals->Svc->ThreadHandle, OBJECT_TYPE_THREAD,
+				       (POBJECT *)&Locals->IsrThread);
     if (!NT_SUCCESS(Status)) {
 	assert(FALSE);
 	ASYNC_RETURN(State, Status);
     }
-    PsTerminateThread(Locals.IsrThread, STATUS_SUCCESS, State.AsyncContext);
-    AWAIT(Status, NtClose, State, Locals, Locals.Svc->ThreadHandle);
-    ObDereferenceObject(Locals.IsrThread);
-    Locals.Svc->ThreadHandle = NULL;
-    IopDeleteInterruptService(Locals.Svc);
+    PsTerminateThread(Locals->IsrThread, STATUS_SUCCESS, State.AsyncContext);
+    AWAIT(Status, NtClose, State, Locals->Svc->ThreadHandle);
+    ObDereferenceObject(Locals->IsrThread);
+    Locals->Svc->ThreadHandle = NULL;
+    IopDeleteInterruptService(Locals->Svc);
     if (Status != STATUS_ASYNC_CANCELED) {
 	Status = STATUS_SUCCESS;
     }

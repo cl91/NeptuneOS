@@ -313,21 +313,21 @@ static NTSTATUS ObpCloseHandle(IN ASYNC_STATE State,
 	ASYNC_RETURN(State, STATUS_SUCCESS);
     }
     IF_ERR_GOTO(out, Status, ObpLookupObjectHandle(Process, Handle,
-						   &Locals.Object, &Locals.Entry));
-    assert(Locals.Object);
-    assert(Locals.Entry);
-    assert(Locals.Object == Locals.Entry->Object);
-    assert(Locals.Entry->Process == Process);
+						   &Locals->Object, &Locals->Entry));
+    assert(Locals->Object);
+    assert(Locals->Entry);
+    assert(Locals->Object == Locals->Entry->Object);
+    assert(Locals->Entry->Process == Process);
     /* Handle count should always be smaller than or equal to refcount. */
-    assert(ObGetObjectHandleCount(Locals.Object)
-           <= OBJECT_TO_OBJECT_HEADER(Locals.Object)->RefCount);
+    assert(ObGetObjectHandleCount(Locals->Object)
+           <= OBJECT_TO_OBJECT_HEADER(Locals->Object)->RefCount);
     /* Invoke the close procedure if we are closing a handle that was
      * created as a result of an open). */
-    AWAIT_IF(Locals.Entry->InvokeClose &&
-	     OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.CloseProc, Status,
-	     OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.CloseProc,
-	     State, Locals, Locals.Object);
-    ObRemoveHandle(Locals.Entry);
+    AWAIT_IF(Locals->Entry->InvokeClose &&
+	     OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.CloseProc, Status,
+	     OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.CloseProc,
+	     State, Locals->Object);
+    ObRemoveHandle(Locals->Entry);
     if (Status != STATUS_ASYNC_CANCELED) {
 	Status = STATUS_SUCCESS;
     }
