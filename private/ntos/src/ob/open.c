@@ -156,12 +156,12 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
 	ASYNC_RETURN(AsyncState, STATUS_OBJECT_NAME_INVALID);
     }
 
-    Locals.Object = ObpRootObjectDirectory;
-    Locals.OpenedInstance = NULL;
-    Locals.Path = ObjectAttributes.ObjectNameBuffer ? ObjectAttributes.ObjectNameBuffer : "";
+    Locals->Object = ObpRootObjectDirectory;
+    Locals->OpenedInstance = NULL;
+    Locals->Path = ObjectAttributes.ObjectNameBuffer ? ObjectAttributes.ObjectNameBuffer : "";
 
     /* If caller has specified a root directory, the object path must be relative */
-    if (ObjectAttributes.RootDirectory && Locals.Path[0] == OBJ_NAME_PATH_SEPARATOR) {
+    if (ObjectAttributes.RootDirectory && Locals->Path[0] == OBJ_NAME_PATH_SEPARATOR) {
 	ASYNC_RETURN(AsyncState, STATUS_OBJECT_PATH_INVALID);
     }
     /* Get the root directory if user has specified one. Otherwise, default to the
@@ -170,33 +170,33 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
 	ASYNC_RET_ERR(AsyncState, ObReferenceObjectByHandle(Thread,
 							    ObjectAttributes.RootDirectory,
 							    OBJECT_TYPE_ANY,
-							    &Locals.UserRootDirectory));
-	assert(Locals.UserRootDirectory != NULL);
+							    &Locals->UserRootDirectory));
+	assert(Locals->UserRootDirectory != NULL);
 	/* ObReferenceObjectByHandle increased the refcount of UserRootDirectory, so it
 	 * won't be deleted during the open. We need to remember to dereference it later. */
-	Locals.Object = Locals.UserRootDirectory;
+	Locals->Object = Locals->UserRootDirectory;
     }
 
 parse:
     /* Invoke the parse procedure first. If there isn't a parse procedure,
      * invoke the open procedure instead. */
-    if (OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.ParseProc == NULL) {
+    if (OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.ParseProc == NULL) {
 	goto open;
     }
     POBJECT Subobject = NULL;
-    RemainingPath = Locals.Path;
-    Status = OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.ParseProc(
-	Locals.Object, Locals.Path,
+    RemainingPath = Locals->Path;
+    Status = OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.ParseProc(
+	Locals->Object, Locals->Path,
 	!!(ObjectAttributes.Attributes & OBJ_CASE_INSENSITIVE),
 	&Subobject, &RemainingPath);
     if (!NT_SUCCESS(Status) || Status == STATUS_NTOS_STOP_PARSING) {
-	ObDbg("Parsing path %s returned error status 0x%x\n", Locals.Path, Status);
+	ObDbg("Parsing path %s returned error status 0x%x\n", Locals->Path, Status);
 	/* In this case the parse routine should not modify the remaining path. */
-	assert(RemainingPath == Locals.Path);
+	assert(RemainingPath == Locals->Path);
 	/* If the remaining path is empty, or if the parse routine returned NTOS_STOP_PARSING,
 	 * OBJECT_NAME_NOT_FOUND or OBJECT_PATH_NOT_FOUND, we should invoke the open routine.
 	 * Otherwise we simply fail. */
-	if (!Locals.Path[0] || Status == STATUS_NTOS_STOP_PARSING ||
+	if (!Locals->Path[0] || Status == STATUS_NTOS_STOP_PARSING ||
 	    Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND) {
 	    goto open;
 	} else {
@@ -208,71 +208,71 @@ parse:
 	 * new path with which we should restart the parse from. */
 	ObDbg("Reparsing with new path %s\n", RemainingPath);
 	assert(ExCheckPoolObjectTag(RemainingPath, OB_PARSE_TAG));
-	if (Locals.StringToFree) {
-	    ExFreePoolWithTag(Locals.StringToFree, OB_PARSE_TAG);
+	if (Locals->StringToFree) {
+	    ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
 	}
-	Locals.StringToFree = RemainingPath;
+	Locals->StringToFree = RemainingPath;
 	/* If the parse routine returned a subobject, use that as the new object to
 	 * start the reparse from. Otherwise, assume the root object directory. */
-        Locals.Object = Subobject ? Subobject : ObpRootObjectDirectory;
+        Locals->Object = Subobject ? Subobject : ObpRootObjectDirectory;
     } else {
 	/* If we get here, the parse routine has successfully parsed (part
 	 * of) the sub-path and returned a sub-object. We continue the parse by
 	 * invoking the sub-object's parse routine. This is recursive, until
 	 * either the remaining path is empty, or the process errors out. */
-	Locals.Object = Subobject;
+	Locals->Object = Subobject;
 	ObDbg("Invoking parse routine on sub-object %p sub-path %s\n",
 	      Subobject, RemainingPath);
     }
-    Locals.Path = RemainingPath;
+    Locals->Path = RemainingPath;
     /* Continue parsing until the object does not define a parse routine. */
     goto parse;
 
 open:
     /* If we have ready opened an object, we are done. */
-    if (Locals.OpenedInstance) {
+    if (Locals->OpenedInstance) {
 	goto done;
     }
 
-    assert(Locals.Object != NULL);
-    assert(OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type != NULL);
+    assert(Locals->Object != NULL);
+    assert(OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type != NULL);
     /* If the object type does not define an open procedure, return error. */
-    if (OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.OpenProc == NULL) {
+    if (OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.OpenProc == NULL) {
 	ObDbg("Type %s does not have an open procedure\n",
-	      OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->Name);
+	      OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->Name);
 	Status = STATUS_OBJECT_TYPE_MISMATCH;
 	goto out;
     }
 
     /* If the object is an exclusive object, it can only be opened once. */
-    if (ObObjectIsExclusive(Locals.Object) &&
-	!IsListEmpty(&OBJECT_TO_OBJECT_HEADER(Locals.Object)->HandleEntryList)) {
+    if (ObObjectIsExclusive(Locals->Object) &&
+	!IsListEmpty(&OBJECT_TO_OBJECT_HEADER(Locals->Object)->HandleEntryList)) {
 	Status = STATUS_ACCESS_DENIED;
     }
 
     /* Increase the reference count of the object so it doesn't get deleted by another
      * client thread during the wait. */
-    ObReferenceObjectByPointer(Locals.Object);
+    ObReferenceObjectByPointer(Locals->Object);
 
     /* Call the open procedure, and wait asynchronously. */
     ObDbg("Invoking open routine for object %p with path %s\n",
-	  Locals.Object, Locals.Path);
+	  Locals->Object, Locals->Path);
     AWAIT(Status,
-	  OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->TypeInfo.OpenProc,
-	  AsyncState, Locals, Locals.Object, Locals.Path, DesiredAccess,
+	  OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.OpenProc,
+	  AsyncState, Locals->Object, Locals->Path, DesiredAccess,
 	  ObjectAttributes.Attributes, OpenContext, &OpenedInstance, &RemainingPath);
 
     /* Now that the open is done, dereference the object. */
-    ObDereferenceObject(Locals.Object);
+    ObDereferenceObject(Locals->Object);
 
     /* The open routine should always set the remaining path. */
     assert(RemainingPath != NULL);
     if (!NT_SUCCESS(Status)) {
 	ObDbg("Opening path %s on object %p failed, remaining path = %s\n",
-	      Locals.Path, Locals.Object, RemainingPath);
+	      Locals->Path, Locals->Object, RemainingPath);
 	goto out;
     }
-    Locals.Path = RemainingPath;
+    Locals->Path = RemainingPath;
 
     if (NeedReparse(Status)) {
 	/* If the open procedure returned REPARSE, restart the whole process from the
@@ -280,22 +280,22 @@ open:
 	 * which we should restart the parse from. */
 	ObDbg("Reparsing with new path %s\n", RemainingPath);
 	assert(ExCheckPoolObjectTag(RemainingPath, OB_PARSE_TAG));
-	if (Locals.StringToFree) {
-	    ExFreePoolWithTag(Locals.StringToFree, OB_PARSE_TAG);
+	if (Locals->StringToFree) {
+	    ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
 	}
-	Locals.StringToFree = RemainingPath;
+	Locals->StringToFree = RemainingPath;
 	/* If the open routine returned a subobject, use that as the new object to
 	 * start the reparse from. Otherwise, assume the root object directory. */
-        Locals.Object = OpenedInstance ? OpenedInstance : ObpRootObjectDirectory;
-	assert(!Locals.OpenedInstance);
+        Locals->Object = OpenedInstance ? OpenedInstance : ObpRootObjectDirectory;
+	assert(!Locals->OpenedInstance);
     } else {
 	/* If the open succeeded, OpenedInstance should not be NULL. Note in this
 	 * case the open procedure must increase the reference count of the opened
 	 * instance before returning. */
 	assert(OpenedInstance != NULL);
 	/* Record the newly opened instance. */
-	Locals.Object = OpenedInstance;
-	Locals.OpenedInstance = OpenedInstance;
+	Locals->Object = OpenedInstance;
+	Locals->OpenedInstance = OpenedInstance;
     }
     /* If the remaining path is not empty, invoke the parse routine of the newly
      * opened instance with the remaining path, until the remaining path is empty.
@@ -303,7 +303,7 @@ open:
      * restart the whole process from the beginning with the new path. Note we will
      * not invoke any open routines from this point on in the case where the open
      * succeeded without reparsing. */
-    if (*Locals.Path != '\0') {
+    if (*Locals->Path != '\0') {
 	goto parse;
     } else if (NeedReparse(Status)) {
 	/* The new path cannot be empty. It is an error if the parse routine
@@ -315,33 +315,33 @@ open:
     }
 
 done:
-    if (*Locals.Path != '\0') {
+    if (*Locals->Path != '\0') {
 	Status = STATUS_OBJECT_NAME_INVALID;
 	goto out;
     }
     /* Remaining path is empty. Open is successful. Check the object type. */
-    if (Type == OBJECT_TYPE_ANY || Type == OBJECT_TO_OBJECT_HEADER(Locals.Object)->Type->Index) {
+    if (Type == OBJECT_TYPE_ANY || Type == OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->Index) {
 	/* Type is valid. Assign the handle. */
-	Status = ObCreateHandle(Thread->Process, Locals.Object, TRUE, pHandle, NULL);
+	Status = ObCreateHandle(Thread->Process, Locals->Object, TRUE, pHandle, NULL);
 	/* If object is being opened exclusively, ensure we only have one handle. */
-	assert(!ObObjectIsExclusive(Locals.Object) ||
-	       (ObGetObjectHandleCount(Locals.Object) == 1));
+	assert(!ObObjectIsExclusive(Locals->Object) ||
+	       (ObGetObjectHandleCount(Locals->Object) == 1));
     } else {
 	Status = STATUS_OBJECT_TYPE_MISMATCH;
     }
 
 out:
-    if (Locals.UserRootDirectory) {
-	ObDereferenceObject(Locals.UserRootDirectory);
+    if (Locals->UserRootDirectory) {
+	ObDereferenceObject(Locals->UserRootDirectory);
     }
-    if (Locals.StringToFree) {
-	ExFreePoolWithTag(Locals.StringToFree, OB_PARSE_TAG);
+    if (Locals->StringToFree) {
+	ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
     }
     /* If the open succeeded but the subsequent parse or handle creation failed,
      * we should decrease the refcount of the opened object (if any) because the
      * open procedure increased its refcount above. */
-    if (!NT_SUCCESS(Status) && Locals.OpenedInstance) {
-	ObDereferenceObject(Locals.OpenedInstance);
+    if (!NT_SUCCESS(Status) && Locals->OpenedInstance) {
+	ObDereferenceObject(Locals->OpenedInstance);
     }
     ASYNC_END(AsyncState, Status);
 }

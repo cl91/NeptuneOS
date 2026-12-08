@@ -211,9 +211,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
     PIO_FILE_OBJECT OpenedFile = NULL;
     PIO_OPEN_CONTEXT OpenContext = (PIO_OPEN_CONTEXT)Context;
     POPEN_PACKET OpenPacket = &OpenContext->OpenPacket;
-    ASYNC_BEGIN(State, Thread, Locals, {
-	    BOOLEAN CallDriver;
-	});
+    ASYNC_BEGIN(State, Thread);
 
     /* Reject the open if the open context is not IO_OPEN_CONTEXT. */
     if (Context->Type != OPEN_CONTEXT_DEVICE_OPEN) {
@@ -233,7 +231,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 
     /* If there is an existing file open request, wait for it to finish. */
     AWAIT_IF(FileObject->Fcb->Vcb && FileObject->Fcb->OpenInProgress, Status,
-	     KeWaitForSingleObject, State, Locals,
+	     KeWaitForSingleObject, State,
 	     &FileObject->Fcb->OpenCompleted.Header, FALSE, NULL);
 
     if (Status == STATUS_ASYNC_CANCELED) {
@@ -294,7 +292,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    AWAIT(Status, IopOpenDevice, State, Locals, FileObject->DeviceObject,
+    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject,
 	  FileObject, FileObject->Fcb->FileName, DesiredAccess, Attributes,
 	  OpenContext, &OpenedFile);
     if (!NT_SUCCESS(Status)) {
@@ -389,15 +387,15 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	.Device.Object = FileObj->DeviceObject,
 	.File.Object = TargetFileObject,
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    IopCleanupPendingIrp(Locals.PendingIrp);
+    IopCleanupPendingIrp(Locals->PendingIrp);
 
     /* For files with caching initialized, flush dirty data to disk. */
     if (!FileObj->Fcb || !FileObj->Fcb->SharedCacheMap) {
@@ -516,23 +514,23 @@ static NTSTATUS IopCreateFile(IN ASYNC_STATE State,
     ASYNC_BEGIN(State, Thread, Locals, {
 	    IO_OPEN_CONTEXT OpenContext;
 	});
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
-    Locals.OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
-    Locals.OpenContext.OpenPacket.CreateOptions = CreateOptions;
-    Locals.OpenContext.OpenPacket.FileAttributes = FileAttributes;
-    Locals.OpenContext.OpenPacket.ShareAccess = ShareAccess;
-    Locals.OpenContext.OpenPacket.Disposition = CreateDisposition;
-    Locals.OpenContext.OpenPacket.OpenTargetDirectory = OpenTargetDirectory;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
+    Locals->OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
+    Locals->OpenContext.OpenPacket.CreateOptions = CreateOptions;
+    Locals->OpenContext.OpenPacket.FileAttributes = FileAttributes;
+    Locals->OpenContext.OpenPacket.ShareAccess = ShareAccess;
+    Locals->OpenContext.OpenPacket.Disposition = CreateDisposition;
+    Locals->OpenContext.OpenPacket.OpenTargetDirectory = OpenTargetDirectory;
     if (AllocationSize) {
-	Locals.OpenContext.OpenPacket.AllocationSize = AllocationSize->QuadPart;
+	Locals->OpenContext.OpenPacket.AllocationSize = AllocationSize->QuadPart;
     }
 
-    AWAIT(Status, ObOpenObjectByName, State, Locals,
+    AWAIT(Status, ObOpenObjectByName, State,
 	  ObjectAttributes, OBJECT_TYPE_FILE, DesiredAccess,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, FileHandle);
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, FileHandle);
     if (IoStatusBlock != NULL) {
 	IoStatusBlock->Status = Status;
-	IoStatusBlock->Information = NT_SUCCESS(Status) ? Locals.OpenContext.Information : 0;
+	IoStatusBlock->Information = NT_SUCCESS(Status) ? Locals->OpenContext.Information : 0;
     }
     ASYNC_END(State, Status);
 }
@@ -683,50 +681,50 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (Locals.FileObject->Zombie) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
-    if (!Locals.FileObject->DeviceObject && !Locals.FileObject->Fcb) {
+    if (!Locals->FileObject->DeviceObject && !Locals->FileObject->Fcb) {
 	assert(FALSE);
 	Status = STATUS_INTERNAL_ERROR;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     if (EventHandle != NULL) {
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals.EventObject));
-	assert(Locals.EventObject != NULL);
+					      (POBJECT *)&Locals->EventObject));
+	assert(Locals->EventObject != NULL);
     }
 
     if (ByteOffset && ByteOffset->QuadPart != FILE_USE_FILE_POINTER_POSITION) {
-	Locals.FileOffset = ByteOffset->QuadPart;
-    } else if (Locals.FileObject->Flags & FO_SYNCHRONOUS_IO) {
-	Locals.FileOffset = Locals.FileObject->CurrentOffset;
+	Locals->FileOffset = ByteOffset->QuadPart;
+    } else if (Locals->FileObject->Flags & FO_SYNCHRONOUS_IO) {
+	Locals->FileOffset = Locals->FileObject->CurrentOffset;
     } else {
 	Status = STATUS_INVALID_PARAMETER;
 	goto out;
     }
 
-    if (Locals.FileOffset == FILE_WRITE_TO_END_OF_FILE) {
+    if (Locals->FileOffset == FILE_WRITE_TO_END_OF_FILE) {
 	if (!Write) {
 	    Status = STATUS_INVALID_PARAMETER;
 	    goto out;
 	}
-	if (Locals.FileObject->Fcb) {
-	    Locals.FileOffset = Locals.FileObject->Fcb->FileSize;
+	if (Locals->FileObject->Fcb) {
+	    Locals->FileOffset = Locals->FileObject->Fcb->FileSize;
 	}
     }
-    if (!Write && Locals.FileObject->Fcb) {
-	if (Locals.FileOffset > Locals.FileObject->Fcb->FileSize) {
+    if (!Write && Locals->FileObject->Fcb) {
+	if (Locals->FileOffset > Locals->FileObject->Fcb->FileSize) {
 	    Status = STATUS_END_OF_FILE;
 	    goto out;
 	}
-	BufferLength = min(BufferLength, Locals.FileObject->Fcb->FileSize - Locals.FileOffset);
+	BufferLength = min(BufferLength, Locals->FileObject->Fcb->FileSize - Locals->FileOffset);
 	if (!BufferLength) {
 	    Status = STATUS_SUCCESS;
 	    goto out;
@@ -736,10 +734,10 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
     /* If the target file is part of a mounted volume and we need to extend the file, make
      * sure there isn't a concurrent WRITE IRP in progress. If there is one, wait for it
      * to finish. */
-    AWAIT_IF(Locals.FileObject->Fcb && Locals.FileObject->Fcb->WritePending &&
-	     Locals.FileOffset + BufferLength > Locals.FileObject->Fcb->FileSize, Status,
-	     KeWaitForSingleObject, State, Locals,
-	     &Locals.FileObject->Fcb->WriteCompleted.Header, FALSE, NULL);
+    AWAIT_IF(Locals->FileObject->Fcb && Locals->FileObject->Fcb->WritePending &&
+	     Locals->FileOffset + BufferLength > Locals->FileObject->Fcb->FileSize, Status,
+	     KeWaitForSingleObject, State,
+	     &Locals->FileObject->Fcb->WriteCompleted.Header, FALSE, NULL);
 
     /* If the async ops was canceled, get out immediately. */
     if (Status == STATUS_ASYNC_CANCELED) {
@@ -748,33 +746,33 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 
     /* If the target file is part of a mounted volume, go through Cc to do the IO,
      * unless FILE_NO_INTERMEDIATE_BUFFERING was set when the file was opened. */
-    if (Locals.FileObject->Fcb && !Locals.FileObject->DirectIo) {
+    if (Locals->FileObject->Fcb && !Locals->FileObject->DirectIo) {
 	/* We don't let NT clients read or write to directory files. */
-	if (Locals.FileObject->Fcb->IsDirectory) {
+	if (Locals->FileObject->Fcb->IsDirectory) {
 	    Status = STATUS_FILE_IS_A_DIRECTORY;
 	    goto out;
 	}
-	Locals.Context = ExAllocatePoolWithTag(sizeof(CACHED_IO_CONTEXT), NTOS_IO_TAG);
-	if (!Locals.Context) {
+	Locals->Context = ExAllocatePoolWithTag(sizeof(CACHED_IO_CONTEXT), NTOS_IO_TAG);
+	if (!Locals->Context) {
 	    Status = STATUS_INSUFFICIENT_RESOURCES;
 	    goto out;
 	}
-	KeInitializeEvent(&Locals.Context->IoCompletionEvent, NotificationEvent);
-	Locals.Context->FileObject = Locals.FileObject;
-	Locals.Context->EventToSignal = Locals.EventObject;
-	Locals.Context->ApcRoutine = ApcRoutine;
-	Locals.Context->ApcContext = ApcContext;
-	Locals.Context->RequestorThread = Thread;
-	Locals.Context->Buffer = Buffer;
-	Locals.Context->OldFileSize = Locals.FileObject->Fcb->FileSize;
-	Locals.Context->Write = Write;
-	CcPinDataEx(Locals.FileObject->Fcb, Locals.FileOffset, BufferLength, Write,
-		    IopCachedIoCallback, Locals.Context);
-	Locals.IoCompletionEvent = &Locals.Context->IoCompletionEvent;
+	KeInitializeEvent(&Locals->Context->IoCompletionEvent, NotificationEvent);
+	Locals->Context->FileObject = Locals->FileObject;
+	Locals->Context->EventToSignal = Locals->EventObject;
+	Locals->Context->ApcRoutine = ApcRoutine;
+	Locals->Context->ApcContext = ApcContext;
+	Locals->Context->RequestorThread = Thread;
+	Locals->Context->Buffer = Buffer;
+	Locals->Context->OldFileSize = Locals->FileObject->Fcb->FileSize;
+	Locals->Context->Write = Write;
+	CcPinDataEx(Locals->FileObject->Fcb, Locals->FileOffset, BufferLength, Write,
+		    IopCachedIoCallback, Locals->Context);
+	Locals->IoCompletionEvent = &Locals->Context->IoCompletionEvent;
     } else {
 	/* Otherwise, queue an IRP to the target driver object. If the file object
 	 * has a master file object, the IRP will be sent to the master file object. */
-	PIO_FILE_OBJECT TargetFileObject = Locals.FileObject;
+	PIO_FILE_OBJECT TargetFileObject = Locals->FileObject;
 	PIO_FILE_CONTROL_BLOCK Fcb = TargetFileObject->Fcb;
 	assert(!Fcb || Fcb->MasterFileObject);
 	if (Fcb && Fcb->MasterFileObject) {
@@ -790,51 +788,51 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 	    Irp.MajorFunction = IRP_MJ_WRITE;
 	    Irp.InputBuffer = (MWORD)Buffer;
 	    Irp.InputBufferLength = BufferLength;
-	    Irp.Write.ByteOffset.QuadPart = Locals.FileOffset;
+	    Irp.Write.ByteOffset.QuadPart = Locals->FileOffset;
 	    Irp.Write.Key = Key ? *Key : 0;
 	} else {
 	    Irp.MajorFunction = IRP_MJ_READ;
 	    Irp.OutputBuffer = (MWORD)Buffer;
 	    Irp.OutputBufferLength = BufferLength;
-	    Irp.Read.ByteOffset.QuadPart = Locals.FileOffset;
+	    Irp.Read.ByteOffset.QuadPart = Locals->FileOffset;
 	    Irp.Read.Key = Key ? *Key : 0;
 	}
-	IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
-	Locals.IoCompletionEvent = &Locals.PendingIrp->IoCompletionEvent;
+	IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
+	Locals->IoCompletionEvent = &Locals->PendingIrp->IoCompletionEvent;
     }
 
     /* For now every IO is synchronous. */
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.IoCompletionEvent->Header, FALSE, NULL);
-    if (Status == STATUS_ASYNC_CANCELED && Locals.PendingIrp) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->IoCompletionEvent->Header, FALSE, NULL);
+    if (Status == STATUS_ASYNC_CANCELED && Locals->PendingIrp) {
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    Locals.IoStatus = Locals.Context ? Locals.Context->IoStatus :
-	Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->Context ? Locals->Context->IoStatus :
+	Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     } else {
-	Status = Locals.IoStatus.Status;
+	Status = Locals->IoStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.IoStatus;
+	*IoStatusBlock = Locals->IoStatus;
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.EventObject) {
-	ObDereferenceObject(Locals.EventObject);
+    if (Locals->EventObject) {
+	ObDereferenceObject(Locals->EventObject);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
-    if (Locals.Context) {
-	KeUninitializeEvent(&Locals.Context->IoCompletionEvent);
-	IopFreePool(Locals.Context);
+    if (Locals->Context) {
+	KeUninitializeEvent(&Locals->Context->IoCompletionEvent);
+	IopFreePool(Locals->Context);
     }
     ASYNC_END(State, Status);
 }
@@ -939,25 +937,25 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
     }
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (!Locals.FileObject->DeviceObject) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (!Locals->FileObject->DeviceObject) {
 	Status = STATUS_INVALID_DEVICE_REQUEST;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     if (EventHandle != NULL) {
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals.EventObject));
-	assert(Locals.EventObject != NULL);
+					      (POBJECT *)&Locals->EventObject));
+	assert(Locals->EventObject != NULL);
     }
 
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = FsControl ? IRP_MJ_FILE_SYSTEM_CONTROL : IRP_MJ_DEVICE_CONTROL,
 	.MinorFunction = FsControl ? IRP_MN_USER_FS_REQUEST : 0,
@@ -967,46 +965,46 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
 	.OutputBufferLength = OutputBufferLength,
 	.DeviceIoControl.IoControlCode = ControlCode
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
     /* For now every IO is synchronous. For async IO, we need to figure
      * out how we pass IO_STATUS_BLOCK back to the userspace safely.
      * The idea is to pass it via APC. When NtWaitForSingleObject
      * returns from the wait the special APC runs and write to the
      * IO_STATUS_BLOCK. We have reserved the APC_TYPE_IO for this. */
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
 
     /* This is the starting point when the function is resumed. If the async ops
      * was canceled, cancel the IRP. */
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.PendingIrp->IoResponseStatus;
+	*IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
     }
     if (FsControl && ControlCode == FSCTL_DISMOUNT_VOLUME && NT_SUCCESS(Status)) {
-	assert(Locals.FileObject->DeviceObject);
-	assert(Locals.FileObject->DeviceObject->Vcb);
-	IopDismountVolume(Locals.FileObject->DeviceObject->Vcb, FALSE);
+	assert(Locals->FileObject->DeviceObject);
+	assert(Locals->FileObject->DeviceObject->Vcb);
+	IopDismountVolume(Locals->FileObject->DeviceObject->Vcb, FALSE);
     }
 
 out:
     /* Regardless of the outcome of the IO request, we should dereference the
      * file object and the event object because increased their refcount above. */
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.EventObject) {
-	ObDereferenceObject(Locals.EventObject);
+    if (Locals->EventObject) {
+	ObDereferenceObject(Locals->EventObject);
     }
     /* This will free the pending IRP and detach the pending irp from the
      * thread. At this point the IRP has already been detached from the driver
      * object, so we do not need to remove it from the driver IRP queue here. */
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
     ASYNC_END(State, Status);
 }
@@ -1090,73 +1088,73 @@ NTSTATUS NtQueryDirectoryFile(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
     /* Deviceless files cannot be queried. */
-    if (!Locals.FileObject->DeviceObject) {
-	IoDbgDumpFileObject(Locals.FileObject, 0);
-	Status = Locals.FileObject->Zombie ? STATUS_FILE_FORCED_CLOSED : STATUS_NOT_IMPLEMENTED;
+    if (!Locals->FileObject->DeviceObject) {
+	IoDbgDumpFileObject(Locals->FileObject, 0);
+	Status = Locals->FileObject->Zombie ? STATUS_FILE_FORCED_CLOSED : STATUS_NOT_IMPLEMENTED;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     if (EventHandle != NULL) {
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals.EventObject));
-	assert(Locals.EventObject != NULL);
+					      (POBJECT *)&Locals->EventObject));
+	assert(Locals->EventObject != NULL);
     }
 
     /* Queue an IRP to the target driver object. */
     ULONG DataSize = FileName ? strlen(FileName) + 1 : 0;
-    Locals.Irp = ExAllocatePoolWithTag(sizeof(IO_REQUEST_PARAMETERS) + DataSize*2,
+    Locals->Irp = ExAllocatePoolWithTag(sizeof(IO_REQUEST_PARAMETERS) + DataSize*2,
 				       NTOS_IO_TAG);
-    Locals.Irp->MajorFunction = IRP_MJ_DIRECTORY_CONTROL;
-    Locals.Irp->MinorFunction = IRP_MN_QUERY_DIRECTORY;
-    Locals.Irp->Device.Object = Locals.FileObject->DeviceObject;
-    Locals.Irp->File.Object = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
-    Locals.Irp->OutputBuffer = (MWORD)FileInfoBuffer;
-    Locals.Irp->OutputBufferLength = Length;
-    Locals.Irp->QueryDirectory.FileInformationClass = FileInformationClass;
-    Locals.Irp->QueryDirectory.FileIndex = 0;
-    Locals.Irp->QueryDirectory.ReturnSingleEntry = ReturnSingleEntry;
-    Locals.Irp->QueryDirectory.RestartScan = RestartScan;
+    Locals->Irp->MajorFunction = IRP_MJ_DIRECTORY_CONTROL;
+    Locals->Irp->MinorFunction = IRP_MN_QUERY_DIRECTORY;
+    Locals->Irp->Device.Object = Locals->FileObject->DeviceObject;
+    Locals->Irp->File.Object = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    Locals->Irp->OutputBuffer = (MWORD)FileInfoBuffer;
+    Locals->Irp->OutputBufferLength = Length;
+    Locals->Irp->QueryDirectory.FileInformationClass = FileInformationClass;
+    Locals->Irp->QueryDirectory.FileIndex = 0;
+    Locals->Irp->QueryDirectory.ReturnSingleEntry = ReturnSingleEntry;
+    Locals->Irp->QueryDirectory.RestartScan = RestartScan;
     if (FileName) {
-	memcpy(Locals.Irp->QueryDirectory.FileName, FileName, DataSize);
+	memcpy(Locals->Irp->QueryDirectory.FileName, FileName, DataSize);
     }
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, Locals.Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, Locals->Irp, &Locals->PendingIrp));
 
     /* For now every IO is synchronous. */
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    Locals.IoStatus = Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     } else {
-	Status = Locals.IoStatus.Status;
+	Status = Locals->IoStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.IoStatus;
+	*IoStatusBlock = Locals->IoStatus;
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.EventObject) {
-	ObDereferenceObject(Locals.EventObject);
+    if (Locals->EventObject) {
+	ObDereferenceObject(Locals->EventObject);
     }
-    if (Locals.Irp) {
-	IopFreePool(Locals.Irp);
+    if (Locals->Irp) {
+	IopFreePool(Locals->Irp);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
 
     ASYNC_END(State, Status);
@@ -1178,15 +1176,15 @@ NTSTATUS NtDeleteFile(IN ASYNC_STATE State,
      * driver so it can mark the file as being delete. Once all open handles
      * to the file are closed, the file system driver deletes the file in the
      * IRP_MJ_CLEANUP dispatch function. */
-    AWAIT(Status, IopCreateFile, State, Locals, &FileHandle, DELETE,
+    AWAIT(Status, IopCreateFile, State, &FileHandle, DELETE,
 	     ObjectAttributes, &IoStatus, NULL, 0, FILE_SHARE_DELETE,
 	     FILE_OPEN, FILE_DELETE_ON_CLOSE, FALSE);
-    Locals.FileHandle = FileHandle;
+    Locals->FileHandle = FileHandle;
     if (!NT_SUCCESS(Status)) {
 	ASYNC_RETURN(State, Status);
     }
 
-    AWAIT(Status, NtClose, State, Locals, Locals.FileHandle);
+    AWAIT(Status, NtClose, State, Locals->FileHandle);
     if (Status != STATUS_ASYNC_CANCELED) {
 	Status = STATUS_SUCCESS;
     }
@@ -1216,77 +1214,77 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
 	    PPENDING_IRP PendingIrp;
 	});
 
-    Locals.OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
-    Locals.OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
-    Locals.OpenContext.OpenPacket.CreateOptions = FILE_OPEN_REPARSE_POINT;
-    Locals.OpenContext.OpenPacket.FileAttributes = FILE_READ_ATTRIBUTES;
-    Locals.OpenContext.OpenPacket.ShareAccess = FILE_SHARE_READ;
-    Locals.OpenContext.OpenPacket.Disposition = FILE_OPEN;
+    Locals->OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
+    Locals->OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
+    Locals->OpenContext.OpenPacket.CreateOptions = FILE_OPEN_REPARSE_POINT;
+    Locals->OpenContext.OpenPacket.FileAttributes = FILE_READ_ATTRIBUTES;
+    Locals->OpenContext.OpenPacket.ShareAccess = FILE_SHARE_READ;
+    Locals->OpenContext.OpenPacket.Disposition = FILE_OPEN;
 
-    AWAIT(Status, ObOpenObjectByName, State, Locals,
+    AWAIT(Status, ObOpenObjectByName, State,
 	  ObjectAttributes, OBJECT_TYPE_FILE, FILE_READ_ATTRIBUTES,
-	  (POB_OPEN_CONTEXT)&Locals.OpenContext, &FileHandle);
+	  (POB_OPEN_CONTEXT)&Locals->OpenContext, &FileHandle);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals.FileHandle = FileHandle;
-    assert(Locals.FileHandle != NULL);
+    Locals->FileHandle = FileHandle;
+    assert(Locals->FileHandle != NULL);
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (PVOID *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (Locals.FileObject->Zombie) {
+					  (PVOID *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
-    if (!Locals.FileObject->DeviceObject) {
+    if (!Locals->FileObject->DeviceObject) {
 	/* TODO! */
 	assert(FALSE);
 	Status = STATUS_NOT_IMPLEMENTED;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     /* TODO: Embed the response in the IO response message. */
     assert((MWORD)FileInformation > Thread->IpcBufferServerAddr);
     assert((MWORD)FileInformation < Thread->IpcBufferServerAddr + PAGE_SIZE);
     MWORD TargetBuffer = (MWORD)FileInformation - Thread->IpcBufferServerAddr
 	+ Thread->IpcBufferClientAddr;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = IRP_MJ_QUERY_INFORMATION,
 	.OutputBuffer = TargetBuffer,
 	.OutputBufferLength = sizeof(FILE_BASIC_INFORMATION),
 	.QueryFile.FileInformationClass = FileBasicInformation
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    Locals.IoStatus = Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    AWAIT_IF(Locals.FileHandle && Status != STATUS_ASYNC_CANCELED, Status,
-	     NtClose, State, Locals, Locals.FileHandle);
-    ASYNC_END(State, Locals.IoStatus.Status);
+    AWAIT_IF(Locals->FileHandle && Status != STATUS_ASYNC_CANCELED, Status,
+	     NtClose, State, Locals->FileHandle);
+    ASYNC_END(State, Locals->IoStatus.Status);
 }
 
 NTSTATUS NtQueryFullAttributesFile(IN ASYNC_STATE State,
@@ -1366,9 +1364,9 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (Locals.FileObject->Zombie) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
@@ -1383,9 +1381,9 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
 	IF_ERR_GOTO(out, Status, MmMapUserBuffer(&Thread->Process->VSpace,
 						 (MWORD)FileInfoBuffer, Length,
 						 (PVOID *)&PosInfo));
-	PosInfo->CurrentByteOffset.QuadPart = Locals.FileObject->CurrentOffset;
-	Locals.IoStatus.Information = sizeof(FILE_POSITION_INFORMATION);
-	Locals.IoStatus.Status = STATUS_SUCCESS;
+	PosInfo->CurrentByteOffset.QuadPart = Locals->FileObject->CurrentOffset;
+	Locals->IoStatus.Information = sizeof(FILE_POSITION_INFORMATION);
+	Locals->IoStatus.Status = STATUS_SUCCESS;
 	MmUnmapUserBuffer(PosInfo);
 	goto out;
     } else {
@@ -1396,62 +1394,62 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
      * just like the fast IO path on Windows. */
 
     /* We only support FileStandardInformation for deviceless files. */
-    if (!Locals.FileObject->DeviceObject) {
+    if (!Locals->FileObject->DeviceObject) {
 	if (FileInfoClass == FileStandardInformation) {
 	    PFILE_STANDARD_INFORMATION FileInfo = NULL;
 	    IF_ERR_GOTO(out, Status, MmMapUserBuffer(&Thread->Process->VSpace,
 						     (MWORD)FileInfoBuffer, Length,
 						     (PVOID *)&FileInfo));
 	    RtlZeroMemory(FileInfo, sizeof(FILE_STANDARD_INFORMATION));
-	    if (Locals.FileObject->Fcb) {
-		FileInfo->AllocationSize.QuadPart = Locals.FileObject->Fcb->FileSize;
-		FileInfo->EndOfFile.QuadPart = Locals.FileObject->Fcb->FileSize;
+	    if (Locals->FileObject->Fcb) {
+		FileInfo->AllocationSize.QuadPart = Locals->FileObject->Fcb->FileSize;
+		FileInfo->EndOfFile.QuadPart = Locals->FileObject->Fcb->FileSize;
 	    }
-	    Locals.IoStatus.Information = sizeof(FILE_STANDARD_INFORMATION);
-	    Locals.IoStatus.Status = STATUS_SUCCESS;
+	    Locals->IoStatus.Information = sizeof(FILE_STANDARD_INFORMATION);
+	    Locals->IoStatus.Status = STATUS_SUCCESS;
 	    MmUnmapUserBuffer(FileInfo);
 	} else {
 	    Status = STATUS_NOT_IMPLEMENTED;
 	}
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = IRP_MJ_QUERY_INFORMATION,
 	.OutputBuffer = (MWORD)FileInfoBuffer,
 	.OutputBufferLength = Length,
 	.QueryFile.FileInformationClass = FileInfoClass
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    Locals.IoStatus = Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     } else {
-	Status = Locals.IoStatus.Status;
+	Status = Locals->IoStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.IoStatus;
+	*IoStatusBlock = Locals->IoStatus;
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
 
     ASYNC_END(State, Status);
@@ -1487,28 +1485,28 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
     *TargetDirectory = NULL;
     *TargetDirectoryHandle = NULL;
 
-    Locals.FileName = ExAllocatePoolWithTag(RenameInfo->FileNameLength, NTOS_IO_TAG);
-    if (!Locals.FileName) {
+    Locals->FileName = ExAllocatePoolWithTag(RenameInfo->FileNameLength, NTOS_IO_TAG);
+    if (!Locals->FileName) {
 	ASYNC_RETURN(State, STATUS_INSUFFICIENT_RESOURCES);
     }
     ULONG FileNameLength = 0;
-    Status = RtlUnicodeToUTF8N(Locals.FileName, RenameInfo->FileNameLength - 1,
+    Status = RtlUnicodeToUTF8N(Locals->FileName, RenameInfo->FileNameLength - 1,
 			       &FileNameLength, RenameInfo->FileName,
 			       RenameInfo->FileNameLength);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
-    Locals.FileName[FileNameLength] = '\0';
+    Locals->FileName[FileNameLength] = '\0';
 
-    Locals.ObjAttr.Attributes = FileObject->Flags & FO_OPENED_CASE_SENSITIVE ?
+    Locals->ObjAttr.Attributes = FileObject->Flags & FO_OPENED_CASE_SENSITIVE ?
 	0 : OBJ_CASE_INSENSITIVE;
-    Locals.ObjAttr.ObjectNameBuffer = Locals.FileName;
-    Locals.ObjAttr.ObjectNameBufferLength = FileNameLength + 1;
-    Locals.ObjAttr.RootDirectory = RenameInfo->RootDirectory;
+    Locals->ObjAttr.ObjectNameBuffer = Locals->FileName;
+    Locals->ObjAttr.ObjectNameBufferLength = FileNameLength + 1;
+    Locals->ObjAttr.RootDirectory = RenameInfo->RootDirectory;
     assert(FileObject->Fcb);
-    AWAIT(Status, IopCreateFile, State, Locals, TargetDirectoryHandle,
+    AWAIT(Status, IopCreateFile, State, TargetDirectoryHandle,
 	  (FileObject->Fcb->IsDirectory ? FILE_ADD_SUBDIRECTORY : 0) | SYNCHRONIZE,
-	  Locals.ObjAttr, &IoStatus, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+	  Locals->ObjAttr, &IoStatus, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
 	  FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, TRUE);
     if (!NT_SUCCESS(Status)) {
 	goto out;
@@ -1536,7 +1534,7 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
 
 close:
     assert(Status != STATUS_ASYNC_CANCELED);
-    AWAIT(Status, NtClose, State, Locals, *TargetDirectoryHandle);
+    AWAIT(Status, NtClose, State, *TargetDirectoryHandle);
     if (*TargetDirectory) {
 	ObDereferenceObject(*TargetDirectory);
     }
@@ -1544,8 +1542,8 @@ close:
     *TargetDirectory = NULL;
 
 out:
-    if (Locals.FileName) {
-	IopFreePool(Locals.FileName);
+    if (Locals->FileName) {
+	IopFreePool(Locals->FileName);
     }
     ASYNC_END(State, Status);
 }
@@ -1595,9 +1593,9 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (Locals.FileObject->Zombie) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
@@ -1615,11 +1613,11 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
 	}
 	if (FileInfoClass == FilePositionInformation) {
 	    PFILE_POSITION_INFORMATION PosInfo = Buffer;
-	    Locals.FileObject->CurrentOffset = PosInfo->CurrentByteOffset.QuadPart;
-	    Locals.IoStatus.Information = 0;
-	    Locals.IoStatus.Status = STATUS_SUCCESS;
-	} else if (Locals.FileObject->Fcb) {
-	    Locals.RenameInfo = Buffer;
+	    Locals->FileObject->CurrentOffset = PosInfo->CurrentByteOffset.QuadPart;
+	    Locals->IoStatus.Information = 0;
+	    Locals->IoStatus.Status = STATUS_SUCCESS;
+	} else if (Locals->FileObject->Fcb) {
+	    Locals->RenameInfo = Buffer;
 	    /* AWAIT must be in the outermost scope, so we jump to a outermost scope
 	     * to open the target directory. */
 	    goto open_target;
@@ -1627,9 +1625,9 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
 	    if (!NT_SUCCESS(Status)) {
 #ifdef CONFIG_DEBUG_BUILD
 		UNICODE_STRING Path = {
-		    .Buffer = Locals.RenameInfo->FileName,
-		    .Length = Locals.RenameInfo->FileNameLength,
-		    .MaximumLength = Locals.RenameInfo->FileNameLength
+		    .Buffer = Locals->RenameInfo->FileName,
+		    .Length = Locals->RenameInfo->FileNameLength,
+		    .MaximumLength = Locals->RenameInfo->FileNameLength
 		};
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-invalid-specifier"
@@ -1652,25 +1650,25 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
     goto call_driver;
 
 open_target:
-    AWAIT(Status, IopOpenTargetDirectory, State, Locals, Locals.RenameInfo,
-	  Locals.FileObject, &TargetDirectory, &TargetDirectoryHandle);
-    Locals.TargetDirectory = TargetDirectory;
-    Locals.TargetDirectoryHandle = TargetDirectoryHandle;
+    AWAIT(Status, IopOpenTargetDirectory, State, Locals->RenameInfo,
+	  Locals->FileObject, &TargetDirectory, &TargetDirectoryHandle);
+    Locals->TargetDirectory = TargetDirectory;
+    Locals->TargetDirectoryHandle = TargetDirectoryHandle;
     goto target_opened;
 
 call_driver:
     /* Deviceless files only support setting FilePositionInformation. */
-    if (!Locals.FileObject->DeviceObject) {
+    if (!Locals->FileObject->DeviceObject) {
 	Status = STATUS_NOT_SUPPORTED;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = IRP_MJ_SET_INFORMATION,
 	.InputBuffer = (MWORD)FileInfoBuffer,
@@ -1679,46 +1677,46 @@ call_driver:
     if (FileInfoClass == FileRenameInformation || FileInfoClass == FileLinkInformation ||
 	FileInfoClass == FileMoveClusterInformation) {
 	Irp.SetFile.FileInformationClass = FileInfoClass;
-	Irp.SetFile.TargetDirectory = OBJECT_TO_GLOBAL_HANDLE(Locals.TargetDirectory);
+	Irp.SetFile.TargetDirectory = OBJECT_TO_GLOBAL_HANDLE(Locals->TargetDirectory);
     }
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
-	Locals.IoStatus.Status = STATUS_CANCELLED;
-	Locals.IoStatus.Information = 0;
+	IopCancelPendingIrp(Locals->PendingIrp);
+	Locals->IoStatus.Status = STATUS_CANCELLED;
+	Locals->IoStatus.Information = 0;
 	goto out;
     }
-    Locals.IoStatus = Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
     Status = STATUS_SUCCESS;
 
-    if (!Locals.TargetDirectoryHandle) {
+    if (!Locals->TargetDirectoryHandle) {
 	goto out;
     }
-    AWAIT(Status, NtClose, State, Locals, Locals.TargetDirectoryHandle);
+    AWAIT(Status, NtClose, State, Locals->TargetDirectoryHandle);
     if (Status != STATUS_ASYNC_CANCELED) {
 	Status = STATUS_SUCCESS;
     }
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     } else {
-	Status = Locals.IoStatus.Status;
+	Status = Locals->IoStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.IoStatus;
+	*IoStatusBlock = Locals->IoStatus;
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.TargetDirectory) {
-	ObDereferenceObject(Locals.TargetDirectory);
+    if (Locals->TargetDirectory) {
+	ObDereferenceObject(Locals->TargetDirectory);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
 
     ASYNC_END(State, Status);
@@ -1755,20 +1753,20 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject != NULL);
-    if (Locals.FileObject->Zombie) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject != NULL);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
     /* Deviceless files cannot be queried. */
-    if (!Locals.FileObject->DeviceObject) {
+    if (!Locals->FileObject->DeviceObject) {
 	Status = STATUS_NOT_IMPLEMENTED;
 	goto out;
     }
-    assert(Locals.FileObject->DeviceObject->DriverObject != NULL);
+    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
-    PIO_DEVICE_INFO DevInfo = &Locals.FileObject->DeviceObject->DeviceInfo;
+    PIO_DEVICE_INFO DevInfo = &Locals->FileObject->DeviceObject->DeviceInfo;
     /* Quick path for FileFsDeviceInformation. The NT executive has enough info
      * to reply to the client without asking the file system driver, except for
      * network file systems. */
@@ -1784,11 +1782,11 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
 	FsDeviceInfo->DeviceType = DevInfo->DeviceType;
 	FsDeviceInfo->Characteristics = DevInfo->Flags;
 	/* Complete characteristcs with mount status if relevant */
-	if (IopIsVolumeMounted(Locals.FileObject->DeviceObject)) {
+	if (IopIsVolumeMounted(Locals->FileObject->DeviceObject)) {
 	    FsDeviceInfo->Characteristics |= FILE_DEVICE_IS_MOUNTED;
 	}
-	Locals.IoStatus.Information = sizeof(FILE_FS_DEVICE_INFORMATION);
-	Locals.IoStatus.Status = STATUS_SUCCESS;
+	Locals->IoStatus.Information = sizeof(FILE_FS_DEVICE_INFORMATION);
+	Locals->IoStatus.Status = STATUS_SUCCESS;
 	MmUnmapUserBuffer(FsDeviceInfo);
 	goto out;
     } else if (FsInformationClass == FileFsDriverPathInformation) {
@@ -1800,41 +1798,41 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
     }
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = IRP_MJ_QUERY_VOLUME_INFORMATION,
 	.OutputBuffer = (MWORD)FsInfoBuffer,
 	.OutputBufferLength = Length,
 	.QueryVolume.FsInformationClass = FsInformationClass
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
     }
-    Locals.IoStatus = Locals.PendingIrp->IoResponseStatus;
+    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
-	Locals.IoStatus.Status = Status;
+	Locals->IoStatus.Status = Status;
     } else {
-	Status = Locals.IoStatus.Status;
+	Status = Locals->IoStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.IoStatus;
+	*IoStatusBlock = Locals->IoStatus;
     }
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
 
     ASYNC_END(State, Status);
@@ -1867,14 +1865,14 @@ NTSTATUS NtFlushBuffersFile(IN ASYNC_STATE State,
     }
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals.FileObject));
-    assert(Locals.FileObject);
-    if (Locals.FileObject->Zombie) {
+					  (POBJECT *)&Locals->FileObject));
+    assert(Locals->FileObject);
+    if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
 	goto out;
     }
 
-    if (!Locals.FileObject->DeviceObject) {
+    if (!Locals->FileObject->DeviceObject) {
 	/* Purely in-memory file objects do not require flushing. Return success. */
 	if (IoStatusBlock) {
 	    IoStatusBlock->Status = STATUS_SUCCESS;
@@ -1884,33 +1882,33 @@ NTSTATUS NtFlushBuffersFile(IN ASYNC_STATE State,
 	goto out;
     }
 
-    assert(Locals.FileObject->DeviceObject->DriverObject);
-    PIO_FILE_OBJECT TargetFileObject = Locals.FileObject->Fcb ?
-	Locals.FileObject->Fcb->MasterFileObject : Locals.FileObject;
+    assert(Locals->FileObject->DeviceObject->DriverObject);
+    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
+	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
     IO_REQUEST_PARAMETERS Irp = {
-	.Device.Object = Locals.FileObject->DeviceObject,
+	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
 	.MajorFunction = IRP_MJ_FLUSH_BUFFERS
     };
-    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals.PendingIrp));
+    IF_ERR_GOTO(out, Status, IopCallDriver(Thread, &Irp, &Locals->PendingIrp));
 
-    AWAIT(Status, KeWaitForSingleObject, State, Locals,
-	  &Locals.PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
-	IopCancelPendingIrp(Locals.PendingIrp);
+	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
-	Status = Locals.PendingIrp->IoResponseStatus.Status;
+	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
     if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals.PendingIrp->IoResponseStatus;
+	*IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
     }
 
 out:
-    if (Locals.FileObject) {
-	ObDereferenceObject(Locals.FileObject);
+    if (Locals->FileObject) {
+	ObDereferenceObject(Locals->FileObject);
     }
-    if (Locals.PendingIrp) {
-	IopCleanupPendingIrp(Locals.PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
     }
     ASYNC_END(State, Status);
 }

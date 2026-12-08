@@ -469,7 +469,7 @@ NTSTATUS NtOpenDirectoryObject(IN ASYNC_STATE State,
     NTSTATUS Status = STATUS_NTOS_BUG;
 
     ASYNC_BEGIN(State, Thread);
-    AWAIT(Status, ObOpenObjectByName, State, _,
+    AWAIT(Status, ObOpenObjectByName, State,
 	  ObjectAttributes, OBJECT_TYPE_DIRECTORY, DesiredAccess,
 	  NULL, DirectoryHandle);
     ASYNC_END(State, Status);

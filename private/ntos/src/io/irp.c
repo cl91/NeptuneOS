@@ -242,19 +242,19 @@ NTSTATUS IopWaitForMultipleIoCompletions(IN ASYNC_STATE State,
     if (!IrpCount) {
 	ASYNC_RETURN(State, STATUS_SUCCESS);
     }
-    Locals.DspObjs = (PDISPATCHER_HEADER *)ExAllocatePoolWithTag(sizeof(PVOID) * IrpCount,
+    Locals->DspObjs = (PDISPATCHER_HEADER *)ExAllocatePoolWithTag(sizeof(PVOID) * IrpCount,
 								 NTOS_IO_TAG);
-    if (Locals.DspObjs == NULL) {
+    if (Locals->DspObjs == NULL) {
 	ASYNC_RETURN(State, STATUS_NO_MEMORY);
     }
     for (ULONG i = 0; i < IrpCount; i++) {
 	assert(PendingIrps[i] != NULL);
-	Locals.DspObjs[i] = &PendingIrps[i]->IoCompletionEvent.Header;
+	Locals->DspObjs[i] = &PendingIrps[i]->IoCompletionEvent.Header;
     }
-    AWAIT(Status, KeWaitForMultipleObjects, State, Locals, Alertable,
-	  WaitType, Locals.DspObjs, IrpCount, NULL);
-    assert(Locals.DspObjs != NULL);
-    ExFreePoolWithTag(Locals.DspObjs, NTOS_IO_TAG);
+    AWAIT(Status, KeWaitForMultipleObjects, State, Alertable,
+	  WaitType, Locals->DspObjs, IrpCount, NULL);
+    assert(Locals->DspObjs != NULL);
+    ExFreePoolWithTag(Locals->DspObjs, NTOS_IO_TAG);
     ASYNC_END(State, Status);
 }
 
