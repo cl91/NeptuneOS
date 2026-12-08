@@ -1288,7 +1288,8 @@ out:
     }
     AWAIT_IF(Locals->FileHandle && Status != STATUS_ASYNC_CANCELED, Status,
 	     NtClose, State, Locals->FileHandle);
-    ASYNC_END(State, Locals->IoStatus.Status);
+    Status = Locals->IoStatus.Status;
+    ASYNC_END(State, Status);
 }
 
 NTSTATUS NtQueryFullAttributesFile(IN ASYNC_STATE State,
