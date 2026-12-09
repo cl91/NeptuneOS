@@ -305,10 +305,10 @@ NTAPI NTSTATUS RtlpCheckDeviceName(IN PUNICODE_STRING FileName,
  * Returns the full path length without its terminating NULL character.
  */
 static ULONG RtlpCollapsePath(PWSTR Path, /* ULONG PathBufferSize, ULONG PathLength, */
-			      ULONG mark,
+			      ULONG Mark,
 			      BOOLEAN SkipTrailingPathSeparators)
 {
-    PWSTR p, next;
+    PWSTR p, Next;
 
     // FIXME: Do not suppose NULL-terminated strings!!
 
@@ -323,52 +323,52 @@ static ULONG RtlpCollapsePath(PWSTR Path, /* ULONG PathBufferSize, ULONG PathLen
     }
 
     /* Collapse duplicate backslashes */
-    next = Path + max(1, mark);
-    for (p = next; *p; p++) {
-	if (*p != L'\\' || next[-1] != L'\\')
-	    *next++ = *p;
+    Next = Path + max(1, Mark);
+    for (p = Next; *p; p++) {
+	if (*p != L'\\' || Next[-1] != L'\\')
+	    *Next++ = *p;
     }
-    *next = UNICODE_NULL;
-    EndPath = next;
+    *Next = UNICODE_NULL;
+    EndPath = Next;
 
-    p = Path + mark;
+    p = Path + Mark;
     while (*p) {
 	if (*p == L'.') {
 	    switch (p[1]) {
 	    case UNICODE_NULL:	/* final . */
-		if (p > Path + mark)
+		if (p > Path + Mark)
 		    p--;
 		*p = UNICODE_NULL;
 		EndPath = p;
 		continue;
 
 	    case L'\\':	/* .\ component */
-		next = p + 2;
+		Next = p + 2;
 		// ASSERT(EndPath - next == wcslen(next));
-		RtlMoveMemory(p, next,
-			      (EndPath - next + 1) * sizeof(WCHAR));
-		EndPath -= (next - p);
+		RtlMoveMemory(p, Next,
+			      (EndPath - Next + 1) * sizeof(WCHAR));
+		EndPath -= (Next - p);
 		continue;
 
 	    case L'.':
 		if (p[2] == L'\\') {	/* ..\ component */
-		    next = p + 3;
-		    if (p > Path + mark) {
+		    Next = p + 3;
+		    if (p > Path + Mark) {
 			p--;
-			while (p > Path + mark && p[-1] != L'\\')
+			while (p > Path + Mark && p[-1] != L'\\')
 			    p--;
 		    }
 		    // ASSERT(EndPath - next == wcslen(next));
-		    RtlMoveMemory(p, next,
-				  (EndPath - next + 1) * sizeof(WCHAR));
-		    EndPath -= (next - p);
+		    RtlMoveMemory(p, Next,
+				  (EndPath - Next + 1) * sizeof(WCHAR));
+		    EndPath -= (Next - p);
 		    continue;
 		} else if (p[2] == UNICODE_NULL) {	/* final .. */
-		    if (p > Path + mark) {
+		    if (p > Path + Mark) {
 			p--;
-			while (p > Path + mark && p[-1] != L'\\')
+			while (p > Path + Mark && p[-1] != L'\\')
 			    p--;
-			if (p > Path + mark)
+			if (p > Path + Mark)
 			    p--;
 		    }
 		    *p = UNICODE_NULL;
@@ -384,7 +384,7 @@ static ULONG RtlpCollapsePath(PWSTR Path, /* ULONG PathBufferSize, ULONG PathLen
 	    p++;
 	if (*p == L'\\') {
 	    /* Remove last dot in previous dir name */
-	    if (p > Path + mark && p[-1] == L'.') {
+	    if (p > Path + Mark && p[-1] == L'.') {
 		// ASSERT(EndPath - p == wcslen(p));
 		RtlMoveMemory(p - 1, p, (EndPath - p + 1) * sizeof(WCHAR));
 		EndPath--;
@@ -396,7 +396,7 @@ static ULONG RtlpCollapsePath(PWSTR Path, /* ULONG PathBufferSize, ULONG PathLen
 
     /* Remove trailing backslashes if needed (after the UNC part if it exists) */
     if (SkipTrailingPathSeparators) {
-	while (p > Path + mark && IS_PATH_SEPARATOR(p[-1]))
+	while (p > Path + Mark && IS_PATH_SEPARATOR(p[-1]))
 	    p--;
     }
 
@@ -722,8 +722,8 @@ NTAPI ULONG RtlGetFullPathName_Ustr(IN PUNICODE_STRING FileName,
     BOOLEAN SkipTrailingPathSeparators;
     WCHAR c;
 
-    ULONG reqsize = 0;
-    PCWSTR ptr;
+    ULONG ReqSize = 0;
+    PCWSTR Ptr;
 
     PCUNICODE_STRING CurDirName;
     UNICODE_STRING EnvVarName, EnvVarValue;
@@ -917,7 +917,7 @@ NTAPI ULONG RtlGetFullPathName_Ustr(IN PUNICODE_STRING FileName,
 		break;
 
 	    case STATUS_BUFFER_TOO_SMALL:
-		reqsize = EnvVarValue.Length + SourceLength + sizeof(UNICODE_NULL);
+		ReqSize = EnvVarValue.Length + SourceLength + sizeof(UNICODE_NULL);
 		goto Quit;
 
 	    default:
@@ -989,10 +989,10 @@ NTAPI ULONG RtlGetFullPathName_Ustr(IN PUNICODE_STRING FileName,
     }
 
     /* Do we have enough space for storing the full path? */
-    reqsize = PrefixLength;
-    if (reqsize + SourceLength + sizeof(WCHAR) > Size) {
+    ReqSize = PrefixLength;
+    if (ReqSize + SourceLength + sizeof(WCHAR) > Size) {
 	/* Not enough space, return needed size (including terminating '\0') */
-	reqsize += SourceLength + sizeof(WCHAR);
+	ReqSize += SourceLength + sizeof(WCHAR);
 	goto Quit;
     }
 
@@ -1018,23 +1018,23 @@ NTAPI ULONG RtlGetFullPathName_Ustr(IN PUNICODE_STRING FileName,
      * (back)slashes...) and retrieve the length of the full path name
      * (without its terminating null character) (in chars).
      */
-    reqsize =
+    ReqSize =
 	RtlpCollapsePath(Buffer, /* Size, reqsize, */ PrefixCut,
 			 SkipTrailingPathSeparators);
 
     /* Find the file part, which is present after the last path separator */
     if (ShortName) {
-	ptr = wcsrchr(Buffer, L'\\');
-	if (ptr)
-	    ++ptr;		// Skip it
+	Ptr = wcsrchr(Buffer, L'\\');
+	if (Ptr)
+	    ++Ptr;		// Skip it
 
 	/*
 	 * For UNC paths, the file part is after the \\share\dir part of the path.
 	 */
 	PrefixCut = (*PathType == RtlPathTypeUncAbsolute ? PrefixCut : 3);
 
-	if (ptr && *ptr && (ptr >= Buffer + PrefixCut)) {
-	    *ShortName = ptr;
+	if (Ptr && *Ptr && (Ptr >= Buffer + PrefixCut)) {
+	    *ShortName = Ptr;
 	} else {
 	    /* Zero-out the short name */
 	    *ShortName = NULL;
@@ -1045,7 +1045,7 @@ Quit:
     /* Release PEB lock */
     RtlReleasePebLock();
 
-    return reqsize;
+    return ReqSize;
 }
 
 static NTSTATUS RtlpWin32NTNameToNtPathName_U(IN PUNICODE_STRING DosPath,
@@ -1519,7 +1519,7 @@ NTAPI RTL_PATH_TYPE RtlDetermineDosPathNameType_U(IN PCWSTR Path)
 {
     DPRINT("RtlDetermineDosPathNameType_U %ws\n", Path);
 
-    /* Unlike the newer RtlDetermineDosPathNameType_U we assume 4 characters */
+    /* Unlike the newer RtlDetermineDosPathNameType_Ustr we assume 4 characters */
     if (IS_PATH_SEPARATOR(Path[0])) {
 	if (!IS_PATH_SEPARATOR(Path[1]))
 	    return RtlPathTypeRooted;	/* \x             */
@@ -1802,14 +1802,14 @@ NTAPI ULONG RtlGetFullPathName_UEx(IN PWSTR FileName,
 				   OUT OPTIONAL RTL_PATH_TYPE *InputPathType)
 {
     UNICODE_STRING FileNameString;
-    NTSTATUS status;
+    NTSTATUS Status;
 
     if (InputPathType)
 	*InputPathType = 0;
 
     /* Build the string */
-    status = RtlInitUnicodeStringEx(&FileNameString, FileName);
-    if (!NT_SUCCESS(status))
+    Status = RtlInitUnicodeStringEx(&FileNameString, FileName);
+    if (!NT_SUCCESS(Status))
 	return 0;
 
     /* Call the extended function */

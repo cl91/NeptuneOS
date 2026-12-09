@@ -409,6 +409,7 @@ static NTSTATUS LdrpSnapThunk(IN PVOID ExportBase,
 			      IN PIMAGE_EXPORT_DIRECTORY ExportDirectory,
 			      IN ULONG ExportSize,
 			      IN BOOLEAN Static,
+			      IN OPTIONAL PCWSTR DllPath,
 			      IN PCSTR DllName)
 {
     PCSTR ImportName = NULL;
@@ -471,7 +472,7 @@ static NTSTATUS LdrpSnapThunk(IN PVOID ExportBase,
 
 	    /* Load the forwarder */
 	    PVOID ForwarderHandle;
-	    NTSTATUS Status = LdrpLoadDll(ImportName, &ForwarderHandle);
+	    NTSTATUS Status = LdrpLoadDll(DllPath, ImportName, &ForwarderHandle);
 	    /* If the load failed, use the failure path */
 	    if (!NT_SUCCESS(Status))
 		goto FailurePath;
@@ -670,7 +671,7 @@ NTSTATUS LdrGetProcedureAddress(IN PVOID BaseAddress,
 
     /* Now get the thunk */
     Status = LdrpSnapThunk(LdrEntry->DllBase, ImageBase, &Thunk, &Thunk,
-			   ExportDir, ExportDirSize, FALSE, NULL);
+			   ExportDir, ExportDirSize, FALSE, NULL, NULL);
 
     /* Make sure we're OK till here */
     if (NT_SUCCESS(Status)) {
@@ -695,7 +696,8 @@ Quickie:
 static NTSTATUS LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,
 			    IN PLDR_DATA_TABLE_ENTRY ImportLdrEntry,
 			    IN PIMAGE_IMPORT_DESCRIPTOR IatEntry,
-			    IN BOOLEAN EntriesValid)
+			    IN BOOLEAN EntriesValid,
+			    IN OPTIONAL PCWSTR DllPath)
 {
     PIMAGE_THUNK_DATA OriginalThunk, FirstThunk;
     ULONG ForwarderChain;
@@ -754,7 +756,7 @@ static NTSTATUS LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,
 					    OriginalThunk,
 					    FirstThunk,
 					    ExportDirectory,
-					    ExportSize, TRUE, ImportName);
+					    ExportSize, TRUE, DllPath, ImportName);
 
 	    /* If we messed up, exit */
 	    if (!NT_SUCCESS(Status)) {
@@ -794,7 +796,7 @@ static NTSTATUS LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,
 					    OriginalThunk,
 					    FirstThunk,
 					    ExportDirectory,
-					    ExportSize, TRUE, ImportName);
+					    ExportSize, TRUE, DllPath, ImportName);
 
 	    /* If we failed the snap, return */
 	    if (!NT_SUCCESS(Status)) {
@@ -810,7 +812,8 @@ static NTSTATUS LdrpSnapIAT(IN PLDR_DATA_TABLE_ENTRY ExportLdrEntry,
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS LdrpHandleBoundDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
+static NTSTATUS LdrpHandleBoundDescriptor(IN OPTIONAL PCWSTR DllPath,
+					  IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 					  IN PIMAGE_BOUND_IMPORT_DESCRIPTOR *BoundEntryPtr,
 					  IN PIMAGE_BOUND_IMPORT_DESCRIPTOR FirstEntry)
 {
@@ -831,7 +834,7 @@ static NTSTATUS LdrpHandleBoundDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
     DPRINT1("LDR: %wZ bound to %s\n", &LdrEntry->BaseDllName, BoundImportName);
 
     /* Load the module for this entry */
-    NTSTATUS Status = LdrpLoadImportModule(BoundImportName,
+    NTSTATUS Status = LdrpLoadImportModule(DllPath, BoundImportName,
 					   &DllLdrEntry, &AlreadyLoaded);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("LDR: %wZ failed to load import module %s; status = %x\n",
@@ -875,7 +878,8 @@ static NTSTATUS LdrpHandleBoundDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 		ForwarderName, &DllLdrEntry->BaseDllName);
 
 	/* Load the module */
-	Status = LdrpLoadImportModule(ForwarderName, &ForwarderLdrEntry, &AlreadyLoaded);
+	Status = LdrpLoadImportModule(DllPath, ForwarderName,
+				      &ForwarderLdrEntry, &AlreadyLoaded);
 	if (NT_SUCCESS(Status)) {
 	    /* If the module was not previously loaded, add it to the list. */
 	    if (!AlreadyLoaded) {
@@ -943,7 +947,7 @@ static NTSTATUS LdrpHandleBoundDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 	DPRINT1("LDR: Stale Bind %s from %wZ\n", ImportName, &LdrEntry->BaseDllName);
 
 	/* Snap the IAT Entry */
-	Status = LdrpSnapIAT(DllLdrEntry, LdrEntry, ImportEntry, FALSE);
+	Status = LdrpSnapIAT(DllLdrEntry, LdrEntry, ImportEntry, FALSE, DllPath);
 
 	/* Make sure we didn't fail */
 	if (!NT_SUCCESS(Status)) {
@@ -964,7 +968,8 @@ Quickie:
     return Status;
 }
 
-static NTSTATUS LdrpHandleBoundTable(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
+static NTSTATUS LdrpHandleBoundTable(IN OPTIONAL PCWSTR DllPath,
+				     IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 				     IN PIMAGE_BOUND_IMPORT_DESCRIPTOR BoundEntry)
 {
     PIMAGE_BOUND_IMPORT_DESCRIPTOR FirstEntry = BoundEntry;
@@ -972,13 +977,15 @@ static NTSTATUS LdrpHandleBoundTable(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
     /* Make sure we have a name */
     while (BoundEntry->OffsetModuleName) {
 	/* Parse this descriptor */
-	RET_ERR(LdrpHandleBoundDescriptor(LdrEntry, &BoundEntry, FirstEntry));
+	RET_ERR(LdrpHandleBoundDescriptor(DllPath, LdrEntry, &BoundEntry,
+					  FirstEntry));
     }
 
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS LdrpHandleImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
+static NTSTATUS LdrpHandleImportDescriptor(IN OPTIONAL PCWSTR DllPath,
+					   IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 					   IN PIMAGE_IMPORT_DESCRIPTOR *ImportEntry)
 {
     BOOLEAN AlreadyLoaded = FALSE;
@@ -996,7 +1003,8 @@ static NTSTATUS LdrpHandleImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 
     /* Load the module associated to it */
     PLDR_DATA_TABLE_ENTRY DllLdrEntry;
-    NTSTATUS Status = LdrpLoadImportModule(ImportName, &DllLdrEntry, &AlreadyLoaded);
+    NTSTATUS Status = LdrpLoadImportModule(DllPath, ImportName,
+					   &DllLdrEntry, &AlreadyLoaded);
     if (!NT_SUCCESS(Status)) {
 	DbgPrint("LDR: LdrpWalkImportTable - LdrpLoadImportModule failed "
 		 "on import %s with status %x\n", ImportName, Status);
@@ -1014,7 +1022,7 @@ static NTSTATUS LdrpHandleImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
     }
 
     /* Now snap the IAT Entry */
-    Status = LdrpSnapIAT(DllLdrEntry, LdrEntry, *ImportEntry, FALSE);
+    Status = LdrpSnapIAT(DllLdrEntry, LdrEntry, *ImportEntry, FALSE, DllPath);
     if (!NT_SUCCESS(Status)) {
 	DbgPrint("LDR: LdrpWalkImportTable - LdrpSnapIAT #2 failed with "
 		 "status %x\n", Status);
@@ -1027,20 +1035,22 @@ SkipEntry:
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS LdrpHandleImportTable(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
+static NTSTATUS LdrpHandleImportTable(IN OPTIONAL PCWSTR DllPath,
+				      IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 				      IN PIMAGE_IMPORT_DESCRIPTOR ImportEntry)
 {
     /* Check for Name and Thunk */
     while (ImportEntry->Name && ImportEntry->FirstThunk) {
 	/* Parse this descriptor */
-	RET_ERR(LdrpHandleImportDescriptor(LdrEntry, &ImportEntry));
+	RET_ERR(LdrpHandleImportDescriptor(DllPath, LdrEntry, &ImportEntry));
     }
 
     /* Done */
     return STATUS_SUCCESS;
 }
 
-NTSTATUS LdrpWalkImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
+NTSTATUS LdrpWalkImportDescriptor(IN OPTIONAL PCWSTR DllPath,
+				  IN PLDR_DATA_TABLE_ENTRY LdrEntry)
 {
     PIMAGE_BOUND_IMPORT_DESCRIPTOR BoundEntry = NULL;
     ULONG BoundTableSize = 0, ImportTableSize = 0;
@@ -1062,9 +1072,9 @@ NTSTATUS LdrpWalkImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry)
 				     &ImportTableSize);
 
     if (BoundEntry) {
-	RET_ERR(LdrpHandleBoundTable(LdrEntry, BoundEntry));
+	RET_ERR(LdrpHandleBoundTable(DllPath, LdrEntry, BoundEntry));
     } else if (ImportEntry) {
-	RET_ERR(LdrpHandleImportTable(LdrEntry, ImportEntry));
+	RET_ERR(LdrpHandleImportTable(DllPath, LdrEntry, ImportEntry));
     }
 
     return STATUS_SUCCESS;

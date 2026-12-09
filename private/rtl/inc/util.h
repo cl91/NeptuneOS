@@ -201,6 +201,35 @@ FORCEINLINE VOID RtlpFreeUnicodeString(IN PVOID Heap,
 {
     RtlFreeHeap(Heap, 0, String.Buffer);
 }
+
+FORCEINLINE NTSTATUS RtlpUnicodeStringToUtf8String(IN PVOID Heap,
+						   IN PCUNICODE_STRING String,
+						   OUT PCHAR *Utf8String)
+{
+    ULONG BytesNeeded = 0;
+    ULONG BytesWritten = 0;
+    NTSTATUS Status = RtlUnicodeToUTF8N(NULL, 0, &BytesNeeded,
+					String->Buffer, String->Length);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
+    PCHAR Buffer = RtlAllocateHeap(Heap, 0, BytesNeeded + sizeof(CHAR));
+    if (!Buffer) {
+	return STATUS_NO_MEMORY;
+    }
+
+    Status = RtlUnicodeToUTF8N(Buffer, BytesNeeded + sizeof(CHAR), &BytesWritten,
+			       String->Buffer, String->Length);
+    if (!NT_SUCCESS(Status)) {
+	RtlFreeHeap(Heap, 0, Buffer);
+	return Status;
+    }
+
+    Buffer[BytesWritten] = '\0';
+    *Utf8String = Buffer;
+    return STATUS_SUCCESS;
+}
 #endif
 
 /*
