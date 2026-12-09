@@ -431,9 +431,9 @@ out:
     return Status;
 }
 
-static NTSTATUS SmInitPnp()
+static NTSTATUS SmInitPnp(IN PCSTR Stage)
 {
-    SmPrint("Enumerating Plug and Play devices...\n");
+    SmPrint("Enumerating %s Plug and Play devices...\n", Stage);
 
     PLUGPLAY_CONTROL_ENUMERATE_DEVICE_DATA Buffer = {};
     RtlInitUnicodeString(&Buffer.DeviceInstance, L"HTREE\\ROOT\\0");
@@ -528,7 +528,7 @@ NTSTATUS SmInitHardwareDatabase()
     RET_ERR(SmCreateRegistryKey(ENUM_KEY_PATH, FALSE, NULL));
 
     RET_ERR(SmInitBootDriverConfigs());
-    RET_ERR(SmInitPnp());
+    RET_ERR(SmInitPnp("boot"));
     RET_ERR(SmLoadDriver("fatfs"));
     return STATUS_SUCCESS;
 }
