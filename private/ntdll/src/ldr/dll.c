@@ -249,13 +249,31 @@ static NTSTATUS LdrpMapDll(IN PCSTR DllName,
 
     UNICODE_STRING BaseDllName = {};
     UNICODE_STRING FullDllPath = {};
+    UNICODE_STRING NtDllPath = {};
+    PUNICODE_STRING SectionPath;
     NTSTATUS Status;
     IF_ERR_GOTO(err, Status, LdrpUtf8ToUnicodeString(DllName, &BaseDllName));
     IF_ERR_GOTO(err, Status, LdrpUtf8ToUnicodeString(DllPath, &FullDllPath));
 
+    /* Search results are DOS paths and need conversion. Explicit NT paths can
+     * be opened directly. */
+    SectionPath = &FullDllPath;
+    if ((FullDllPath.Length < (4 * sizeof(WCHAR)) ||
+	 (FullDllPath.Buffer[0] != L'\\') || (FullDllPath.Buffer[1] != L'?') ||
+	 (FullDllPath.Buffer[2] != L'?') || (FullDllPath.Buffer[3] != L'\\'))) {
+	IF_ERR_GOTO(err, Status,
+		    RtlDosPathNameToNtPathName_U_WithStatus(FullDllPath.Buffer,
+							    &NtDllPath, NULL, NULL));
+	SectionPath = &NtDllPath;
+    }
+
     /* Open the dll file and create an image section for it */
-    IF_ERR_GOTO(err, Status, LdrpCreateDllSection(&FullDllPath, NULL,
+    IF_ERR_GOTO(err, Status, LdrpCreateDllSection(SectionPath, NULL,
 						   &SectionHandle));
+    if (NtDllPath.Buffer) {
+	RtlFreeUnicodeString(&NtDllPath);
+	NtDllPath = (UNICODE_STRING){};
+    }
 
     /* Map the section view. The server will first try to map the image at its
      * preferred image base, and if that's not possible, it will search for an
@@ -353,6 +371,9 @@ static NTSTATUS LdrpMapDll(IN PCSTR DllName,
     return STATUS_SUCCESS;
 
 err:
+    if (NtDllPath.Buffer) {
+	RtlFreeUnicodeString(&NtDllPath);
+    }
     if (FullDllPath.Buffer) {
 	LdrpFreeUnicodeString(FullDllPath);
     }
@@ -371,74 +392,204 @@ err:
     return Status;
 }
 
-/*
- * Load the specified import module. The import name can be a fully qualified
- * path to the dll file, or it can be the base dll name. If no extension is
- * specified, the extension .dll is appended to the file name. In the latter
- * case the import name cannot be a full path and must be the base dll name.
- */
-NTSTATUS LdrpLoadImportModule(IN PCSTR ImportName,
-			      OUT PLDR_DATA_TABLE_ENTRY *DataTableEntry,
-			      OUT OPTIONAL PBOOLEAN Existing)
+static NTSTATUS LdrpCopyDllNameWithExtension(IN PCUNICODE_STRING DllName,
+					     IN PCUNICODE_STRING Extension,
+					     OUT PUNICODE_STRING FullDllName)
 {
-    PCSTR FullDllPath = ImportName;
-    ULONG ImportNameLength = strlen(ImportName);
-    NTSTATUS Status = STATUS_SUCCESS;
-    PPEB Peb = RtlGetCurrentPeb();
-
-    DPRINT("LdrpLoadImportModule('%s' %p %p)\n", ImportName,
-	   DataTableEntry, Existing);
-
-    /* Find the extension, if present */
     BOOLEAN GotExtension = FALSE;
-    for (ULONG i = ImportNameLength; i > 0; i--) {
-	if (ImportName[i] == '.') {
+    for (LONG i = DllName->Length / sizeof(WCHAR); i > 0; i--) {
+	if (DllName->Buffer[i - 1] == L'.') {
 	    GotExtension = TRUE;
 	    break;
-	} else if (ImportName[i] == '\\') {
+	}
+	if (DllName->Buffer[i - 1] == OBJ_NAME_PATH_SEPARATOR) {
 	    break;
 	}
     }
 
-    /* If no extension was found, add the default extension */
-    if (!GotExtension) {
-	/* sizeof() includes terminating nul */
-	PCHAR ImportNameExt = RtlAllocateHeap(LdrpHeap, 0,
-					      ImportNameLength + sizeof(LDR_DLL_DEFAULT_EXTENSION));
-	if (ImportNameExt == NULL) {
-	    return STATUS_NO_MEMORY;
-	}
-	memcpy(ImportNameExt, ImportName, ImportNameLength);
-	memcpy(&ImportNameExt[ImportNameLength],
-	       LdrpDriverProcess ? LDR_DLL_DEFAULT_EXTENSION : LDR_DRIVER_DLL_EXTENSION,
-	       sizeof(LDR_DLL_DEFAULT_EXTENSION));
-	ImportName = ImportNameExt;
+    USHORT ExtensionLength = GotExtension ? 0 : Extension->Length;
+    if (DllName->Length >
+	(UNICODE_STRING_MAX_BYTES - ExtensionLength - sizeof(UNICODE_NULL))) {
+	return STATUS_NAME_TOO_LONG;
+    }
+    FullDllName->MaximumLength = DllName->Length + ExtensionLength + sizeof(UNICODE_NULL);
+    FullDllName->Buffer = RtlAllocateHeap(LdrpHeap, 0, FullDllName->MaximumLength);
+    if (!FullDllName->Buffer) {
+	return STATUS_NO_MEMORY;
     }
 
-    CHAR PathBuf[512];
-    if (ImportName[0] != '\\') {
-	/* If the full path is not given, for now we will hard code the DLL search path to
-	 * \??\BootModules. Eventually we will need to implement a proper searching semantics. */
-	snprintf(PathBuf, sizeof(PathBuf), "\\??\\BootModules\\%s", ImportName);
-	FullDllPath = PathBuf;
-    } else if (GotExtension) {
-	for (ULONG i = ImportNameLength; i > 0; i--) {
-	    if (ImportName[i] == '\\') {
-		ImportName += i + 1;
-		break;
-	    }
-	}
-	if (ImportName[0] == '\0') {
-	    return STATUS_OBJECT_PATH_INVALID;
-	}
-    } else {
-	Status = STATUS_INVALID_PARAMETER;
+    RtlCopyMemory(FullDllName->Buffer, DllName->Buffer, DllName->Length);
+    if (ExtensionLength) {
+	RtlCopyMemory((PCHAR)FullDllName->Buffer + DllName->Length,
+		      Extension->Buffer, ExtensionLength);
+    }
+    FullDllName->Length = DllName->Length + ExtensionLength;
+    FullDllName->Buffer[FullDllName->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS LdrpGetImportBaseNameUtf8(IN PCSTR ImportName,
+					  OUT PCHAR *BaseDllNameA)
+{
+    UNICODE_STRING ImportNameU = {};
+    UNICODE_STRING ImportNameWithExt = {};
+    UNICODE_STRING BaseDllName = {};
+    UNICODE_STRING ExtensionString;
+    NTSTATUS Status;
+
+    IF_ERR_GOTO(done, Status, LdrpUtf8ToUnicodeString(ImportName, &ImportNameU));
+
+    RtlInitUnicodeString(&ExtensionString, LdrpDriverProcess ? L".sys" : L".dll");
+    IF_ERR_GOTO(done, Status,
+		LdrpCopyDllNameWithExtension(&ImportNameU, &ExtensionString,
+					     &ImportNameWithExt));
+    LdrpSetBaseDllName(&ImportNameWithExt, &BaseDllName);
+    if (!BaseDllName.Length) {
+	Status = STATUS_OBJECT_PATH_INVALID;
 	goto done;
     }
 
+    IF_ERR_GOTO(done, Status,
+		LdrpUnicodeStringToUtf8String(&BaseDllName, BaseDllNameA));
+
+done:
+    if (ImportNameWithExt.Buffer) {
+	LdrpFreeUnicodeString(ImportNameWithExt);
+    }
+    if (ImportNameU.Buffer) {
+	LdrpFreeUnicodeString(ImportNameU);
+    }
+    return Status;
+}
+
+static BOOLEAN LdrpUnicodeStringHasPrefix(IN PCUNICODE_STRING String,
+					  IN PCWSTR Prefix)
+{
+    UNICODE_STRING PrefixString;
+    RtlInitUnicodeString(&PrefixString, Prefix);
+    return RtlPrefixUnicodeString(&PrefixString, String, TRUE);
+}
+
+static NTSTATUS LdrpResolveDllName(IN PCSTR ImportName,
+				   IN OPTIONAL PCWSTR DllPath,
+				   OUT PUNICODE_STRING FullDllName)
+{
+    /*
+     * Resolve an import or LdrLoadDll name to the full path stored in the
+     * loader database. The algorithm is:
+     *
+     * 1. Convert the UTF-8 import name to Unicode and select .sys for driver
+     *    processes or .dll for normal processes.
+     * 2. If the name is already a fully-qualified NT path, retain it verbatim
+     *    (adding a default extension if necessary) and skip DLL search.
+     * 3. Otherwise select the caller-supplied DllPath. If it is NULL, use the
+     *    process default established at loader initialization.
+     * 4. Ask RtlDosSearchPath_Ustr to walk the semicolon-separated path list,
+     *    append the file name and extension to each entry, and return the first
+     *    existing candidate as a full DOS path.
+     * 5. Convert the RTL "file not found" statuses to STATUS_DLL_NOT_FOUND.
+     * 6. Return an LdrpHeap-owned FullDllName. RtlDosSearchPath_Ustr may return
+     *    either its stack caller buffer or a dynamic buffer, so transfer the
+     *    dynamic result or copy the stack result before returning.
+     */
+    UNICODE_STRING ImportNameU = {};
+    UNICODE_STRING PathString = {};
+    UNICODE_STRING ExtensionString = {};
+    UNICODE_STRING CallerBuffer = {};
+    UNICODE_STRING DynamicString = {};
+    PUNICODE_STRING UsedName = NULL;
+    WCHAR FullPathBuffer[MAX_PATH];
+    SIZE_T LengthNeeded = 0;
+    NTSTATUS Status;
+
+    IF_ERR_GOTO(done, Status, LdrpUtf8ToUnicodeString(ImportName, &ImportNameU));
+
+    RtlInitUnicodeString(&ExtensionString, LdrpDriverProcess ? L".sys" : L".dll");
+    /* If an import name begins with \??\, we treat it as a fully-qualified NT
+     * object path. Note we do not treat, say \Device\image.dll as a fully-qualified
+     * NT object path (despite \Device being an NT object namespace), as in DOS
+     * semantics this kind of syntax means that the path is relative to the current
+     * drive, and therefore should be passed to the path resolver below to obtain
+     * its full NT path string. */
+    if (LdrpUnicodeStringHasPrefix(&ImportNameU, L"\\??\\")) {
+	Status = LdrpCopyDllNameWithExtension(&ImportNameU, &ExtensionString,
+					      FullDllName);
+	goto done;
+    }
+
+    /* For NULL DllPath we get the search path from the process parameters. */
+    RtlInitUnicodeString(&PathString, DllPath ? DllPath : LdrpDefaultPath.Buffer);
+    if (!PathString.Buffer) {
+	/* An empty list intentionally makes relative module names fail. */
+	RtlInitUnicodeString(&PathString, L"");
+    }
+    RtlInitEmptyUnicodeString(&CallerBuffer, FullPathBuffer, sizeof(FullPathBuffer));
+
+    /* Search each path entry, append the name and extension, and verify existence. */
+    Status = RtlDosSearchPath_Ustr(0, &PathString, &ImportNameU, &ExtensionString,
+				   &CallerBuffer, &DynamicString, &UsedName, NULL,
+				   &LengthNeeded);
+    if ((Status == STATUS_NO_SUCH_FILE) ||
+	(Status == STATUS_OBJECT_NAME_NOT_FOUND)) {
+	Status = STATUS_DLL_NOT_FOUND;
+    }
+    if (!NT_SUCCESS(Status)) {
+	goto done;
+    }
+
+    if (UsedName == &DynamicString) {
+	/* The RTL allocated a path too large for FullPathBuffer. Transfer ownership. */
+	*FullDllName = DynamicString;
+	DynamicString = (UNICODE_STRING){};
+    } else {
+	/* The result uses the stack buffer, so copy it to the loader heap. */
+	FullDllName->MaximumLength = UsedName->Length + sizeof(UNICODE_NULL);
+	FullDllName->Buffer = RtlAllocateHeap(LdrpHeap, 0,
+					      FullDllName->MaximumLength);
+	if (!FullDllName->Buffer) {
+	    Status = STATUS_NO_MEMORY;
+	    goto done;
+	}
+	FullDllName->Length = UsedName->Length;
+	RtlCopyMemory(FullDllName->Buffer, UsedName->Buffer, UsedName->Length);
+	FullDllName->Buffer[FullDllName->Length / sizeof(WCHAR)] = UNICODE_NULL;
+    }
+
+done:
+    if (DynamicString.Buffer) {
+	RtlFreeUnicodeString(&DynamicString);
+    }
+    if (ImportNameU.Buffer) {
+	LdrpFreeUnicodeString(ImportNameU);
+    }
+    return Status;
+}
+
+/*
+ * Load the specified import module. The import name can be a fully qualified
+ * path to the dll file, or it can be the base dll name. Relative names are
+ * resolved against DllPath, or the process default DLL path if DllPath is NULL.
+ */
+NTSTATUS LdrpLoadImportModule(IN OPTIONAL PCWSTR DllPath,
+			      IN PCSTR ImportName,
+			      OUT PLDR_DATA_TABLE_ENTRY *DataTableEntry,
+			      OUT OPTIONAL PBOOLEAN Existing)
+{
+    UNICODE_STRING FullDllName = {};
+    PCHAR FullDllPathA = NULL;
+    PCHAR BaseDllNameA = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PPEB Peb = RtlGetCurrentPeb();
+
+    DPRINT("LdrpLoadImportModule('%ws' '%s' %p %p)\n",
+	   DllPath ? DllPath : LdrpDefaultPath.Buffer, ImportName,
+	   DataTableEntry, Existing);
+
+    IF_ERR_GOTO(done, Status,
+		LdrpGetImportBaseNameUtf8(ImportName, &BaseDllNameA));
+
     /* Check if it's loaded */
-    if (LdrpCheckForLoadedDll(ImportName, DataTableEntry)) {
-	/* It's already existing in the list */
+    if (LdrpCheckForLoadedDll(BaseDllNameA, DataTableEntry)) {
 	if (Existing) {
 	    *Existing = TRUE;
 	}
@@ -451,17 +602,22 @@ NTSTATUS LdrpLoadImportModule(IN PCSTR ImportName,
 	*Existing = FALSE;
     }
 
+    IF_ERR_GOTO(done, Status,
+		LdrpResolveDllName(ImportName, DllPath, &FullDllName));
+    IF_ERR_GOTO(done, Status,
+		LdrpUnicodeStringToUtf8String(&FullDllName, &FullDllPathA));
+
     /* Map it */
-    Status = LdrpMapDll(ImportName, FullDllPath, TRUE, DataTableEntry);
+    Status = LdrpMapDll(BaseDllNameA, FullDllPathA, TRUE, DataTableEntry);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("LDR: LdrpMapDll failed with status %x for dll %s\n",
-		Status, ImportName);
+		Status, BaseDllNameA);
 	goto done;
     }
     assert(*DataTableEntry != NULL);
 
     /* Walk its import descriptor table */
-    Status = LdrpWalkImportDescriptor(*DataTableEntry);
+    Status = LdrpWalkImportDescriptor(DllPath, *DataTableEntry);
 
     if (NT_SUCCESS(Status)) {
 	if ((*DataTableEntry)->Flags & LDRP_IMAGE_NOT_AT_BASE) {
@@ -483,10 +639,15 @@ NTSTATUS LdrpLoadImportModule(IN PCSTR ImportName,
     }
 
 done:
-    if (!GotExtension) {
-	RtlFreeHeap(LdrpHeap, 0, (PVOID)ImportName);
+    if (BaseDllNameA) {
+	RtlFreeHeap(LdrpHeap, 0, BaseDllNameA);
     }
-
+    if (FullDllPathA) {
+	RtlFreeHeap(LdrpHeap, 0, FullDllPathA);
+    }
+    if (FullDllName.Buffer) {
+	LdrpFreeUnicodeString(FullDllName);
+    }
     return Status;
 }
 
@@ -494,11 +655,12 @@ done:
  * Load the given dll and increase the load count in its loader database
  * entry (unless the entry is locked).
  */
-NTSTATUS LdrpLoadDll(IN PCSTR DllName,
+NTSTATUS LdrpLoadDll(IN OPTIONAL PCWSTR DllPath,
+		     IN PCSTR DllName,
 		     OUT PVOID *BaseAddress)
 {
     PLDR_DATA_TABLE_ENTRY DataTableEntry = NULL;
-    RET_ERR(LdrpLoadImportModule(DllName, &DataTableEntry, NULL));
+    RET_ERR(LdrpLoadImportModule(DllPath, DllName, &DataTableEntry, NULL));
     assert(DataTableEntry != NULL);
     if (DataTableEntry->LoadCount != 0xFFFF) {
 	DataTableEntry->LoadCount++;
