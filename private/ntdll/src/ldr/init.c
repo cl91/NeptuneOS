@@ -16,6 +16,7 @@ BOOLEAN LdrpInLdrInit = TRUE;
 BOOLEAN LdrpShutdownInProgress;
 BOOLEAN LdrpDriverProcess;
 HANDLE LdrpShutdownThreadId;
+UNICODE_STRING LdrpDefaultPath;
 
 LIST_ENTRY LdrpHashTable[LDRP_HASH_TABLE_ENTRIES];
 PLDR_DATA_TABLE_ENTRY LdrpImageEntry;
@@ -634,6 +635,34 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
 	}
     }
 
+    /* Set up the default DLL search path. Processes created by the session manager
+     * or by the Executive may not have one, so fall back to the system root. */
+    if (Peb->ProcessParameters->DllPath.Length &&
+	Peb->ProcessParameters->DllPath.Buffer) {
+	LdrpDefaultPath = Peb->ProcessParameters->DllPath;
+    } else {
+	UNICODE_STRING DefaultPath;
+	RtlInitUnicodeString(&DefaultPath, SharedUserData->NtSystemRoot);
+	if (!Peb->ProcessParameters->DllPath.Buffer ||
+	    Peb->ProcessParameters->DllPath.MaximumLength <
+		(DefaultPath.Length + sizeof(UNICODE_NULL))) {
+	    Peb->ProcessParameters->DllPath.Buffer =
+		RtlAllocateHeap(LdrpHeap, 0,
+				DefaultPath.Length + sizeof(UNICODE_NULL));
+	    if (!Peb->ProcessParameters->DllPath.Buffer) {
+		return STATUS_NO_MEMORY;
+	    }
+	    Peb->ProcessParameters->DllPath.MaximumLength =
+		DefaultPath.Length + sizeof(UNICODE_NULL);
+	}
+	RtlCopyMemory(Peb->ProcessParameters->DllPath.Buffer,
+		      DefaultPath.Buffer, DefaultPath.Length);
+	Peb->ProcessParameters->DllPath.Length = DefaultPath.Length;
+	Peb->ProcessParameters->DllPath.Buffer[DefaultPath.Length / sizeof(WCHAR)] =
+	    UNICODE_NULL;
+	LdrpDefaultPath = Peb->ProcessParameters->DllPath;
+    }
+
     /* If the the process parameters did not specify a current directory, use the
      * system root. */
     if (!Peb->ProcessParameters->CurrentDirectory.DosPath.Buffer) {
@@ -713,7 +742,8 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
     /* If we are a driver process, load the wdm.dll first */
     if (InitInfo->DriverProcess) {
 	PLDR_DATA_TABLE_ENTRY WdmDllEntry = NULL;
-	RET_ERR(LdrpLoadImportModule("wdm.dll", &WdmDllEntry, NULL));
+	RET_ERR(LdrpLoadImportModule(LdrpDefaultPath.Buffer, "wdm.dll",
+				     &WdmDllEntry, NULL));
 	assert(WdmDllEntry);
 	WdmDllEntry->LoadCount++;
 	InsertTailList(&Peb->LdrData->InInitializationOrderModuleList,
@@ -723,7 +753,7 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
     /* Walk the import table of the image and load all dependent DLLs, performing
      * relocation if necessary. This is recursive until all dependent DLLs are
      * loaded, including all the indirect dependencies. */
-    RET_ERR(LdrpWalkImportDescriptor(LdrpImageEntry));
+    RET_ERR(LdrpWalkImportDescriptor(LdrpDefaultPath.Buffer, LdrpImageEntry));
 
     /* Check if the image itself needs relocation (usually not) and do the
      * relocation if needed. */

@@ -16,6 +16,7 @@ extern BOOLEAN LdrpShutdownInProgress;
 extern PVOID LdrpHeap;
 extern RTL_CRITICAL_SECTION LdrpLoaderLock;
 extern PLDR_DATA_TABLE_ENTRY LdrpImageEntry;
+extern UNICODE_STRING LdrpDefaultPath;
 
 static inline NTSTATUS LdrpUtf8ToUnicodeString(IN PCSTR String,
 					       OUT PUNICODE_STRING UnicodeString)
@@ -26,6 +27,12 @@ static inline NTSTATUS LdrpUtf8ToUnicodeString(IN PCSTR String,
 static inline VOID LdrpFreeUnicodeString(IN UNICODE_STRING String)
 {
     return RtlpFreeUnicodeString(LdrpHeap, String);
+}
+
+static inline NTSTATUS LdrpUnicodeStringToUtf8String(IN PCUNICODE_STRING String,
+						     OUT PCHAR *Utf8String)
+{
+    return RtlpUnicodeStringToUtf8String(LdrpHeap, String, Utf8String);
 }
 
 /* Scan the FullDllName and find the base file name. */
@@ -55,10 +62,12 @@ BOOLEAN LdrpCheckForLoadedDll(IN PCSTR DllName,
 			      OUT OPTIONAL PLDR_DATA_TABLE_ENTRY *LdrEntry);
 BOOLEAN LdrpCheckForLoadedDllHandle(IN PVOID Base,
 				    OUT PLDR_DATA_TABLE_ENTRY *LdrEntry);
-NTSTATUS LdrpLoadImportModule(IN PCSTR ImportName,
+NTSTATUS LdrpLoadImportModule(IN OPTIONAL PCWSTR DllPath,
+			      IN PCSTR ImportName,
 			      OUT PLDR_DATA_TABLE_ENTRY *DataTableEntry,
 			      OUT OPTIONAL PBOOLEAN Existing);
-NTSTATUS LdrpLoadDll(IN PCSTR DllName,
+NTSTATUS LdrpLoadDll(IN OPTIONAL PCWSTR DllPath,
+		     IN PCSTR DllName,
 		     OUT PVOID *BaseAddress);
 
 /* pe.c */
@@ -73,7 +82,8 @@ ULONG LdrpRelocateImageWithBias(IN PVOID BaseAddress,
 				IN ULONG Success,
 				IN ULONG Conflict,
 				IN ULONG Invalid);
-NTSTATUS LdrpWalkImportDescriptor(IN PLDR_DATA_TABLE_ENTRY LdrEntry);
+NTSTATUS LdrpWalkImportDescriptor(IN OPTIONAL PCWSTR DllPath,
+				  IN PLDR_DATA_TABLE_ENTRY LdrEntry);
 PVOID LdrpFetchAddressOfEntryPoint(IN PVOID ImageBase);
 
 /* ../rtl/actctx.c */

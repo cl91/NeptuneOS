@@ -527,7 +527,7 @@ NTAPI NTSTATUS LdrLoadDll(IN OPTIONAL PWSTR SearchPath,
 
     __try {
 	/* Load the DLL */
-	Status = LdrpLoadDll(DllNameA.Buffer, BaseAddress);
+	Status = LdrpLoadDll(SearchPath, DllNameA.Buffer, BaseAddress);
 	if (NT_SUCCESS(Status)) {
 	    Status = STATUS_SUCCESS;
 	} else if ((Status != STATUS_NO_SUCH_FILE) && (Status != STATUS_DLL_NOT_FOUND) &&
