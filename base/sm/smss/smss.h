@@ -1,9 +1,13 @@
 #include <nt.h>
 #include <ntddkbd.h>
+#include <mountmgr.h>
 #include <assert.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdio.h>
+
+#define SM_BOOT_DRIVE_MAX_LENGTH	3
+#define SM_SYSTEM_ROOT_MAX_LENGTH	260
 
 #define DbgTrace(...) { DbgPrint("SMSS %s:  ", __func__); DbgPrint(__VA_ARGS__); }
 
@@ -74,6 +78,13 @@ NTSTATUS SmSetRegKeyValueW(IN HANDLE KeyHandle,
 			   IN PVOID Data,
 			   IN ULONG DataSize);
 NTSTATUS SmInitRegistry();
+
+/* boot.c */
+NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints,
+			    OUT PWSTR BootDrive,
+			    IN ULONG BootDriveLength,
+			    OUT PWSTR SystemRoot,
+			    IN ULONG SystemRootLength);
 
 /* hw.c */
 NTSTATUS SmInitHardwareDatabase();

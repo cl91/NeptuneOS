@@ -117,11 +117,12 @@ static VOID SmGetKeyboardInput(IN HANDLE Keyboard,
     }
 }
 
-static VOID SmMountDrives()
+static NTSTATUS SmMountDrives(OUT PMOUNTMGR_MOUNT_POINTS MountPoints,
+			      IN ULONG BufferLength)
 {
     NTSTATUS Status = SmLoadDriver("mountmgr");
     if (!NT_SUCCESS(Status)) {
-	return;
+	return Status;
     }
     SmPrint("Mounting drives...\n");
     UNICODE_STRING MountmgrDevice = RTL_CONSTANT_STRING(MOUNTMGR_DEVICE_NAME);
@@ -135,7 +136,7 @@ static VOID SmMountDrives()
 			FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to open mount manager device. Error = 0x%x\n", Status);
-	return;
+	return Status;
     }
 
     Status = NtDeviceIoControlFile(MountmgrHandle,
@@ -144,43 +145,49 @@ static VOID SmMountDrives()
 				   NULL, 0, NULL, 0);
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to assign drive letters. Error = 0x%x\n", Status);
-	return;
+	goto out;
     }
 
-    BYTE Buffer[64 * 1024];    // 64 KB enough for typical systems
-    RtlZeroMemory(Buffer, sizeof(Buffer));
+    RtlZeroMemory(MountPoints, BufferLength);
 
     Status = NtDeviceIoControlFile(MountmgrHandle,
 				   NULL, NULL, NULL,
 				   &IoStatus,
 				   IOCTL_MOUNTMGR_QUERY_POINTS,
-				   Buffer, sizeof(Buffer),
-				   Buffer, sizeof(Buffer));
+				   MountPoints, BufferLength,
+				   MountPoints, BufferLength);
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to query mount points. Error = 0x%x\n", Status);
-	return;
+	goto out;
     }
 
-    PMOUNTMGR_MOUNT_POINTS Mountpoints = (PMOUNTMGR_MOUNT_POINTS)Buffer;
-    if (!Mountpoints->NumberOfMountPoints) {
+    if (!MountPoints->NumberOfMountPoints) {
 	SmPrint("No drives mounted.\n");
-	return;
+	Status = STATUS_NOT_FOUND;
+	goto out;
     }
 
-    for (ULONG i = 0; i < Mountpoints->NumberOfMountPoints; i++) {
-	PMOUNTMGR_MOUNT_POINT Mountpoint = &Mountpoints->MountPoints[i];
+    for (ULONG i = 0; i < MountPoints->NumberOfMountPoints; i++) {
+	PMOUNTMGR_MOUNT_POINT Mountpoint = &MountPoints->MountPoints[i];
 	UNICODE_STRING SymbolicLink = {
-	    .Buffer = (PUSHORT)&Buffer[Mountpoint->SymbolicLinkNameOffset],
+	    .Buffer = (PWSTR)((PCHAR)MountPoints +
+			      Mountpoint->SymbolicLinkNameOffset),
 	    .Length = Mountpoint->SymbolicLinkNameLength,
 	    .MaximumLength = Mountpoint->SymbolicLinkNameLength
 	};
 	UNICODE_STRING DeviceName = {
-	    .Buffer = (PUSHORT)&Buffer[Mountpoint->DeviceNameOffset],
+	    .Buffer = (PWSTR)((PCHAR)MountPoints +
+			      Mountpoint->DeviceNameOffset),
 	    .Length = Mountpoint->DeviceNameLength,
 	    .MaximumLength = Mountpoint->DeviceNameLength
 	};
 	SmPrint("Mounted %wZ on %wZ\n", &DeviceName, &SymbolicLink);
     }
+    Status = STATUS_SUCCESS;
+
+out:
+    NtClose(MountmgrHandle);
+    return Status;
 }
 
 NTSTATUS SmStartCommandPrompt()
@@ -265,12 +272,39 @@ static VOID SmCreateDosDevicesSymlink(IN PWSTR SymbolicLinkName)
 
 NTAPI VOID NtProcessStartup(PPEB Peb)
 {
+    ULONGLONG MountPointsBuffer[64 * 1024 / sizeof(ULONGLONG)];
+    PMOUNTMGR_MOUNT_POINTS MountPoints = (PVOID)MountPointsBuffer;
+    WCHAR BootDrive[SM_BOOT_DRIVE_MAX_LENGTH];
+    WCHAR SystemRoot[SM_SYSTEM_ROOT_MAX_LENGTH];
+    NTSTATUS Status;
+
     SmPrint("%s\n", SMSS_BANNER);
     SmCreateDosDevicesSymlink(L"\\DosDevices");
     SmCreateDosDevicesSymlink(L"\\GLOBAL??");
     SmInitRegistry();
     SmInitHardwareDatabase();
-    SmMountDrives();
+    Status = SmMountDrives(MountPoints, sizeof(MountPointsBuffer));
+    if (!NT_SUCCESS(Status)) {
+	goto ntcmd;
+    }
+
+    Status = SmSearchSystemRoot(MountPoints, BootDrive, ARRAYSIZE(BootDrive),
+				SystemRoot, ARRAYSIZE(SystemRoot));
+    if (NT_SUCCESS(Status)) {
+	UNICODE_STRING BootDriveString;
+	UNICODE_STRING SystemRootString;
+
+	RtlInitUnicodeString(&BootDriveString, BootDrive);
+	RtlInitUnicodeString(&SystemRootString, SystemRoot);
+	SmPrint("Found boot.ini on drive %wZ. System root is %wZ\n",
+		&BootDriveString, &SystemRootString);
+    } else if (Status == STATUS_NOT_FOUND) {
+	SmPrint("No valid boot.ini found on mounted drives.\n");
+    } else {
+	SmPrint("Failed to search for boot.ini. Error = 0x%x\n", Status);
+    }
+
+ntcmd:
     SmPrint("\n");
 
     while (TRUE) {
