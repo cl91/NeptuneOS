@@ -25,14 +25,6 @@ fi
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
 
-if [[ ${BUILD_TYPE} == Release ]]; then
-    KERNEL=kernel
-    NTOS=ntos
-else
-    KERNEL=kernel-stripped
-    NTOS=ntos-stripped
-fi
-
 cd "$(dirname "$0")"
 cd $BUILDDIR
 mkdir -p hdd
@@ -64,11 +56,6 @@ cat <<EOF >> $SYSLINUXCFG
     APPEND kernel --- ntos
 EOF
 
-KERNELGZ=hdd/kernel.gz
-NTOSGZ=hdd/ntos.gz
-gzip -c images/$KERNEL > $KERNELGZ
-gzip -c images/$NTOS > $NTOSGZ
-
 IMG="disk.img"
 SIZE_MB=300
 
@@ -87,18 +74,15 @@ mformat -i "${IMG}@@${PART_OFFSET}" -T $PART_SECTORS -F ::
 dd if="$SYSLINUX_FILES/mbr.bin" of="$IMG" conv=notrunc
 syslinux -t $PART_OFFSET --install "$IMG"
 
-OS_FILE_LIST="$SYSLINUX_FILES/mboot.c32 $SYSLINUX_FILES/menu.c32
-$SYSLINUX_FILES/libutil.c32 $SYSLINUX_FILES/libcom32.c32
-base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
-win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
-win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll
-win32/console/cmd/cmd.exe"
+SYSLINUX_FILE_LIST="$SYSLINUX_FILES/mboot.c32 $SYSLINUX_FILES/menu.c32
+$SYSLINUX_FILES/libutil.c32 $SYSLINUX_FILES/libcom32.c32"
 
-mcopy -i "${IMG}@@${PART_OFFSET}" $KERNELGZ ::kernel
-mcopy -i "${IMG}@@${PART_OFFSET}" $NTOSGZ ::ntos
+mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/kernel.gz ::kernel
+mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/ntos.gz ::ntos
 mcopy -i "${IMG}@@${PART_OFFSET}" $SYSLINUXCFG ::syslinux.cfg
-for i in $OS_FILE_LIST; do
+for i in $SYSLINUX_FILE_LIST; do
     mcopy -i "${IMG}@@${PART_OFFSET}" $i ::
 done
+mcopy -s -i "${IMG}@@${PART_OFFSET}" rootfs/NeptuneOS ::/
 
 echo "Done: $IMG created"
