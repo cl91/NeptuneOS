@@ -77,6 +77,7 @@ syslinux -t $PART_OFFSET --install "$IMG"
 SYSLINUX_FILE_LIST="$SYSLINUX_FILES/mboot.c32 $SYSLINUX_FILES/menu.c32
 $SYSLINUX_FILES/libutil.c32 $SYSLINUX_FILES/libcom32.c32"
 
+mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/boot.ini ::
 mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/kernel.gz ::kernel
 mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/ntos.gz ::ntos
 mcopy -i "${IMG}@@${PART_OFFSET}" $SYSLINUXCFG ::syslinux.cfg

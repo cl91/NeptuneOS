@@ -553,13 +553,14 @@ SystemRoot=\NeptuneOS
 EOF
 
 OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
-win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
-win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll
-win32/console/cmd/cmd.exe"
+base/sm/smlib/smdll.dll win32/base/client/kernel32/kernel32.dll
+win32/base/server/basesrv/basesrv.dll win32/console/condrv/condrv.sys
+ win32/console/conhost/conhost.dll win32/console/cmd/cmd.exe"
 for i in $OS_FILE_LIST; do
-    mkdir -p "rootfs/NeptuneOS/$(dirname "$i")" || build_failed
-    cp "$i" "rootfs/NeptuneOS/$i" || build_failed
+    mkdir -p "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')" || build_failed
+    cp "$i" "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')/" || build_failed
 done
+echo "Done."
 
 if (( $BUILD_FAILED )); then
     echo

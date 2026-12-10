@@ -33,6 +33,7 @@ cat <<EOF >> iso/boot/grub/grub.cfg
 }
 EOF
 grub-mkrescue -o boot.iso -graft-points iso/ \
+    "/boot.ini=$PWD/rootfs/boot.ini" \
     "/kernel.gz=$PWD/rootfs/kernel.gz" \
     "/ntos.gz=$PWD/rootfs/ntos.gz" \
     "/NeptuneOS=$PWD/rootfs/NeptuneOS"
@@ -73,6 +74,7 @@ mmd -i "${IMG}@@${PART_OFFSET}" ::/EFI
 mmd -i "${IMG}@@${PART_OFFSET}" ::/EFI/BOOT
 
 mcopy -i "${IMG}@@${PART_OFFSET}" BOOTX64.EFI ::/EFI/BOOT/
+mcopy -i "${IMG}@@${PART_OFFSET}" rootfs/boot.ini ::
 mcopy -s -i "${IMG}@@${PART_OFFSET}" rootfs/NeptuneOS ::/
 
 rm BOOTX64.EFI
