@@ -68,7 +68,6 @@ PLATFORM=${PLATFORM:=$DEFAULT_PLATFORM}
 I18N_LANG=${I18N_LANG:=$DEFAULT_LANGUAGE}
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 function build_failed
 {
@@ -89,7 +88,7 @@ echo "####################################################"
 cd "$(dirname "$0")"
 RTLIB=$(echo ${PWD}/compiler-rt/libclang_rt.builtins-${RTLIB_ARCH}.a)
 
-mkdir -p $BUILDDIR/{host,ntos,pe_inc,ntdll,wdm,ntpsx,base,drivers/linux/{build,install},win32,posix/{psxdll,psxss},initcpio,ndk_lib,ddk_lib,$IMAGEDIR}
+mkdir -p $BUILDDIR/{host,ntos,pe_inc,ntdll,wdm,ntpsx,base,drivers/linux/{build,install},win32,posix/{psxdll,psxss},initcpio,ndk_lib,ddk_lib,images}
 
 cd $BUILDDIR
 PE_INC=$(echo ${PWD}/pe_inc)
@@ -452,7 +451,7 @@ fi
 echo
 echo "---- Linking NTOS image ----"
 echo
-cd ../$IMAGEDIR
+cd ../images
 cp ../ntos/kernel-$SEL4_ARCH-$PLATFORM kernel || build_failed
 if [[ ${BUILD_TYPE} == Release ]]; then
     LLD_OPTIONS="--gc-sections -O 3"
@@ -508,13 +507,13 @@ if [[ ${ARCH} == "arm64" ]]; then
 	  -DPLATFORM=${PLATFORM} \
 	  -DKernelDTBPath=$PWD/../ntos/kernel/kernel.dtb \
 	  -DHARDWARE_GEN_PATH=$PWD/../../sel4/tools/hardware_gen.py \
-	  -DKERNEL_IMAGE=$PWD/../$IMAGEDIR/kernel \
-	  -DNTOS_IMAGE=$PWD/../$IMAGEDIR/ntos \
+	  -DKERNEL_IMAGE=$PWD/../images/kernel \
+	  -DNTOS_IMAGE=$PWD/../images/ntos \
 	  -DKERNEL_GEN_CONFIG_DIR=$PWD/../ntos/kernel/gen_config \
 	  -DCMAKE_EXPORT_COMPILE_COMMANDS=1 \
 	  -G Ninja ../../tools/elfloader || build_failed
     ninja bootimg || build_failed
-    cp elfloader-bin ../$IMAGEDIR/bootimg-$SEL4_ARCH-$PLATFORM-${BUILD_TYPE,,}
+    cp elfloader-bin ../images/bootimg-$SEL4_ARCH-$PLATFORM-${BUILD_TYPE,,}
     if [[ $? == 0 ]]; then
 	echo "Success."
     else
@@ -533,6 +532,34 @@ if [[ $(which jq) ]]; then
 else
     echo "You'll need to install jq (https://jqlang.github.io/jq)."
 fi
+
+echo
+echo "---- Preparing root filesystem ----"
+echo
+rm -rf rootfs
+mkdir -p rootfs/NeptuneOS
+if [[ ${BUILD_TYPE} == Release ]]; then
+    KERNEL=kernel
+    NTOS=ntos
+else
+    KERNEL=kernel-stripped
+    NTOS=ntos-stripped
+fi
+gzip -c images/$KERNEL > rootfs/kernel.gz || build_failed
+gzip -c images/$NTOS > rootfs/ntos.gz || build_failed
+cat <<'EOF' > rootfs/boot.ini
+[NeptuneOS]
+SystemRoot=\NeptuneOS
+EOF
+
+OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
+win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
+win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll
+win32/console/cmd/cmd.exe"
+for i in $OS_FILE_LIST; do
+    mkdir -p "rootfs/NeptuneOS/$(dirname "$i")" || build_failed
+    cp "$i" "rootfs/NeptuneOS/$i" || build_failed
+done
 
 if (( $BUILD_FAILED )); then
     echo

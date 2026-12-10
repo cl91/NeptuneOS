@@ -36,7 +36,6 @@ for var in "$@"; do
 done
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 cd "$(dirname "$0")"
 
@@ -96,7 +95,7 @@ else
 fi
 
 if [[ $BOOT_TYPE == "direct" ]]; then
-    BOOTMEDIA="-kernel $BUILDDIR/$IMAGEDIR/kernel -initrd $BUILDDIR/$IMAGEDIR/ntos"
+    BOOTMEDIA="-kernel $BUILDDIR/images/kernel -initrd $BUILDDIR/images/ntos"
 elif [[ $BOOT_TYPE == "floppy" ]]; then
     BOOTMEDIA="-fda $BUILDDIR/floppy.img"
 elif [[ $BOOT_TYPE == "iso" ]]; then

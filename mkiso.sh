@@ -22,13 +22,12 @@ else
 fi
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 cd "$(dirname "$0")"
 cd $BUILDDIR
 mkdir -p iso/boot/grub
-gzip -c $IMAGEDIR/$KERNEL > iso/kernel.gz
-gzip -c $IMAGEDIR/$NTOS > iso/ntos.gz
+gzip -c images/$KERNEL > iso/kernel.gz
+gzip -c images/$NTOS > iso/ntos.gz
 echo "set timeout=2" > iso/boot/grub/grub.cfg
 echo "menuentry 'Neptune OS $ARCH ($BUILD_TYPE Build)' --class fedora --class gnu-linux --class gnu --class os {" >> iso/boot/grub/grub.cfg
 cat <<EOF >> iso/boot/grub/grub.cfg

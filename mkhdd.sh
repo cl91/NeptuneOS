@@ -24,7 +24,6 @@ if [[ $1 == "amd64" || $2 == "amd64" ]]; then
 fi
 
 BUILDDIR="build-$ARCH-${BUILD_TYPE,,}"
-IMAGEDIR="images-$ARCH-${BUILD_TYPE,,}"
 
 if [[ ${BUILD_TYPE} == Release ]]; then
     KERNEL=kernel
@@ -67,8 +66,8 @@ EOF
 
 KERNELGZ=hdd/kernel.gz
 NTOSGZ=hdd/ntos.gz
-gzip -c $IMAGEDIR/$KERNEL > $KERNELGZ
-gzip -c $IMAGEDIR/$NTOS > $NTOSGZ
+gzip -c images/$KERNEL > $KERNELGZ
+gzip -c images/$NTOS > $NTOSGZ
 
 IMG="disk.img"
 SIZE_MB=300
