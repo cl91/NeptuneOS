@@ -559,14 +559,42 @@ for i in $OS_FILE_LIST; do
     cp "$i" "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')/" || build_failed
 done
 
-FW_COPY_LIST='rtl_nic/rtl8168* radeon/CAICOS_* radeon/BTC_rlc.bin amdgpu/oland*
-amdgpu/polaris* amdgpu/si58_mc.bin'
+FW_COPY_LIST='rtl_nic radeon amdgpu'
 mkdir rootfs/NeptuneOS/firmware
 for i in ${FW_COPY_LIST}; do
-    for j in $(ls ../drivers/linux-firmware/$i); do
-	cp $j rootfs/NeptuneOS/firmware/ || build_failed
-    done
+    cp -r ../drivers/linux-firmware/$i rootfs/NeptuneOS/firmware/ || build_failed
 done
+
+# Some firmware files differ only by case. Rename the lowercase variant so
+# the rootfs can be placed on case-insensitive filesystems.
+declare -A FirmwareFileCounts
+while IFS= read -r -d '' FirmwareFile; do
+    FirmwareFileKey=${FirmwareFile,,}
+    (( ++FirmwareFileCounts[$FirmwareFileKey] ))
+done < <(find rootfs/NeptuneOS/firmware -type f -print0)
+
+for FirmwareFileKey in "${!FirmwareFileCounts[@]}"; do
+    if (( FirmwareFileCounts[$FirmwareFileKey] > 2 )); then
+	echo "More than two firmware files share the case-insensitive name ${FirmwareFileKey}."
+	build_failed
+    fi
+done
+
+while IFS= read -r -d '' FirmwareFile; do
+    FirmwareFileKey=${FirmwareFile,,}
+    FirmwareFileName=${FirmwareFile##*/}
+    FirmwareFileLowerName=${FirmwareFileName,,}
+    if (( FirmwareFileCounts[$FirmwareFileKey] == 2 )) &&
+       [[ $FirmwareFileName == "$FirmwareFileLowerName" ]]; then
+	FirmwareFileDir=${FirmwareFile%/*}
+	FirmwareFileTarget=$FirmwareFileDir/_$FirmwareFileName
+	if [[ -e $FirmwareFileTarget ]]; then
+	    echo "Cannot rename ${FirmwareFile}: ${FirmwareFileTarget} already exists."
+	    build_failed
+	fi
+	mv -- "$FirmwareFile" "$FirmwareFileTarget" || build_failed
+    fi
+done < <(find rootfs/NeptuneOS/firmware -type f -print0)
 
 cp -r $LNX_MODDIR/kernel rootfs/NeptuneOS/drivers/lnxdrv || build_failed
 
