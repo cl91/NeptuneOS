@@ -274,7 +274,7 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
 {
     ULONGLONG MountPointsBuffer[64 * 1024 / sizeof(ULONGLONG)];
     PMOUNTMGR_MOUNT_POINTS MountPoints = (PVOID)MountPointsBuffer;
-    WCHAR BootDrive[SM_BOOT_DRIVE_MAX_LENGTH];
+    CHAR BootDrive = '\0';
     WCHAR SystemRoot[SM_SYSTEM_ROOT_MAX_LENGTH];
     NTSTATUS Status;
 
@@ -288,21 +288,23 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
 	goto ntcmd;
     }
 
-    Status = SmSearchSystemRoot(MountPoints, BootDrive, ARRAYSIZE(BootDrive),
-				SystemRoot, ARRAYSIZE(SystemRoot));
+    Status = SmSearchSystemRoot(MountPoints, &BootDrive, SystemRoot,
+				ARRAYSIZE(SystemRoot));
     if (NT_SUCCESS(Status)) {
-	UNICODE_STRING BootDriveString;
 	UNICODE_STRING SystemRootString;
 
-	RtlInitUnicodeString(&BootDriveString, BootDrive);
 	RtlInitUnicodeString(&SystemRootString, SystemRoot);
-	SmPrint("Found boot.ini on drive %wZ. System root is %wZ\n",
-		&BootDriveString, &SystemRootString);
+	SmPrint("Found boot.ini on drive %c. System root is %wZ\n",
+		BootDrive, &SystemRootString);
     } else if (Status == STATUS_NOT_FOUND) {
 	SmPrint("No valid boot.ini found on mounted drives.\n");
+	goto ntcmd;
     } else {
 	SmPrint("Failed to search for boot.ini. Error = 0x%x\n", Status);
+	goto ntcmd;
     }
+
+    /* Ask the NT Executive to switch to the newly found system root. */
 
 ntcmd:
     SmPrint("\n");

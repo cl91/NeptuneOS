@@ -81,8 +81,7 @@ NTSTATUS SmInitRegistry();
 
 /* boot.c */
 NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints,
-			    OUT PWSTR BootDrive,
-			    IN ULONG BootDriveLength,
+			    OUT PCHAR BootDrive,
 			    OUT PWSTR SystemRoot,
 			    IN ULONG SystemRootLength);
 

@@ -202,9 +202,8 @@ out:
     return Status;
 }
 
-NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints, OUT PWSTR BootDrive,
-			    IN ULONG BootDriveLength, OUT PWSTR SystemRoot,
-			    IN ULONG SystemRootLength)
+NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints, OUT PCHAR BootDrive,
+			    OUT PWSTR SystemRoot, IN ULONG SystemRootLength)
 {
     WCHAR BootIniPath[64];
     WCHAR ParsedSystemRoot[SM_SYSTEM_ROOT_MAX_LENGTH];
@@ -212,11 +211,11 @@ NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints, OUT PWSTR Boo
     if (!MountPoints || !BootDrive || !SystemRoot) {
 	return STATUS_INVALID_PARAMETER;
     }
-    if (BootDriveLength < SM_BOOT_DRIVE_MAX_LENGTH || SystemRootLength < 2) {
+    if (SystemRootLength < 2) {
 	return STATUS_BUFFER_TOO_SMALL;
     }
 
-    BootDrive[0] = UNICODE_NULL;
+    *BootDrive = UNICODE_NULL;
     SystemRoot[0] = UNICODE_NULL;
 
     for (ULONG i = 0; i < MountPoints->NumberOfMountPoints; i++) {
@@ -254,9 +253,7 @@ NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints, OUT PWSTR Boo
 	if (wcslen(ParsedSystemRoot) + 1 > SystemRootLength) {
 	    return STATUS_BUFFER_TOO_SMALL;
 	}
-	BootDrive[0] = SymbolicLink.Buffer[12];
-	BootDrive[1] = L':';
-	BootDrive[2] = UNICODE_NULL;
+	*BootDrive = SymbolicLink.Buffer[12];
 	RtlCopyMemory(SystemRoot, ParsedSystemRoot,
 		      (wcslen(ParsedSystemRoot) + 1) * sizeof(WCHAR));
 	return STATUS_SUCCESS;

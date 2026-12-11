@@ -39,7 +39,9 @@ grub-mkrescue -o boot.iso -graft-points iso/ \
     "/NeptuneOS=$PWD/rootfs/NeptuneOS"
 
 IMG="efi_disk.img"
-SIZE_MB=300
+SPARE_MB=128
+ROOTFS_KB=$(du -sk rootfs | cut -f1)
+SIZE_MB=$(((ROOTFS_KB + 1023) / 1024 + SPARE_MB))
 
 # 1. Create raw disk image
 dd if=/dev/zero of="$IMG" bs=1M count=$SIZE_MB status=progress
