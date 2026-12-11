@@ -389,23 +389,21 @@ echo "---- Building INITCPIO ----"
 echo
 cd ../../initcpio
 PE_COPY_LIST='ntdll/ntdll.dll wdm/wdm.dll'
-BASE_COPY_LIST='sm/smlib/smdll.dll sm/smss/smss.exe ntcmd/ntcmd.exe'
-DRIVER_COPY_LIST='base/null/null.sys base/beep/beep.sys base/pnp/pnp.sys
-base/mem/mem.sys base/pvpanic/pvpanic.sys
-bus/acpi/acpi.sys bus/pci/pci.sys input/kbdclass/kbdclass.sys
-storage/class/classpnp/classpnp.sys storage/class/disk/disk.sys
-storage/partmgr/partmgr.sys storage/mountmgr/mountmgr.sys
+BASE_COPY_LIST='sm/smss/smss.exe ntcmd/ntcmd.exe'
+DRIVER_COPY_LIST='base/pnp/pnp.sys bus/acpi/acpi.sys bus/pci/pci.sys
+input/kbdclass/kbdclass.sys storage/class/classpnp/classpnp.sys
+storage/class/disk/disk.sys storage/partmgr/partmgr.sys storage/mountmgr/mountmgr.sys
 storage/port/storport/storport.sys storage/miniport/storahci/storahci.sys
 storage/miniport/stornvme/stornvme.sys filesystems/fatfs/fatfs.sys
-usb/usbhci/usbhci.sys net/ethernet/ethernet.sys video/videoprt/videoprt.sys
-video/intelgpu/intelgpu.sys video/amdgpu/amdgpu.sys video/nvgpu/nvgpu.sys
-video/virtio_gpu/virtio_gpu.sys lib/lnxdrv/lnxdrv.sys linux/build/lnxdrv.elf'
-FW_COPY_LIST='rtl_nic/rtl8168* radeon/CAICOS_* radeon/BTC_rlc.bin amdgpu/oland*
-amdgpu/polaris* amdgpu/si58_mc.bin'
+usb/usbhci/usbhci.sys lib/lnxdrv/lnxdrv.sys linux/build/lnxdrv.elf'
+BOOT_FW_COPY_LIST=''
 if [[ "${ARCH}" == "i386" || "${ARCH}" == "amd64" ]]; then
     DRIVER_COPY_LIST+=' input/i8042prt/i8042prt.sys storage/fdc/fdc.sys'
 fi
-LNXDRV_COPY_LIST='modules.alias modules.dep'
+BOOT_LNXDRV_COPY_LIST='modules.alias modules.dep
+kernel/drivers/usb/common/usb-common.ko kernel/drivers/usb/core/usbcore.ko
+kernel/drivers/usb/host/xhci-hcd.ko kernel/drivers/usb/host/xhci-pci.ko
+kernel/drivers/usb/host/ehci-hcd.ko kernel/drivers/usb/host/ehci-pci.ko'
 for i in ${PE_COPY_LIST}; do
     cp ../$i . || build_failed
 done
@@ -415,13 +413,10 @@ done
 for i in ${DRIVER_COPY_LIST}; do
     cp ../drivers/$i . || build_failed
 done
-for i in ${LNXDRV_COPY_LIST}; do
+for i in ${BOOT_LNXDRV_COPY_LIST}; do
     cp $LNX_MODDIR/$i . || build_failed
 done
-for i in $(find $LNX_MODDIR -name "*.ko"); do
-    cp $i . || build_failed
-done
-for i in ${FW_COPY_LIST}; do
+for i in ${BOOT_FW_COPY_LIST}; do
     for j in $(ls ../../drivers/linux-firmware/$i); do
 	cp $j . || build_failed
     done
@@ -434,9 +429,8 @@ $STRIP --strip-debug lnxdrv.elf *.ko
 { for i in ${PE_COPY_LIST}; do echo $(basename $i); done } > image-list
 { for i in ${BASE_COPY_LIST}; do echo $(basename $i); done } >> image-list
 { for i in ${DRIVER_COPY_LIST}; do echo $(basename $i); done } >> image-list
-{ for i in ${LNXDRV_COPY_LIST}; do echo $(basename $i); done } >> image-list
-{ for i in $(find $LNX_MODDIR -name "*.ko"); do echo $(basename $i); done } >> image-list
-{ for i in ${FW_COPY_LIST}; do for j in $(ls ../../drivers/linux-firmware/$i); do echo $(basename $j); done; done } >> image-list
+{ for i in ${BOOT_LNXDRV_COPY_LIST}; do echo $(basename $i); done } >> image-list
+{ for i in ${BOOT_FW_COPY_LIST}; do for j in $(ls ../../drivers/linux-firmware/$i); do echo $(basename $j); done; done } >> image-list
 cpio -H newc -o < image-list > initcpio || build_failed
 llvm-objcopy -I binary -O ${OUTPUT_TARGET} \
 	--rename-section .data=initcpio,CONTENTS,ALLOC,LOAD,READONLY,DATA \
@@ -553,13 +547,29 @@ SystemRoot=\NeptuneOS
 EOF
 
 OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
-base/sm/smlib/smdll.dll win32/base/client/kernel32/kernel32.dll
-win32/base/server/basesrv/basesrv.dll win32/console/condrv/condrv.sys
- win32/console/conhost/conhost.dll win32/console/cmd/cmd.exe"
+base/sm/smlib/smdll.dll drivers/base/null/null.sys drivers/base/beep/beep.sys
+drivers/base/mem/mem.sys drivers/base/pvpanic/pvpanic.sys
+drivers/net/ethernet/ethernet.sys drivers/video/videoprt/videoprt.sys
+drivers/video/intelgpu/intelgpu.sys drivers/video/amdgpu/amdgpu.sys
+drivers/video/nvgpu/nvgpu.sys drivers/video/virtio_gpu/virtio_gpu.sys
+win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
+win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll win32/console/cmd/cmd.exe"
 for i in $OS_FILE_LIST; do
     mkdir -p "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')" || build_failed
     cp "$i" "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')/" || build_failed
 done
+
+FW_COPY_LIST='rtl_nic/rtl8168* radeon/CAICOS_* radeon/BTC_rlc.bin amdgpu/oland*
+amdgpu/polaris* amdgpu/si58_mc.bin'
+mkdir rootfs/NeptuneOS/firmware
+for i in ${FW_COPY_LIST}; do
+    for j in $(ls ../drivers/linux-firmware/$i); do
+	cp $j rootfs/NeptuneOS/firmware/ || build_failed
+    done
+done
+
+cp -r $LNX_MODDIR/kernel rootfs/NeptuneOS/drivers/lnxdrv || build_failed
+
 echo "Done."
 
 if (( $BUILD_FAILED )); then
