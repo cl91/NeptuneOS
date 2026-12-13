@@ -2195,6 +2195,10 @@ static NTSTATUS IopDeviceNodeSetPower(IN ASYNC_STATE State,
     ASYNC_BEGIN(State, Locals, {
 	    PPENDING_IRP PendingIrp;
 	});
+    if (!DeviceNode->PhyDevObj) {
+	Status = STATUS_DEVICE_DOES_NOT_EXIST;
+	goto done;
+    }
     Status = IopQueueSetPowerRequest(Thread, IopGetTopDevice(DeviceNode->PhyDevObj),
 				     Type, Action, &Locals.PendingIrp);
     if (!NT_SUCCESS(Status)) {
@@ -2252,10 +2256,8 @@ fs:
 power:
     AWAIT_EX(Status, IopDeviceNodeSetPower, State, Locals, Thread,
 	     Locals.DeviceNode, SystemPowerState, Action);
-    assert(NT_SUCCESS(Status));
     AWAIT_EX(Status, IopDeviceNodeSetPower, State, Locals, Thread,
 	     Locals.DeviceNode, DevicePowerState, Action);
-    assert(NT_SUCCESS(Status));
     /* Move on to the next device node: first of all, if we have hit the root device
      * node, we are done. */
     if (!Locals.DeviceNode->Parent) {
