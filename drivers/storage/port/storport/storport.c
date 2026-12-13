@@ -433,7 +433,7 @@ NTAPI BOOLEAN StorPortDeviceBusy(IN PVOID HwDeviceExtension,
 							 PDO_DEVICE_EXTENSION,
 							 PdoListEntry);
 	if (PdoExt->Bus == PathId && PdoExt->Target == TargetId && PdoExt->Lun == Lun) {
-	    PortPdoSetBusy(PdoExt);
+	    PortPdoSetBusy(PdoExt, RequestsToComplete);
 	    return TRUE;
 	}
     }
@@ -487,7 +487,7 @@ NTAPI BOOLEAN StorPortBusy(IN PVOID HwDeviceExtension,
         PPDO_DEVICE_EXTENSION PdoDevExt = CONTAINING_RECORD(Entry,
 							    PDO_DEVICE_EXTENSION,
 							    PdoListEntry);
-	PortPdoSetBusy(PdoDevExt);
+	PortPdoSetBusy(PdoDevExt, RequestsToComplete);
     }
     return TRUE;
 }

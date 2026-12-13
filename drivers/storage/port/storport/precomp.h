@@ -136,6 +136,7 @@ typedef struct _PDO_DEVICE_EXTENSION {
     ULONG Lun;
     PINQUIRYDATA InquiryBuffer;
     KEVENT QueueUnfrozen;
+    ULONG RequestsToComplete;
     BOOLEAN DeviceClaimed;
     BOOLEAN QueueFrozen;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
@@ -143,6 +144,7 @@ typedef struct _PDO_DEVICE_EXTENSION {
 typedef struct _SRB_PORT_CONTEXT {
     volatile LONG CompletionQueued;
     IO_WORKITEM CompletionWorkItem;
+    PPDO_DEVICE_EXTENSION PdoExtension;
     PSTORAGE_REQUEST_BLOCK Srb;
     PMDL Mdl;
     PSCATTER_GATHER_LIST SgList;
@@ -222,7 +224,8 @@ NTSTATUS PortCreatePdo(IN PFDO_DEVICE_EXTENSION FdoExtension,
 
 NTSTATUS PortDeletePdo(IN PPDO_DEVICE_EXTENSION PdoExtension);
 
-VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt);
+VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt,
+		    IN ULONG RequestsToComplete);
 
 VOID PortPdoSetReady(IN PPDO_DEVICE_EXTENSION PdoExt);
 

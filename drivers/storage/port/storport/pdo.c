@@ -155,6 +155,14 @@ VOID PortCompleteRequest(IN PSTORAGE_REQUEST_BLOCK Srb,
     ExFreePoolWithTag(Srb->MiniportContext, TAG_SRB_EXTENSION);
     Srb->MiniportContext = NULL;
     Srb->PortContext = NULL;
+    assert(Ctx->PdoExtension);
+    if (Ctx->PdoExtension->RequestsToComplete) {
+	Ctx->PdoExtension->RequestsToComplete--;
+	if (Ctx->PdoExtension->RequestsToComplete == 0) {
+	    Ctx->PdoExtension->QueueFrozen = FALSE;
+	    KeSetEvent(&Ctx->PdoExtension->QueueUnfrozen);
+	}
+    }
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     if (Ctx->DeallocateMdl) {
 	assert(Ctx->Mdl);
@@ -224,6 +232,7 @@ static NTSTATUS PortStartPacket(IN OUT PPDO_DEVICE_EXTENSION PdoExt,
 	return STATUS_INSUFFICIENT_RESOURCES;
     }
     IoInitializeWorkItem(PdoExt->Device, &Ctx->CompletionWorkItem);
+    Ctx->PdoExtension = PdoExt;
     Ctx->Srb = Srb;
     Ctx->Irp = Irp;
     Ctx->DeallocateMdl = FALSE;
@@ -279,14 +288,17 @@ done:
     return STATUS_SUCCESS;
 }
 
-VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt)
+VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt,
+		    IN ULONG RequestsToComplete)
 {
+    PdoExt->RequestsToComplete = RequestsToComplete;
     PdoExt->QueueFrozen = TRUE;
     KeClearEvent(&PdoExt->QueueUnfrozen);
 }
 
 VOID PortPdoSetReady(IN PPDO_DEVICE_EXTENSION PdoExt)
 {
+    PdoExt->RequestsToComplete = 0;
     PdoExt->QueueFrozen = FALSE;
     KeSetEvent(&PdoExt->QueueUnfrozen);
 }
