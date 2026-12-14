@@ -598,10 +598,7 @@ NTAPI BOOLEAN StorPortSetDeviceQueueDepth(IN PVOID HwDeviceExtension,
 							 PDO_DEVICE_EXTENSION,
 							 PdoListEntry);
 	if (PdoExt->Bus == PathId && PdoExt->Target == TargetId && PdoExt->Lun == Lun) {
-	    PdoExt->DeviceQueueDepth = Depth;
-	    if (!PdoExt->QueueFrozen && PdoExt->ActiveRequests < Depth) {
-		KeSetEvent(&PdoExt->QueueUnfrozen);
-	    }
+	    PortPdoSetQueueDepth(PdoExt, Depth);
 	    return TRUE;
 	}
     }

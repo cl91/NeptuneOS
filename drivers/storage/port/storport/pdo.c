@@ -44,7 +44,8 @@ NTSTATUS PortCreatePdo(IN PFDO_DEVICE_EXTENSION FdoDeviceExtension,
     DeviceExtension->Device = Pdo;
     DeviceExtension->FdoExtension = FdoDeviceExtension;
     DeviceExtension->PnpState = dsStopped;
-    KeInitializeEvent(&DeviceExtension->QueueUnfrozen, NotificationEvent, FALSE);
+    InitializeListHead(&DeviceExtension->PendingRequests);
+    IoInitializeWorkItem(Pdo, &DeviceExtension->PendingRequestWorkItem);
 
     /* Add the PDO to the PDO list*/
     InsertHeadList(&FdoDeviceExtension->PdoListHead, &DeviceExtension->PdoListEntry);
@@ -77,7 +78,7 @@ NTSTATUS PortDeletePdo(IN PPDO_DEVICE_EXTENSION PdoExtension)
 	PdoExtension->InquiryBuffer = NULL;
     }
 
-    KeClearEvent(&PdoExtension->QueueUnfrozen);
+    assert(IsListEmpty(&PdoExtension->PendingRequests));
 
     // FIXME: More uninitialization
 
@@ -129,23 +130,17 @@ static BOOLEAN PortPdoCanStart(IN PPDO_DEVICE_EXTENSION PdoExt,
 	    (!PdoExt->DeviceQueueDepth || PdoExt->ActiveRequests < PdoExt->DeviceQueueDepth));
 }
 
-static VOID PortPdoAcquireSlot(IN PPDO_DEVICE_EXTENSION PdoExt,
-			       IN BOOLEAN BypassFrozenQueue)
-{
-    while (!PortPdoCanStart(PdoExt, BypassFrozenQueue)) {
-	KeClearEvent(&PdoExt->QueueUnfrozen);
-	KeWaitForSingleObject(&PdoExt->QueueUnfrozen, Executive, KernelMode, FALSE, NULL);
-    }
-    PdoExt->ActiveRequests++;
-}
+static NTSTATUS PortPdoStartRequest(IN PPDO_DEVICE_EXTENSION PdoExt,
+				    IN PIRP Irp,
+				    IN PSTORAGE_REQUEST_BLOCK Srb);
+
+static VOID PortPdoStartPendingRequests(IN PPDO_DEVICE_EXTENSION PdoExt);
 
 static VOID PortPdoReleaseSlot(IN PPDO_DEVICE_EXTENSION PdoExt)
 {
     assert(PdoExt->ActiveRequests > 0);
     PdoExt->ActiveRequests--;
-    if (PortPdoCanStart(PdoExt, FALSE)) {
-	KeSetEvent(&PdoExt->QueueUnfrozen);
-    }
+    PortPdoStartPendingRequests(PdoExt);
 }
 
 VOID PortCompleteRequest(IN PSTORAGE_REQUEST_BLOCK Srb,
@@ -231,17 +226,11 @@ static NTAPI VOID PortStartMiniportIo(IN PDEVICE_OBJECT DeviceObject,
     }
 }
 
-/*
- * If the device is busy or its queue is full, wait for a slot. Otherwise,
- * start the IO processing.
- */
-static NTSTATUS PortStartPacket(IN OUT PPDO_DEVICE_EXTENSION PdoExt,
-				IN OUT PIRP Irp,
-				IN OUT PSTORAGE_REQUEST_BLOCK Srb)
+static NTSTATUS PortPdoStartRequest(IN PPDO_DEVICE_EXTENSION PdoExt,
+				    IN PIRP Irp,
+				    IN PSTORAGE_REQUEST_BLOCK Srb)
 {
     assert(!Srb->PortContext);
-    BOOLEAN BypassFrozenQueue = TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE);
-    PortPdoAcquireSlot(PdoExt, BypassFrozenQueue);
     /* Allocate a SRB_PORT_CONTEXT and build the scatter-gather list from the MDL.
      * If the MDL is not set (but SRB has a data buffer), build one. */
     PSRB_PORT_CONTEXT Ctx = ExAllocatePoolWithTag(NonPagedPool,
@@ -309,19 +298,110 @@ done:
     return STATUS_SUCCESS;
 }
 
+static VOID PortPdoStartPendingRequests(IN PPDO_DEVICE_EXTENSION PdoExt)
+{
+    if (PdoExt->StartingPendingRequests) {
+	return;
+    }
+    PdoExt->StartingPendingRequests = TRUE;
+    for (;;) {
+	PPDO_PENDING_REQUEST PendingRequest = NULL;
+	for (PLIST_ENTRY Entry = PdoExt->PendingRequests.Flink;
+	     Entry != &PdoExt->PendingRequests; Entry = Entry->Flink) {
+	    PPDO_PENDING_REQUEST Candidate = CONTAINING_RECORD(Entry,
+							       PDO_PENDING_REQUEST,
+							       ListEntry);
+	    if (PortPdoCanStart(PdoExt, Candidate->BypassFrozenQueue)) {
+		PendingRequest = Candidate;
+		break;
+	    }
+	}
+	if (!PendingRequest) {
+	    break;
+	}
+
+	RemoveEntryList(&PendingRequest->ListEntry);
+	PdoExt->ActiveRequests++;
+	NTSTATUS Status = PortPdoStartRequest(PdoExt, PendingRequest->Irp,
+					      PendingRequest->Srb);
+	if (!NT_SUCCESS(Status)) {
+	    PendingRequest->Irp->IoStatus.Information = 0;
+	    PendingRequest->Irp->IoStatus.Status = Status;
+	    IoCompleteRequest(PendingRequest->Irp, IO_NO_INCREMENT);
+	}
+	ExFreePoolWithTag(PendingRequest, TAG_PENDING_REQUEST);
+    }
+    PdoExt->StartingPendingRequests = FALSE;
+}
+
+static NTAPI VOID PortPdoPendingRequestWorker(IN PDEVICE_OBJECT Pdo,
+					      IN PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Pdo);
+    PPDO_DEVICE_EXTENSION PdoExt = Context;
+    PortPdoStartPendingRequests(PdoExt);
+}
+
+static VOID PortPdoSchedulePendingRequests(IN PPDO_DEVICE_EXTENSION PdoExt)
+{
+    if (IoThreadIsAtPassiveLevel()) {
+	PortPdoStartPendingRequests(PdoExt);
+    } else {
+	IoQueueWorkItem(&PdoExt->PendingRequestWorkItem,
+			PortPdoPendingRequestWorker,
+			DelayedWorkQueue, PdoExt);
+    }
+}
+
+/*
+ * Start the request if the device queue is empty, or queue it until a slot
+ * becomes available.
+ */
+static NTSTATUS PortStartPacket(IN OUT PPDO_DEVICE_EXTENSION PdoExt,
+				IN OUT PIRP Irp,
+				IN OUT PSTORAGE_REQUEST_BLOCK Srb)
+{
+    BOOLEAN BypassFrozenQueue = TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE);
+    if (IsListEmpty(&PdoExt->PendingRequests) &&
+	PortPdoCanStart(PdoExt, BypassFrozenQueue)) {
+	PdoExt->ActiveRequests++;
+	return PortPdoStartRequest(PdoExt, Irp, Srb);
+    }
+
+    PPDO_PENDING_REQUEST PendingRequest = ExAllocatePoolWithTag(NonPagedPool,
+								sizeof(PDO_PENDING_REQUEST),
+								TAG_PENDING_REQUEST);
+    if (!PendingRequest) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    PendingRequest->Irp = Irp;
+    PendingRequest->Srb = Srb;
+    PendingRequest->BypassFrozenQueue = BypassFrozenQueue;
+    InsertTailList(&PdoExt->PendingRequests, &PendingRequest->ListEntry);
+    PortPdoStartPendingRequests(PdoExt);
+    return STATUS_SUCCESS;
+}
+
 VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt,
 		    IN ULONG RequestsToComplete)
 {
     PdoExt->RequestsToComplete = RequestsToComplete;
     PdoExt->QueueFrozen = TRUE;
-    KeClearEvent(&PdoExt->QueueUnfrozen);
+    PortPdoSchedulePendingRequests(PdoExt);
 }
 
 VOID PortPdoSetReady(IN PPDO_DEVICE_EXTENSION PdoExt)
 {
     PdoExt->RequestsToComplete = 0;
     PdoExt->QueueFrozen = FALSE;
-    KeSetEvent(&PdoExt->QueueUnfrozen);
+    PortPdoSchedulePendingRequests(PdoExt);
+}
+
+VOID PortPdoSetQueueDepth(IN PPDO_DEVICE_EXTENSION PdoExt,
+			  IN ULONG Depth)
+{
+    PdoExt->DeviceQueueDepth = Depth;
+    PortPdoSchedulePendingRequests(PdoExt);
 }
 
 NTSTATUS PortPdoScsi(IN PDEVICE_OBJECT DeviceObject,

@@ -25,6 +25,7 @@
 #define TAG_INIT_DATA       'DItS'
 #define TAG_MINIPORT_DATA   'DMtS'
 #define TAG_PORT_CONTEXT    'CPtS'
+#define TAG_PENDING_REQUEST 'RPtS'
 #define TAG_MDL             'DMtS'
 #define TAG_SRB_EXTENSION   'EStS'
 #define TAG_ACCRESS_RANGE   'RAtS'
@@ -123,6 +124,13 @@ typedef struct _FDO_DEVICE_EXTENSION {
     ULONG PdoCount;
 } FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
+typedef struct _PDO_PENDING_REQUEST {
+    LIST_ENTRY ListEntry;
+    PIRP Irp;
+    PSTORAGE_REQUEST_BLOCK Srb;
+    BOOLEAN BypassFrozenQueue;
+} PDO_PENDING_REQUEST, *PPDO_PENDING_REQUEST;
+
 typedef struct _PDO_DEVICE_EXTENSION {
     EXTENSION_TYPE ExtensionType; /* Must be first member */
 
@@ -135,12 +143,14 @@ typedef struct _PDO_DEVICE_EXTENSION {
     ULONG Target;
     ULONG Lun;
     PINQUIRYDATA InquiryBuffer;
-    KEVENT QueueUnfrozen;
+    LIST_ENTRY PendingRequests;
+    IO_WORKITEM PendingRequestWorkItem;
     ULONG RequestsToComplete;
     ULONG DeviceQueueDepth;
     ULONG ActiveRequests;
     BOOLEAN DeviceClaimed;
     BOOLEAN QueueFrozen;
+    BOOLEAN StartingPendingRequests;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
 
 typedef struct _SRB_PORT_CONTEXT {
@@ -230,6 +240,9 @@ VOID PortPdoSetBusy(IN PPDO_DEVICE_EXTENSION PdoExt,
 		    IN ULONG RequestsToComplete);
 
 VOID PortPdoSetReady(IN PPDO_DEVICE_EXTENSION PdoExt);
+
+VOID PortPdoSetQueueDepth(IN PPDO_DEVICE_EXTENSION PdoExt,
+			  IN ULONG Depth);
 
 VOID PortCompleteRequest(IN PSTORAGE_REQUEST_BLOCK Srb,
 			 IN BOOLEAN Defer);
