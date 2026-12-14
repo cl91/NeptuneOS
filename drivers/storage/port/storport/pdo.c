@@ -436,6 +436,48 @@ done:
     return Status;
 }
 
+static NTSTATUS PortPdoIoctlStorageQueryIoCapability(IN PPDO_DEVICE_EXTENSION PdoExt,
+						     IN PFDO_DEVICE_EXTENSION FdoExt,
+						     IN STORAGE_QUERY_TYPE QueryType,
+						     IN OUT PVOID Buffer,
+						     IN ULONG OutputLength,
+						     IN OUT PIRP Irp)
+{
+    if (QueryType == PropertyExistsQuery) {
+	return STATUS_SUCCESS;
+    }
+    if (QueryType != PropertyStandardQuery) {
+	return STATUS_INVALID_DEVICE_REQUEST;
+    }
+    if (OutputLength < sizeof(STORAGE_DESCRIPTOR_HEADER)) {
+	Irp->IoStatus.Information = sizeof(STORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR);
+	return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    PSTORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR Descriptor = Buffer;
+    Descriptor->Version = sizeof(STORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR);
+    Descriptor->Size = sizeof(STORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR);
+    if (OutputLength < sizeof(STORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR)) {
+	Irp->IoStatus.Information = sizeof(STORAGE_DESCRIPTOR_HEADER);
+	return STATUS_SUCCESS;
+    }
+
+    Descriptor->LunMaxIoCount = PdoExt->DeviceQueueDepth;
+    if (Descriptor->LunMaxIoCount == 0) {
+	Descriptor->LunMaxIoCount = FdoExt->Miniport.PortConfig.MaxNumberOfIO;
+    }
+    if (Descriptor->LunMaxIoCount == 0) {
+	Descriptor->LunMaxIoCount = 1;
+    }
+    Descriptor->AdapterMaxIoCount = FdoExt->Miniport.PortConfig.MaxNumberOfIO;
+    if (Descriptor->AdapterMaxIoCount == 0) {
+	Descriptor->AdapterMaxIoCount = Descriptor->LunMaxIoCount;
+    }
+
+    Irp->IoStatus.Information = sizeof(STORAGE_DEVICE_IO_CAPABILITY_DESCRIPTOR);
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS PortPdoIoctlStorageQueryProperty(IN PPDO_DEVICE_EXTENSION PdoExt,
 						 IN PFDO_DEVICE_EXTENSION FdoExt,
 						 IN OUT PVOID Buffer,
@@ -453,6 +495,11 @@ static NTSTATUS PortPdoIoctlStorageQueryProperty(IN PPDO_DEVICE_EXTENSION PdoExt
 	IoSkipCurrentIrpStackLocation(Irp);
 	IoCallDriver(FdoExt->Device, Irp);
 	return STATUS_PENDING;
+    }
+
+    if (Query->PropertyId == StorageDeviceIoCapabilityProperty) {
+	return PortPdoIoctlStorageQueryIoCapability(PdoExt, FdoExt, Query->QueryType,
+						     Buffer, OutputLength, Irp);
     }
 
     switch (Query->QueryType) {
