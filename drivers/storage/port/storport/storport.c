@@ -577,7 +577,7 @@ NTAPI VOID StorPortCompleteRequest(IN PVOID HwDeviceExtension,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTAPI BOOLEAN StorPortSetDeviceQueueDepth(IN PVOID HwDeviceExtension,
 					  IN UCHAR PathId,
@@ -585,8 +585,26 @@ NTAPI BOOLEAN StorPortSetDeviceQueueDepth(IN PVOID HwDeviceExtension,
 					  IN UCHAR Lun,
 					  IN ULONG Depth)
 {
-    DPRINT1("StorPortSetDeviceQueueDepth(%d:%d:%d, depth %d)\n", PathId, TargetId, Lun, Depth);
-    UNIMPLEMENTED;
+    if (!HwDeviceExtension || Depth == 0) {
+	return FALSE;
+    }
+    PMINIPORT_DEVICE_EXTENSION MiniportExt = CONTAINING_RECORD(HwDeviceExtension,
+							       MINIPORT_DEVICE_EXTENSION,
+							       HwDeviceExtension);
+    PFDO_DEVICE_EXTENSION DevExt = MiniportExt->Miniport->DeviceExtension;
+    for (PLIST_ENTRY Entry = DevExt->PdoListHead.Flink;
+	 Entry != &DevExt->PdoListHead; Entry = Entry->Flink) {
+	PPDO_DEVICE_EXTENSION PdoExt = CONTAINING_RECORD(Entry,
+							 PDO_DEVICE_EXTENSION,
+							 PdoListEntry);
+	if (PdoExt->Bus == PathId && PdoExt->Target == TargetId && PdoExt->Lun == Lun) {
+	    PdoExt->DeviceQueueDepth = Depth;
+	    if (!PdoExt->QueueFrozen && PdoExt->ActiveRequests < Depth) {
+		KeSetEvent(&PdoExt->QueueUnfrozen);
+	    }
+	    return TRUE;
+	}
+    }
     return FALSE;
 }
 

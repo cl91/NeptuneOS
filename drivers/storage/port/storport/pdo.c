@@ -44,7 +44,7 @@ NTSTATUS PortCreatePdo(IN PFDO_DEVICE_EXTENSION FdoDeviceExtension,
     DeviceExtension->Device = Pdo;
     DeviceExtension->FdoExtension = FdoDeviceExtension;
     DeviceExtension->PnpState = dsStopped;
-    KeInitializeEvent(&DeviceExtension->QueueUnfrozen, SynchronizationEvent, TRUE);
+    KeInitializeEvent(&DeviceExtension->QueueUnfrozen, NotificationEvent, FALSE);
 
     /* Add the PDO to the PDO list*/
     InsertHeadList(&FdoDeviceExtension->PdoListHead, &DeviceExtension->PdoListEntry);
@@ -122,6 +122,32 @@ static NTAPI VOID PortIoCompletionWorkerRoutine(IN PDEVICE_OBJECT Pdo,
     PortCompleteRequest(Ctx->Srb, FALSE);
 }
 
+static BOOLEAN PortPdoCanStart(IN PPDO_DEVICE_EXTENSION PdoExt,
+			       IN BOOLEAN BypassFrozenQueue)
+{
+    return ((!PdoExt->QueueFrozen || BypassFrozenQueue) &&
+	    (!PdoExt->DeviceQueueDepth || PdoExt->ActiveRequests < PdoExt->DeviceQueueDepth));
+}
+
+static VOID PortPdoAcquireSlot(IN PPDO_DEVICE_EXTENSION PdoExt,
+			       IN BOOLEAN BypassFrozenQueue)
+{
+    while (!PortPdoCanStart(PdoExt, BypassFrozenQueue)) {
+	KeClearEvent(&PdoExt->QueueUnfrozen);
+	KeWaitForSingleObject(&PdoExt->QueueUnfrozen, Executive, KernelMode, FALSE, NULL);
+    }
+    PdoExt->ActiveRequests++;
+}
+
+static VOID PortPdoReleaseSlot(IN PPDO_DEVICE_EXTENSION PdoExt)
+{
+    assert(PdoExt->ActiveRequests > 0);
+    PdoExt->ActiveRequests--;
+    if (PortPdoCanStart(PdoExt, FALSE)) {
+	KeSetEvent(&PdoExt->QueueUnfrozen);
+    }
+}
+
 VOID PortCompleteRequest(IN PSTORAGE_REQUEST_BLOCK Srb,
 			 IN BOOLEAN Defer)
 {
@@ -160,9 +186,9 @@ VOID PortCompleteRequest(IN PSTORAGE_REQUEST_BLOCK Srb,
 	Ctx->PdoExtension->RequestsToComplete--;
 	if (Ctx->PdoExtension->RequestsToComplete == 0) {
 	    Ctx->PdoExtension->QueueFrozen = FALSE;
-	    KeSetEvent(&Ctx->PdoExtension->QueueUnfrozen);
 	}
     }
+    PortPdoReleaseSlot(Ctx->PdoExtension);
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     if (Ctx->DeallocateMdl) {
 	assert(Ctx->Mdl);
@@ -206,29 +232,23 @@ static NTAPI VOID PortStartMiniportIo(IN PDEVICE_OBJECT DeviceObject,
 }
 
 /*
- * If the device is busy, queue the IRP. Otherwise, start the IO processing.
+ * If the device is busy or its queue is full, wait for a slot. Otherwise,
+ * start the IO processing.
  */
 static NTSTATUS PortStartPacket(IN OUT PPDO_DEVICE_EXTENSION PdoExt,
 				IN OUT PIRP Irp,
 				IN OUT PSTORAGE_REQUEST_BLOCK Srb)
 {
     assert(!Srb->PortContext);
-    BOOLEAN QueueFrozen = PdoExt->QueueFrozen;
-    if (Srb->SrbFlags & SRB_FLAGS_BYPASS_FROZEN_QUEUE) {
-	/* Start IO directly without waiting for the queue to be unfrozen. */
-	QueueFrozen = FALSE;
-    }
-    /* TODO: We need to use a device queue to save resources. Queuing on a KEVENT
-     * is resource intensive since each suspended IRP takes a full coroutine stack. */
-    if (QueueFrozen) {
-	KeWaitForSingleObject(&PdoExt->QueueUnfrozen, Executive, KernelMode, FALSE, NULL);
-    }
+    BOOLEAN BypassFrozenQueue = TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE);
+    PortPdoAcquireSlot(PdoExt, BypassFrozenQueue);
     /* Allocate a SRB_PORT_CONTEXT and build the scatter-gather list from the MDL.
      * If the MDL is not set (but SRB has a data buffer), build one. */
     PSRB_PORT_CONTEXT Ctx = ExAllocatePoolWithTag(NonPagedPool,
 						  sizeof(SRB_PORT_CONTEXT),
 						  TAG_PORT_CONTEXT);
     if (!Ctx) {
+	PortPdoReleaseSlot(PdoExt);
 	return STATUS_INSUFFICIENT_RESOURCES;
     }
     IoInitializeWorkItem(PdoExt->Device, &Ctx->CompletionWorkItem);
@@ -282,6 +302,7 @@ done:
 	if (Ctx->Srb->MiniportContext) {
 	    ExFreePoolWithTag(Ctx->Srb->MiniportContext, TAG_SRB_EXTENSION);
 	}
+	PortPdoReleaseSlot(PdoExt);
 	ExFreePoolWithTag(Ctx, TAG_PORT_CONTEXT);
 	return Status;
     }

@@ -137,6 +137,8 @@ typedef struct _PDO_DEVICE_EXTENSION {
     PINQUIRYDATA InquiryBuffer;
     KEVENT QueueUnfrozen;
     ULONG RequestsToComplete;
+    ULONG DeviceQueueDepth;
+    ULONG ActiveRequests;
     BOOLEAN DeviceClaimed;
     BOOLEAN QueueFrozen;
 } PDO_DEVICE_EXTENSION, *PPDO_DEVICE_EXTENSION;
