@@ -18,7 +18,7 @@ struct _CC_CACHE_MAP;
 struct _CC_CACHE_SPACE;
 
 /*
- * Singleton timer object which client-side will multiplex. This object is
+ * Singleton timer object which driver-side will multiplex. This object is
  * different from the regular TIMER in the sense that driver timer expiry
  * is delivered through DPC and therefore has higher accuracy.
  */
@@ -162,7 +162,7 @@ typedef struct _IO_FILE_OBJECT {
     LIST_ENTRY DeviceLink; /* List entry for this->DeviceObject->OpenFileList */
     ULONG64 CurrentOffset; /* Current byte offset that the IO manager maintains */
     PEVENT_OBJECT Event;
-    PIO_PACKET CloseMsg; /* If not NULL, the file object has a client-side handle
+    PIO_PACKET CloseMsg; /* If not NULL, the file object has a driver-side handle
 			  * that we must close when deleting the file object. */
     LIST_ENTRY SlaveLink; /* Links all slave file objects in Fcb->SlaveList */
     ULONG Flags;
@@ -213,7 +213,7 @@ typedef struct _IO_FILE_CONTROL_BLOCK {
     PIMAGE_SECTION_OBJECT ImageSectionObject;
     PIO_VOLUME_CONTROL_BLOCK Vcb;
     LIST_ENTRY SlaveList; /* List of slave file objects. Slave file objects do not
-			   * have a client-side handle. Note there are non-slave
+			   * have a driver-side handle. Note there are non-slave
 			   * file objects that are not a master file object (these
 			   * are created in the case of opening a file with greater
 			   * desired access, see IopFileObjectOpenProc). */
