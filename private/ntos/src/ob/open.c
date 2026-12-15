@@ -147,6 +147,7 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
 	    POBJECT Object;
 	    POBJECT OpenedInstance;
 	    POBJECT OpenResult;
+	    NTSTATUS OpenStatus;
 	    PCSTR Path;
 	    PCSTR RemainingPath;
 	    PCSTR StringToFree;
@@ -339,11 +340,18 @@ out:
     if (Locals->StringToFree) {
 	ExFreePoolWithTag(Locals->StringToFree, OB_PARSE_TAG);
     }
-    /* If the open succeeded but the subsequent parse or handle creation failed,
-     * we should decrease the refcount of the opened object (if any) because the
-     * open procedure increased its refcount above. */
-    if (!NT_SUCCESS(Status) && Locals->OpenedInstance) {
+    /* If the open succeeded but the subsequent parse or handle creation failed, close
+     * the opened instance before decreasing its refcount. */
+    Locals->OpenStatus = Status;
+    AWAIT_IF(!NT_SUCCESS(Locals->OpenStatus) && Locals->OpenedInstance, Status,
+	     OBJECT_TO_OBJECT_HEADER(Locals->OpenedInstance)->Type->TypeInfo.CloseProc,
+	     AsyncState, Locals->OpenedInstance);
+    if (!NT_SUCCESS(Locals->OpenStatus) && Locals->OpenedInstance) {
 	ObDereferenceObject(Locals->OpenedInstance);
+	Locals->OpenedInstance = NULL;
+    }
+    if (Status != STATUS_ASYNC_CANCELED) {
+	Status = Locals->OpenStatus;
     }
     ASYNC_END(AsyncState, Status);
 }
