@@ -644,6 +644,15 @@ VOID IopUnregisterFileSystem(IN PIO_DEVICE_OBJECT DevObj);
 NTSTATUS IopShutdownFileSystems(IN ASYNC_STATE State);
 VOID IopDbgDumpVcb(IN PIO_VOLUME_CONTROL_BLOCK Vcb);
 
+FORCEINLINE VOID IopDetachVolumeFile(IN PIO_VOLUME_CONTROL_BLOCK Vcb)
+{
+    PIO_FILE_OBJECT VolumeFile = Vcb->VolumeFile;
+    Vcb->VolumeFile = NULL;
+    if (VolumeFile) {
+	ObDereferenceObject(VolumeFile);
+    }
+}
+
 FORCEINLINE BOOLEAN IopIsStorageDevice(IN PIO_DEVICE_OBJECT DevObj)
 {
     DEVICE_TYPE Type = DevObj->DeviceInfo.DeviceType;
