@@ -737,6 +737,13 @@ typedef struct _SECTION_OBJ_CREATE_CONTEXT {
     BOOLEAN PhysicalMapping;
 } SECTION_OBJ_CREATE_CONTEXT, *PSECTION_OBJ_CREATE_CONTEXT;
 
+FORCEINLINE BOOLEAN MiPageProtectionIsReadOnly(IN ULONG Protection)
+{
+    Protection &= 0xFF;
+    return Protection == PAGE_NOACCESS || Protection == PAGE_READONLY ||
+	Protection == PAGE_EXECUTE || Protection == PAGE_EXECUTE_READ;
+}
+
 static NTSTATUS MiSectionObjectCreateProc(IN POBJECT Object,
 					  IN PVOID CreaCtx)
 {
@@ -1174,9 +1181,20 @@ static NTSTATUS MiMapViewOfDataSection(IN PVIRT_ADDR_SPACE VSpace,
     PDATA_SECTION_OBJECT DataSection = Section->DataSectionObject;
     assert(DataSection != NULL);
     assert(DataSection->Fcb);
+    assert(DataSection->Fcb->MasterFileObject);
+    BOOLEAN FileReadOnly = !DataSection->Fcb->MasterFileObject->WriteAccess;
+    BOOLEAN RequestedReadOnly = MiPageProtectionIsReadOnly(PageProtection);
+    BOOLEAN SectionReadOnly = Section->PageProtection &&
+	MiPageProtectionIsReadOnly(Section->PageProtection);
 
     if (ReserveFlags & ~(MEM_RESERVE_TOP_DOWN | MEM_RESERVE_LARGE_PAGES)) {
 	return STATUS_INVALID_PARAMETER;
+    }
+    if (!RequestedReadOnly && (FileReadOnly || SectionReadOnly)) {
+	return STATUS_SECTION_PROTECTION;
+    }
+    if (RequestedReadOnly || FileReadOnly) {
+	ReserveFlags |= MEM_RESERVE_READ_ONLY;
     }
 
     if (Section->Flags.PageFile && CommitSize) {
@@ -1338,6 +1356,17 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
 						       OBJECT_TYPE_FILE,
 						       (POBJECT *)&Locals->FileObject));
 	assert(Locals->FileObject);
+	if (Locals->FileObject->Zombie) {
+	    Status = STATUS_FILE_FORCED_CLOSED;
+	    goto out;
+	}
+	if (Locals->FileObject->Fcb &&
+	    !Locals->FileObject->Fcb->MasterFileObject->WriteAccess &&
+	    !(SectionAttributes & SEC_IMAGE) &&
+	    !MiPageProtectionIsReadOnly(SectionPageProtection)) {
+	    Status = STATUS_ACCESS_DENIED;
+	    goto out;
+	}
     }
 
     AWAIT(Status, MmCreateSectionEx, State, Locals->FileObject,

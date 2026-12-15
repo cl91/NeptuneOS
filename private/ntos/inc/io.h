@@ -179,6 +179,21 @@ typedef struct _IO_FILE_OBJECT {
 		     * all clients have closed the handles to the file object. */
 } IO_FILE_OBJECT, *PIO_FILE_OBJECT;
 
+FORCEINLINE BOOLEAN IoReadAccessDesired(IN ACCESS_MASK DesiredAccess)
+{
+    return DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE);
+}
+
+FORCEINLINE BOOLEAN IoWriteAccessDesired(IN ACCESS_MASK DesiredAccess)
+{
+    return DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA);
+}
+
+FORCEINLINE BOOLEAN IoDeleteAccessDesired(IN ACCESS_MASK DesiredAccess)
+{
+    return DesiredAccess & DELETE;
+}
+
 /*
  * File control block. This structure represents an opened on-disk file.
  * All opened instances of the same file shares the same file control block.
@@ -202,10 +217,10 @@ typedef struct _IO_FILE_CONTROL_BLOCK {
 			   * file objects that are not a master file object (these
 			   * are created in the case of opening a file with greater
 			   * desired access, see IopFileObjectOpenProc). */
-    KEVENT OpenCompleted; /* Signaled when the file open is completed. */
-    BOOLEAN OpenInProgress;
     KEVENT WriteCompleted; /* Signaled when the WRITE IRP is completed. */
+    KEVENT OpenCompleted; /* Signaled when the file open is completed. */
     BOOLEAN WritePending; /* TRUE if a WRITE IRP for this file is in progress. */
+    BOOLEAN OpenInProgress; /* TRUE if there is an existing FILE open request in progress. */
     BOOLEAN IsDirectory;  /* TRUE if the FCB is for a directory file. */
     BOOLEAN MasterClosed; /* TRUE if the master file object has no open handle. */
 } IO_FILE_CONTROL_BLOCK, *PIO_FILE_CONTROL_BLOCK;

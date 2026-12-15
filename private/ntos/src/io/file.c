@@ -60,21 +60,6 @@ VOID IopDeleteFcb(IN PIO_FILE_CONTROL_BLOCK Fcb)
     IopFreePool(Fcb);
 }
 
-FORCEINLINE BOOLEAN ReadAccessDesired(IN ACCESS_MASK DesiredAccess)
-{
-    return DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE);
-}
-
-FORCEINLINE BOOLEAN WriteAccessDesired(IN ACCESS_MASK DesiredAccess)
-{
-    return DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA);
-}
-
-FORCEINLINE BOOLEAN DeleteAccessDesired(IN ACCESS_MASK DesiredAccess)
-{
-    return DesiredAccess & DELETE;
-}
-
 NTSTATUS IopFileObjectCreateProc(IN POBJECT Object,
 				 IN PVOID CreaCtx)
 {
@@ -127,12 +112,12 @@ NTSTATUS IopFileObjectCreateProc(IN POBJECT Object,
     if (File->DeviceObject) {
 	ObReferenceObjectByPointer(File->DeviceObject);
     }
-    File->ReadAccess = ReadAccessDesired(Ctx->DesiredAccess);
-    File->WriteAccess = WriteAccessDesired(Ctx->DesiredAccess);
-    File->DeleteAccess = DeleteAccessDesired(Ctx->DesiredAccess);
-    File->SharedRead = Ctx->ShareAccess & FILE_SHARE_READ;
-    File->SharedWrite = Ctx->ShareAccess & FILE_SHARE_WRITE;
-    File->SharedDelete = Ctx->ShareAccess & FILE_SHARE_DELETE;
+    File->ReadAccess = IoReadAccessDesired(Ctx->DesiredAccess);
+    File->WriteAccess = IoWriteAccessDesired(Ctx->DesiredAccess);
+    File->DeleteAccess = IoDeleteAccessDesired(Ctx->DesiredAccess);
+    File->SharedRead = !!(Ctx->ShareAccess & FILE_SHARE_READ);
+    File->SharedWrite = !!(Ctx->ShareAccess & FILE_SHARE_WRITE);
+    File->SharedDelete = !!(Ctx->ShareAccess & FILE_SHARE_DELETE);
     File->DirectIo = Ctx->DirectIo;
     if (File->DeviceObject) {
 	InsertTailList(&File->DeviceObject->OpenFileList, &File->DeviceLink);
@@ -251,11 +236,23 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	Status = STATUS_OBJECT_NAME_COLLISION;
 	goto out;
     }
-    /* If the master file object was opened without read access and the
+
+    /* If the master file object was opened without sharing read access and the
      * caller requested READ, deny the open. Likewise for WRITE and DELETE. */
-    if ((!FileObject->SharedRead && ReadAccessDesired(DesiredAccess)) ||
-	(!FileObject->SharedWrite && WriteAccessDesired(DesiredAccess)) ||
-	(!FileObject->SharedDelete && DeleteAccessDesired(DesiredAccess))) {
+    if ((!FileObject->SharedRead && IoReadAccessDesired(DesiredAccess)) ||
+	(!FileObject->SharedWrite && (IoWriteAccessDesired(DesiredAccess) ||
+				      DispositionIsOverwrite(OpenPacket->Disposition))) ||
+	(!FileObject->SharedDelete && (IoDeleteAccessDesired(DesiredAccess) ||
+				       (OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE)))) {
+	Status = STATUS_ACCESS_DENIED;
+	goto out;
+    }
+
+    /* If the caller does not want to share READ access but the master file object
+     * has READ access, deny the OPEN. Likewise for WRITE and DELETE. */
+    if ((!(OpenPacket->ShareAccess & FILE_SHARE_READ) && FileObject->ReadAccess) ||
+	(!(OpenPacket->ShareAccess & FILE_SHARE_WRITE) && FileObject->WriteAccess) ||
+	(!(OpenPacket->ShareAccess & FILE_SHARE_DELETE) && FileObject->DeleteAccess)) {
 	Status = STATUS_ACCESS_DENIED;
 	goto out;
     }
@@ -264,17 +261,19 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
      * or we are requesting to delete the file (this include overwrite, supersede,
      * and rename), call the driver to create a new client-side handle. Otherwise,
      * simply create a slave file object which does not have a client-side handle. */
-    BOOLEAN CallDriver = DispositionIsOverwrite(OpenPacket->Disposition)||
-	(!FileObject->ReadAccess && ReadAccessDesired(DesiredAccess)) ||
-	(!FileObject->WriteAccess && DeleteAccessDesired(DesiredAccess)) ||
-	(!FileObject->DeleteAccess && DeleteAccessDesired(DesiredAccess)) ||
+    BOOLEAN CallDriver = DispositionIsOverwrite(OpenPacket->Disposition) ||
+	(IoReadAccessDesired(DesiredAccess) != FileObject->ReadAccess) ||
+	(IoWriteAccessDesired(DesiredAccess) != FileObject->WriteAccess) ||
+	(IoDeleteAccessDesired(DesiredAccess) != FileObject->DeleteAccess) ||
 	(OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE) ||
 	OpenPacket->OpenTargetDirectory;
 
     if (!CallDriver || !FileObject->DeviceObject) {
 	FILE_OBJ_CREATE_CONTEXT CreaCtx = {
 	    .MasterFileObject = FileObject,
-	    .DirectIo = OpenPacket->CreateOptions & FILE_NO_INTERMEDIATE_BUFFERING
+	    .DirectIo = OpenPacket->CreateOptions & FILE_NO_INTERMEDIATE_BUFFERING,
+	    .DesiredAccess = DesiredAccess,
+	    .ShareAccess = OpenPacket->ShareAccess
 	};
 	IF_ERR_GOTO(out, Status,
 		    ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&Locals->OpenedFile,
@@ -474,15 +473,21 @@ NTSTATUS IoCreateDevicelessFile(IN OPTIONAL PCSTR FileName,
 				OUT PIO_FILE_OBJECT *pFile)
 {
     assert(pFile);
+    ACCESS_MASK DesiredAccess = FILE_READ_ACCESS;
+    /* We don't allow NT clients to open a deviceless file for delete. */
+    ULONG ShareAccess = FILE_SHARE_READ;
+    if (!(FileAttributes & FILE_ATTRIBUTE_READONLY)) {
+	DesiredAccess |= FILE_WRITE_ACCESS;
+	ShareAccess |= FILE_SHARE_WRITE;
+    }
     PIO_FILE_OBJECT File = NULL;
     FILE_OBJ_CREATE_CONTEXT CreaCtx = {
 	.FileName = FileName,
 	.FileSize = FileSize,
 	.NoFcb = !FileSize,
 	.FileAttributes = FileAttributes,
-	.DesiredAccess = FILE_READ_ACCESS | FILE_WRITE_ACCESS,
-	 /* We don't allow NT clients to open a deviceless file for delete. */
-	.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE
+	.DesiredAccess = DesiredAccess,
+	.ShareAccess = ShareAccess
     };
     RET_ERR(ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&File, &CreaCtx));
     assert(File != NULL);
@@ -690,11 +695,24 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 	goto out;
     }
     if (!Locals->FileObject->DeviceObject && !Locals->FileObject->Fcb) {
-	assert(FALSE);
-	Status = STATUS_INTERNAL_ERROR;
+	/* We do not allow read from or writing to a deviceless file without an FCB (ie.
+	 * pseudo-directory file object that we created for \??\BootModules). */
+	Status = STATUS_ACCESS_DENIED;
 	goto out;
     }
-    assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
+    assert(!Locals->FileObject->DeviceObject ||
+	   Locals->FileObject->DeviceObject->DriverObject != NULL);
+
+    /* If the file does not have read access, reject any reading attempt. */
+    if (!Write && !Locals->FileObject->ReadAccess) {
+	Status = STATUS_ACCESS_DENIED;
+	goto out;
+    }
+    /* If the file does not have write access, reject any writing attempt. */
+    if (Write && !Locals->FileObject->WriteAccess) {
+	Status = STATUS_ACCESS_DENIED;
+	goto out;
+    }
 
     if (EventHandle != NULL) {
 	IF_ERR_GOTO(out, Status,
@@ -781,7 +799,11 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 	    assert(Fcb->MasterFileObject->Fcb == Fcb);
 	    TargetFileObject = Fcb->MasterFileObject;
 	}
-	assert(TargetFileObject->DeviceObject);
+	if (!TargetFileObject->DeviceObject) {
+	    assert(FALSE);
+	    Status = STATUS_ACCESS_DENIED;
+	    goto out;
+	}
 	IO_REQUEST_PARAMETERS Irp = {
 	    .Device.Object = TargetFileObject->DeviceObject,
 	    .File.Object = TargetFileObject,
@@ -1177,8 +1199,8 @@ NTSTATUS NtDeleteFile(IN ASYNC_STATE State,
      * to the file are closed, the file system driver deletes the file in the
      * IRP_MJ_CLEANUP dispatch function. */
     AWAIT(Status, IopCreateFile, State, &Locals->FileHandle, DELETE,
-	     ObjectAttributes, NULL, NULL, 0, FILE_SHARE_DELETE,
-	     FILE_OPEN, FILE_DELETE_ON_CLOSE, FALSE);
+	  ObjectAttributes, NULL, NULL, 0, FILE_SHARE_DELETE,
+	  FILE_OPEN, FILE_DELETE_ON_CLOSE, FALSE);
     if (!NT_SUCCESS(Status)) {
 	ASYNC_RETURN(State, Status);
     }
@@ -1242,8 +1264,13 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
 	    goto out;
 	}
 	RtlZeroMemory(FileInformation, sizeof(*FileInformation));
-	FileInformation->FileAttributes = Locals->FileObject->Fcb->IsDirectory ?
-	    FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+	FileInformation->FileAttributes = FILE_ATTRIBUTE_NORMAL;
+	if (Locals->FileObject->Fcb->IsDirectory) {
+	    FileInformation->FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
+	}
+	if (!Locals->FileObject->WriteAccess) {
+	    FileInformation->FileAttributes |= FILE_ATTRIBUTE_READONLY;
+	}
 	Status = STATUS_SUCCESS;
 	goto out;
     }
@@ -1931,7 +1958,7 @@ VOID IoDbgDumpFileObject(IN PIO_FILE_OBJECT File,
     DbgPrint("  DeviceObject = %p%s\n", File->DeviceObject,
 	     File->Zombie ? "  ZOMBIE!" : "");
     RtlDbgPrintIndentation(Indentation);
-    DbgPrint("  Read %d Write %d Delete %d  SharedRead %d ShareWrite %d ShareDelete %d\n",
+    DbgPrint("  Read %d Write %d Delete %d  SharedRead %d SharedWrite %d SharedDelete %d\n",
 	     File->ReadAccess, File->WriteAccess, File->DeleteAccess,
 	     File->SharedRead, File->SharedWrite, File->SharedDelete);
     RtlDbgPrintIndentation(Indentation);
@@ -1951,6 +1978,10 @@ VOID IoDbgDumpFileObject(IN PIO_FILE_OBJECT File,
 	DbgPrint("    MasterFileObject = %p\n", File->Fcb->MasterFileObject);
 	RtlDbgPrintIndentation(Indentation);
 	DbgPrint("    SlaveFileCount = %zd\n", (MWORD)GetListLength(&File->Fcb->SlaveList));
+	RtlDbgPrintIndentation(Indentation);
+	DbgPrint("    WritePending = %d\n", File->Fcb->WritePending);
+	RtlDbgPrintIndentation(Indentation);
+	DbgPrint("    IsDirectory = %d\n", File->Fcb->IsDirectory);
 	RtlDbgPrintIndentation(Indentation);
 	DbgPrint("    MasterClosed = %d\n", File->Fcb->MasterClosed);
 	RtlDbgPrintIndentation(Indentation);

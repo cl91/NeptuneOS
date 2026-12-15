@@ -228,7 +228,7 @@ NTAPI NTSTATUS IoGetDeviceObjectPointer(IN PUNICODE_STRING ObjectName,
 				 DesiredAccess,
 				 &ObjectAttributes,
 				 &StatusBlock,
-				 0,
+				 FILE_SHARE_VALID_FLAGS,
 				 FILE_NON_DIRECTORY_FILE);
     if (!NT_SUCCESS(Status)) {
 	return Status;

@@ -441,7 +441,7 @@ check:
 	| FILE_NON_DIRECTORY_FILE;
     Locals->OpenContext.OpenPacket.FileAttributes = 0;
     Locals->OpenContext.OpenPacket.ShareAccess = FILE_SHARE_DELETE | FILE_SHARE_READ;
-    Locals->OpenContext.OpenPacket.Disposition = 0;
+    Locals->OpenContext.OpenPacket.Disposition = FILE_OPEN;
 
     AWAIT(Status, ObOpenObjectByName, State,
 	  Locals->ObjectAttributes, OBJECT_TYPE_FILE, FILE_EXECUTE,
