@@ -215,7 +215,7 @@ typedef struct _IO_FILE_CONTROL_BLOCK {
     LIST_ENTRY SlaveList; /* List of slave file objects. Slave file objects do not
 			   * have a driver-side handle. Note there are non-slave
 			   * file objects that are not a master file object (these
-			   * are created in the case of opening a file with greater
+			   * are created in the case of opening a file with different
 			   * desired access, see IopFileObjectOpenProc). */
     KEVENT WriteCompleted; /* Signaled when the WRITE IRP is completed. */
     KEVENT OpenCompleted; /* Signaled when the file open is completed. */
