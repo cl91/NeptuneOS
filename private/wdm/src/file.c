@@ -27,9 +27,11 @@ NTSTATUS IopCreateFileObject(IN PIO_PACKET IoPacket,
     }
     ObInitializeObject(FileObject, CLIENT_OBJECT_FILE, FILE_OBJECT);
     FileObject->Header.GlobalHandle = Handle;
-    FileObject->ReadAccess = Params->ReadAccess;
-    FileObject->WriteAccess = Params->WriteAccess;
-    FileObject->DeleteAccess = Params->DeleteAccess;
+    FileObject->ReadAccess =
+	(Params->DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE)) != 0;
+    FileObject->WriteAccess =
+	(Params->DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+    FileObject->DeleteAccess = (Params->DesiredAccess & DELETE) != 0;
     FileObject->SharedRead = Params->SharedRead;
     FileObject->SharedWrite = Params->SharedWrite;
     FileObject->SharedDelete = Params->SharedDelete;

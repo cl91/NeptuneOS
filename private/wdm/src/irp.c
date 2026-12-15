@@ -531,6 +531,9 @@ static NTSTATUS IopBuildLocalIrpFromServerIoPacket(IN PIO_PACKET Src,
     case IRP_MJ_CREATE:
     {
 	IopAllocateObject(SecurityContext, IO_SECURITY_CONTEXT);
+	SecurityContext->DesiredAccess =
+	    Src->Request.Create.FileObjectParameters.DesiredAccess;
+	SecurityContext->FullCreateOptions = Src->Request.Create.Options;
 	Irp->AllocationSize.QuadPart = Src->Request.Create.FileObjectParameters.AllocationSize;
 	IoStack->Parameters.Create.SecurityContext = SecurityContext;
 	IoStack->Parameters.Create.Options = Src->Request.Create.Options;
@@ -546,6 +549,9 @@ static NTSTATUS IopBuildLocalIrpFromServerIoPacket(IN PIO_PACKET Src,
     case IRP_MJ_CREATE_NAMED_PIPE:
     {
 	IopAllocateObject(SecurityContext, IO_SECURITY_CONTEXT);
+	SecurityContext->DesiredAccess =
+	    Src->Request.CreatePipe.FileObjectParameters.DesiredAccess;
+	SecurityContext->FullCreateOptions = Src->Request.CreatePipe.Options;
 	assert(FileObject != NULL);
 	IopAllocateObjectEx(NamedPipeCreateParameters, NAMED_PIPE_CREATE_PARAMETERS,
 			    IopFreePool(SecurityContext));
@@ -562,6 +568,9 @@ static NTSTATUS IopBuildLocalIrpFromServerIoPacket(IN PIO_PACKET Src,
     case IRP_MJ_CREATE_MAILSLOT:
     {
 	IopAllocateObject(SecurityContext, IO_SECURITY_CONTEXT);
+	SecurityContext->DesiredAccess =
+	    Src->Request.CreateMailslot.FileObjectParameters.DesiredAccess;
+	SecurityContext->FullCreateOptions = Src->Request.CreateMailslot.Options;
 	assert(FileObject != NULL);
 	IopAllocateObjectEx(MailslotCreateParameters, MAILSLOT_CREATE_PARAMETERS,
 			    IopFreePool(SecurityContext));

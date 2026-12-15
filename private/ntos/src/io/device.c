@@ -282,9 +282,7 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
     }
     FILE_OBJECT_CREATE_PARAMETERS FileObjectParameters = {
 	.AllocationSize = OpenPacket->AllocationSize,
-	.ReadAccess = Locals->FileObject->ReadAccess,
-	.WriteAccess = Locals->FileObject->WriteAccess,
-	.DeleteAccess = Locals->FileObject->DeleteAccess,
+	.DesiredAccess = DesiredAccess,
 	.SharedRead = Locals->FileObject->SharedRead,
 	.SharedWrite = Locals->FileObject->SharedWrite,
 	.SharedDelete = Locals->FileObject->SharedDelete,
