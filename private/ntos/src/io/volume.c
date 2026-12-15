@@ -315,11 +315,7 @@ VOID IopDismountVolume(IN PIO_VOLUME_CONTROL_BLOCK Vcb,
     DbgTrace("%s volume with Vcb %p\n", Force ? "Force dismounting" : "Dismounting", Vcb);
     IopDbgDumpVcb(Vcb);
     Vcb->Dismounted = TRUE;
-    /* Decrease the volume file refcount which we increased in IopDeviceObjectInsertProc,
-     * when the volume file was first opened. */
-    if (Vcb->VolumeFile) {
-	ObDereferenceObject(Vcb->VolumeFile);
-    }
+    IopDetachVolumeFile(Vcb);
     /* If we are forcing the dismount due to a driver crashing, queue the ForceDismount
      * message to the file system driver. Note if the file system driver has already
      * crashed at this point, the queued IO packet will be deleted soon, by the delete

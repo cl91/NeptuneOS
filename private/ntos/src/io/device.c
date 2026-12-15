@@ -121,8 +121,7 @@ NTSTATUS IopDeviceObjectInsertProc(IN POBJECT Self,
 	/* The volume file object should not have a parent directory object. */
 	assert(!OBJECT_TO_OBJECT_HEADER(FileObj)->ParentLink);
 	DevObj->Vcb->VolumeFile = FileObj;
-	/* Increase its refcount so the volume file object is never deleted until
-	 * the volume is unmounted. */
+	/* Keep the cached volume file object alive while it is referenced by the VCB. */
 	ObReferenceObjectByPointer(FileObj);
 	/* The volume file object should not have an FCB allocated. */
 	assert(!FileObj->Fcb);
@@ -465,6 +464,9 @@ VOID IopDeviceObjectDeleteProc(IN POBJECT Self)
 	ObRemoveEmptySubDirectories(Vcb->Subobjects);
 	assert(ObGetObjectRefCount(Vcb->Subobjects) == 1);
 	ObDereferenceObject(Vcb->Subobjects);
+	if (Vcb->VolumeFcb) {
+	    IopDeleteFcb(Vcb->VolumeFcb);
+	}
 	Vcb->StorageDevice->Vcb = NULL;
 	Vcb->VolumeDevice->Vcb = NULL;
 	IopFreePool(Vcb);

@@ -343,11 +343,9 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	    ASYNC_RETURN(State, STATUS_SUCCESS);
 	}
 	if (FileObj->Fcb->Vcb) {
-	    /* If we are closing the volume file, delay the close until the volume is
-	     * dismounted. */
-	    if (FileObj == FileObj->Fcb->Vcb->VolumeFile && !FileObj->Fcb->Vcb->Dismounted) {
-		FileObj->Fcb->MasterClosed = TRUE;
-		ASYNC_RETURN(State, STATUS_SUCCESS);
+	    /* If we are the volume file, detach us from the VCB. */
+	    if (FileObj == FileObj->Fcb->Vcb->VolumeFile) {
+		IopDetachVolumeFile(FileObj->Fcb->Vcb);
 	    }
 	    /* Remove the file from the cached subobject directory, so any CREATE request
 	     * for the same file from this point on will insert a new file object into the
@@ -377,12 +375,11 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	    !IsListEmpty(&FileObj->Fcb->SlaveList)) {
 	    ASYNC_RETURN(State, STATUS_SUCCESS);
 	}
-	/* For the volume file, only send the CLEANUP IRP when dismounting. */
-	if (FileObj->Fcb->Vcb && FileObj->Fcb == FileObj->Fcb->Vcb->VolumeFcb
-	    && !FileObj->Fcb->Vcb->Dismounted) {
-	    ASYNC_RETURN(State, STATUS_SUCCESS);
-	}
 	TargetFileObject = FileObj->Fcb->MasterFileObject;
+	if (FileObj->Fcb->Vcb && FileObj->Fcb == FileObj->Fcb->Vcb->VolumeFcb
+	    && TargetFileObject == FileObj->Fcb->Vcb->VolumeFile) {
+	    IopDetachVolumeFile(FileObj->Fcb->Vcb);
+	}
     } else if (FileObj->Zombie) {
 	/* If the file is in a zombie state (ie. its device object was forcibly
 	 * removed due to for instance a driver crash), simply return. */
@@ -453,10 +450,25 @@ VOID IopFileObjectDeleteProc(IN POBJECT Self)
 	}
     }
     if (FileObj->Fcb) {
-	if (FileObj->Fcb->MasterFileObject == FileObj) {
-	    IopDeleteFcb(FileObj->Fcb);
-	} else if (FileObj->Fcb->MasterFileObject) {
-	    ObDereferenceObject(FileObj->Fcb->MasterFileObject);
+	PIO_FILE_CONTROL_BLOCK Fcb = FileObj->Fcb;
+	if (Fcb->Vcb && Fcb == Fcb->Vcb->VolumeFcb) {
+	    /* We are deleting either the volume file or one of its slave file objects.
+	     * The volume FCB is owned by the VCB for the lifetime of the mount, so
+	     * we do not delete it yet. Instead, we detach us from the volume FCB. */
+	    if (Fcb->MasterFileObject == FileObj) {
+		Fcb->MasterFileObject = NULL;
+	    } else if (Fcb->MasterFileObject) {
+		/* For a slave file object of the volume file, we should already been
+		 * detached from the slave list at this point (this was done in the
+		 * close procedure above), so assert if we have not. */
+		assert(!ListHasEntry(&Fcb->SlaveList, &FileObj->SlaveLink));
+		ObDereferenceObject(Fcb->MasterFileObject);
+	    }
+	    FileObj->Fcb = NULL;
+	} else if (Fcb->MasterFileObject == FileObj) {
+	    IopDeleteFcb(Fcb);
+	} else if (Fcb->MasterFileObject) {
+	    ObDereferenceObject(Fcb->MasterFileObject);
 	}
     }
     if (FileObj->DeviceObject) {
