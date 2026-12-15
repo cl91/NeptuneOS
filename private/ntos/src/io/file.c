@@ -295,9 +295,13 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject,
-	  FileObject, FileObject->Fcb->FileName, DesiredAccess, Attributes,
-	  OpenContext, &Locals->OpenedFile);
+    /* Note for the volume FCB, because it uses an internal name ($$Volume$$), we need to
+     * open it using the empty path as the file system driver expects an empty file name
+     * to identify an open of the volume itself. */
+    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject, FileObject,
+	  (FileObject->Fcb->Vcb && FileObject->Fcb == FileObject->Fcb->Vcb->VolumeFcb) ? "" :
+	  FileObject->Fcb->FileName, DesiredAccess, Attributes, OpenContext,
+	  &Locals->OpenedFile);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
