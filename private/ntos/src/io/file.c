@@ -259,8 +259,8 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 
     /* If the desired access is greater than that of the master file object,
      * or we are requesting to delete the file (this include overwrite, supersede,
-     * and rename), call the driver to create a new client-side handle. Otherwise,
-     * simply create a slave file object which does not have a client-side handle. */
+     * and rename), call the driver to create a new driver-side handle. Otherwise,
+     * simply create a slave file object which does not have a driver-side handle. */
     BOOLEAN CallDriver = DispositionIsOverwrite(OpenPacket->Disposition) ||
 	(IoReadAccessDesired(DesiredAccess) != FileObject->ReadAccess) ||
 	(IoWriteAccessDesired(DesiredAccess) != FileObject->WriteAccess) ||
@@ -354,9 +354,10 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	}
     }
 
-    /* If the file does not have a client-side handle, check whether the master file
+    /* If the file does not have a driver-side handle, check whether the master file
      * object has been closed and there are no more slave file objects. If true, send
-     * a CLEANUP IRP to the file system driver. Otherwise, we do nothing. */
+     * a CLEANUP IRP to the file system driver (to close the master file object).
+     * Otherwise, we do nothing. */
     PIO_FILE_OBJECT TargetFileObject = FileObj;
     if (!FileObj->CloseMsg) {
 	if (!FileObj->Fcb) {
@@ -379,9 +380,9 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	 * removed due to for instance a driver crash), simply return. */
 	ASYNC_RETURN(State, STATUS_SUCCESS);
     }
-    /* File with a client-side handle must have a device object. */
+    /* File with a driver-side handle must have a device object. */
     assert(FileObj->DeviceObject);
-    /* If the file has a client-side handle, send the driver a IRP_MJ_CLEANUP
+    /* If the file has a driver-side handle, send the driver a IRP_MJ_CLEANUP
      * for the needed cleanup. */
     IO_REQUEST_PARAMETERS Irp = {
 	.MajorFunction = IRP_MJ_CLEANUP,
@@ -416,7 +417,7 @@ VOID IopFileObjectDeleteProc(IN POBJECT Self)
     PIO_FILE_OBJECT FileObj = Self;
     DbgTrace("Releasing file object %p from memory\n", FileObj);
     IoDbgDumpFileObject(FileObj, 0);
-    /* For file objects that have a client-side object, we queue an
+    /* For file objects that have a driver-side object, we queue an
      * IRP_MJ_CLOSE request to its driver object. This request is
      * sent in a server message which does not expect a reply. */
     if (FileObj->CloseMsg) {
