@@ -164,7 +164,14 @@ static NTSTATUS IopDirectoryObjectOpenProc(IN ASYNC_STATE State,
 	 * object with name ".". This is so in the very early stage of the boot
 	 * ntdll can open a file handle to the boot modules directory. */
 	RET_ERR(ObpDirectoryObjectSearchObject(DirObj, ".", 1,
-					      FALSE, pOpenedInstance));
+					       FALSE, pOpenedInstance));
+	PIO_FILE_OBJECT FileObj = *pOpenedInstance;
+	/* If the directory file was marked as read-only, deny write access. */
+	if ((!FileObj->SharedWrite || !FileObj->WriteAccess) &&
+	    IoWriteAccessDesired(DesiredAccess)) {
+	    *pOpenedInstance = NULL;
+	    return STATUS_ACCESS_DENIED;
+	}
 	ObReferenceObjectByPointer(*pOpenedInstance);
 	*pRemainingPath = SubPath;
     } else {
