@@ -198,9 +198,7 @@ typedef struct _NAMED_PIPE_CREATE_PARAMETERS {
  */
 typedef struct _FILE_OBJECT_CREATE_PARAMETERS {
     ULONG64 AllocationSize;
-    BOOLEAN ReadAccess;
-    BOOLEAN WriteAccess;
-    BOOLEAN DeleteAccess;
+    ACCESS_MASK DesiredAccess;
     BOOLEAN SharedRead;
     BOOLEAN SharedWrite;
     BOOLEAN SharedDelete;
@@ -609,11 +607,9 @@ static inline USHORT IopDeviceTypeToSectorSize(IN DEVICE_TYPE DeviceType)
 static inline VOID IoDbgDumpFileObjectCreateParameters(IN PIO_PACKET IoPacket,
 						       IN PFILE_OBJECT_CREATE_PARAMETERS Params)
 {
-    DbgPrint("AllocationSize 0x%llx ReadAccess %s WriteAccess %s DeleteAccess %s SharedRead %s "
-	     "SharedWrite %s SharedDelete %s Flags 0x%08x FileNameOffset 0x%x FileName %s\n",
-	     Params->AllocationSize, Params->ReadAccess ? "TRUE" : "FALSE",
-	     Params->WriteAccess ? "TRUE" : "FALSE",
-	     Params->DeleteAccess ? "TRUE" : "FALSE",
+    DbgPrint("AllocationSize 0x%llx DesiredAccess 0x%x SharedRead %s SharedWrite %s "
+	     "SharedDelete %s Flags 0x%08x FileNameOffset 0x%x FileName %s\n",
+	     Params->AllocationSize, Params->DesiredAccess,
 	     Params->SharedRead ? "TRUE" : "FALSE",
 	     Params->SharedWrite ? "TRUE" : "FALSE",
 	     Params->SharedDelete ? "TRUE" : "FALSE",

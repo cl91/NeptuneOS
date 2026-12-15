@@ -513,6 +513,24 @@ out:
     return Status;
 }
 
+static ACCESS_MASK IopMapGenericFileAccess(IN ACCESS_MASK DesiredAccess)
+{
+    if (DesiredAccess & GENERIC_READ) {
+	DesiredAccess |= FILE_GENERIC_READ;
+    }
+    if (DesiredAccess & GENERIC_WRITE) {
+	DesiredAccess |= FILE_GENERIC_WRITE;
+    }
+    if (DesiredAccess & GENERIC_EXECUTE) {
+	DesiredAccess |= FILE_GENERIC_EXECUTE;
+    }
+    if (DesiredAccess & GENERIC_ALL) {
+	DesiredAccess |= FILE_ALL_ACCESS;
+    }
+    return DesiredAccess & ~(ACCESS_MASK)(GENERIC_READ | GENERIC_WRITE |
+					  GENERIC_EXECUTE | GENERIC_ALL);
+}
+
 static NTSTATUS IopCreateFile(IN ASYNC_STATE State,
 			      OUT HANDLE *FileHandle,
 			      IN ACCESS_MASK DesiredAccess,
@@ -542,7 +560,7 @@ static NTSTATUS IopCreateFile(IN ASYNC_STATE State,
     }
 
     AWAIT(Status, ObOpenObjectByName, State,
-	  ObjectAttributes, OBJECT_TYPE_FILE, DesiredAccess,
+	  ObjectAttributes, OBJECT_TYPE_FILE, IopMapGenericFileAccess(DesiredAccess),
 	  (POB_OPEN_CONTEXT)&Locals->OpenContext, FileHandle);
     if (IoStatusBlock != NULL) {
 	IoStatusBlock->Status = Status;
