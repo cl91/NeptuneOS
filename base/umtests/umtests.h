@@ -28,3 +28,6 @@ NTSTATUS GetFileSize(IN HANDLE FileHandle,
 
 /* util.c */
 VOID VgaPrint(IN PCSTR Fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* bootmodules.c */
+NTSTATUS TestBootModules(VOID);

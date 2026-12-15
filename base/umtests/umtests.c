@@ -23,7 +23,14 @@ VOID BenchmarkVolume(IN UCHAR DriveLetter)
 
 NTAPI VOID NtProcessStartup(PPEB Peb)
 {
-    TestNullDriver();
+    NTSTATUS Status = TestBootModules();
+    VgaPrint("BootModules read-only test: %s\n",
+	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
+
+    Status = TestNullDriver();
+    VgaPrint("Null driver test: %s\n",
+	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
+
     TestBeepDriver(440, 1000);
     TestMemDriver();
     TestEthernetDriver();
