@@ -257,7 +257,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    /* If the desired access is greater than that of the master file object,
+    /* If the desired access or the share access is different from the master file,
      * or we are requesting to delete the file (this include overwrite, supersede,
      * and rename), call the driver to create a new driver-side handle. Otherwise,
      * simply create a slave file object which does not have a driver-side handle. */
@@ -265,8 +265,10 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	(IoReadAccessDesired(DesiredAccess) != FileObject->ReadAccess) ||
 	(IoWriteAccessDesired(DesiredAccess) != FileObject->WriteAccess) ||
 	(IoDeleteAccessDesired(DesiredAccess) != FileObject->DeleteAccess) ||
-	(OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE) ||
-	OpenPacket->OpenTargetDirectory;
+	(!!(OpenPacket->ShareAccess & FILE_SHARE_READ) != FileObject->SharedRead) ||
+	(!!(OpenPacket->ShareAccess & FILE_SHARE_WRITE) != FileObject->SharedWrite) ||
+	(!!(OpenPacket->ShareAccess & FILE_SHARE_DELETE) != FileObject->SharedDelete) ||
+	(OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE) || OpenPacket->OpenTargetDirectory;
 
     if (!CallDriver || !FileObject->DeviceObject) {
 	FILE_OBJ_CREATE_CONTEXT CreaCtx = {
@@ -349,7 +351,13 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 	    }
 	    /* Remove the file from the cached subobject directory, so any CREATE request
 	     * for the same file from this point on will insert a new file object into the
-	     * cached subobject directory. */
+	     * cached subobject directory. Note it is ok if there are additional open handles
+	     * to this file (these will be those with different access and share rights from
+	     * the master file object). A subsequent open will install itself as the new
+	     * master file. Note the file system driver is expected to check that the new
+	     * master's access and share rights are compatible with the existing non-master
+	     * files (see comment in IO_FILE_CONTROL_BLOCK::SlaveList, these files are neither
+	     * a master nor a slave). */
 	    ObRemoveObject(Self);
 	}
     }

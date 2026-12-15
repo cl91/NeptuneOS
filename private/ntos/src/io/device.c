@@ -217,6 +217,8 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
 	FILE_OBJ_CREATE_CONTEXT Ctx = {
 	    .MasterFileObject = MasterFileObject,
 	    .AllocateCloseMsg = !!MasterFileObject->DeviceObject,
+	    .DesiredAccess = DesiredAccess,
+	    .ShareAccess = OpenPacket->ShareAccess,
 	    .DirectIo = DirectIo
 	};
 	Status = ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&Locals->FileObject, &Ctx);
