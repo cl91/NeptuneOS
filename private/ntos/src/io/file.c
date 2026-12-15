@@ -178,6 +178,18 @@ FORCEINLINE BOOLEAN DispositionIsOverwrite(IN ULONG Disposition)
 	Disposition == FILE_OVERWRITE_IF;
 }
 
+FORCEINLINE PIO_FILE_OBJECT IopGetTargetFileObject(IN PIO_FILE_OBJECT FileObject)
+{
+    /* A file object with a driver-side handle must use that handle. Slave file objects
+     * do not have one and use the master file object's handle instead. */
+    if (FileObject->CloseMsg || !FileObject->Fcb) {
+	return FileObject;
+    }
+    assert(FileObject->Fcb->MasterFileObject);
+    assert(FileObject->Fcb->MasterFileObject->Fcb == FileObject->Fcb);
+    return FileObject->Fcb->MasterFileObject;
+}
+
 NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 			       IN POBJECT Self,
 			       IN PCSTR SubPath,
@@ -833,15 +845,8 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 		    IopCachedIoCallback, Locals->Context);
 	Locals->IoCompletionEvent = &Locals->Context->IoCompletionEvent;
     } else {
-	/* Otherwise, queue an IRP to the target driver object. If the file object
-	 * has a master file object, the IRP will be sent to the master file object. */
-	PIO_FILE_OBJECT TargetFileObject = Locals->FileObject;
-	PIO_FILE_CONTROL_BLOCK Fcb = TargetFileObject->Fcb;
-	assert(!Fcb || Fcb->MasterFileObject);
-	if (Fcb && Fcb->MasterFileObject) {
-	    assert(Fcb->MasterFileObject->Fcb == Fcb);
-	    TargetFileObject = Fcb->MasterFileObject;
-	}
+	/* Otherwise, queue an IRP to the target driver object. */
+	PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
 	if (!TargetFileObject->DeviceObject) {
 	    assert(FALSE);
 	    Status = STATUS_ACCESS_DENIED;
@@ -1019,8 +1024,7 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
 	assert(Locals->EventObject != NULL);
     }
 
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     IO_REQUEST_PARAMETERS Irp = {
 	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
@@ -1179,8 +1183,7 @@ NTSTATUS NtQueryDirectoryFile(IN ASYNC_STATE State,
     Locals->Irp->MajorFunction = IRP_MJ_DIRECTORY_CONTROL;
     Locals->Irp->MinorFunction = IRP_MN_QUERY_DIRECTORY;
     Locals->Irp->Device.Object = Locals->FileObject->DeviceObject;
-    Locals->Irp->File.Object = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    Locals->Irp->File.Object = IopGetTargetFileObject(Locals->FileObject);
     Locals->Irp->OutputBuffer = (MWORD)FileInfoBuffer;
     Locals->Irp->OutputBufferLength = Length;
     Locals->Irp->QueryDirectory.FileInformationClass = FileInformationClass;
@@ -1320,8 +1323,7 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
     assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     /* TODO: Embed the response in the IO response message. */
     assert((MWORD)FileInformation > Thread->IpcBufferServerAddr);
     assert((MWORD)FileInformation < Thread->IpcBufferServerAddr + PAGE_SIZE);
@@ -1490,8 +1492,7 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
     }
     assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     IO_REQUEST_PARAMETERS Irp = {
 	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
@@ -1737,8 +1738,7 @@ call_driver:
     assert(Locals->FileObject->DeviceObject->DriverObject != NULL);
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     IO_REQUEST_PARAMETERS Irp = {
 	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
@@ -1870,8 +1870,7 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
     }
 
     /* Queue an IRP to the target driver object. */
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     IO_REQUEST_PARAMETERS Irp = {
 	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
@@ -1955,8 +1954,7 @@ NTSTATUS NtFlushBuffersFile(IN ASYNC_STATE State,
     }
 
     assert(Locals->FileObject->DeviceObject->DriverObject);
-    PIO_FILE_OBJECT TargetFileObject = Locals->FileObject->Fcb ?
-	Locals->FileObject->Fcb->MasterFileObject : Locals->FileObject;
+    PIO_FILE_OBJECT TargetFileObject = IopGetTargetFileObject(Locals->FileObject);
     IO_REQUEST_PARAMETERS Irp = {
 	.Device.Object = Locals->FileObject->DeviceObject,
 	.File.Object = TargetFileObject,
