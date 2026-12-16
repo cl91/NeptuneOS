@@ -795,6 +795,21 @@ NTSTATUS NtAsyncContinue(IN PTHREAD Thread,
 	    return STATUS_ASYNC_NOT_READY;
 	}
     }
+    /* A completion may have queued an APC before the client called us to continue
+     * the async context. Since the client is continuing it directly, that APC is
+     * obsolete and must not be delivered later. Otherwise the client-side async
+     * resume routine would be called where there is nothing to resume. */
+    if (Thread->AsyncResumeRoutine) {
+	LoopOverList(Apc, &Thread->QueuedApcList, KAPC, ThreadApcListEntry) {
+	    if ((PVOID)Apc->Object.ApcRoutine == Thread->AsyncResumeRoutine &&
+		Apc->Object.ApcContext[0] == Thread->AsyncRoutineContext &&
+		Apc->Object.ApcContext[1] == (PVOID)(ULONG_PTR)AsyncObjId &&
+		Apc->Object.ApcContext[2] == NULL) {
+		KeRemoveQueuedApc(Apc);
+	    }
+	}
+    }
+    AsyncCtx->DeliverApc = FALSE;
     AsyncCtx->Pending = FALSE;
     NTSTATUS Status = KiAsyncContinue(AsyncCtx);
     if (Status != STATUS_ASYNC_PENDING) {
