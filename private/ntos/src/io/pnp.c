@@ -40,14 +40,100 @@ Abstract:
 
     DEVICE NODE STATE MACHINE
 
-    0 (DeviceNodeUnspecified) ---> DeviceNodeInitialized
-       When a device node is created, it is initialized to be in the
-    state DeviceNodeInitialized. DeviceNodeUnspecified represents an
-    invalid state.
+    DeviceNodeUnspecified (0) ---> DeviceNodeInitialized
+        A newly allocated but uninitialized device node starts in this
+	state. DeviceNodeUnspecified is an invalid state. The node is
+	initialized to DeviceNodeInitialized once it is created.
 
-    DeviceNodeInitialized ---> DeviceNodeDevicesAdded
-    DeviceNodeInitialized ---> DeviceNodeAddDeviceFailed
-    When...
+    DeviceNodeInitialized (1)
+        The node has an identity but no drivers have been loaded. This is
+        the initial state of the root node and of children created by a
+        parent bus during enumeration. When driver loading fails, the node
+        returns to this state and a GUID_DEVICE_ENUMERATED event is queued
+        so that user space can install the driver and retry enumeration.
+        ---> DeviceNodeDriversLoaded    Driver stack loaded successfully.
+        ---> DeviceNodeInitialized      Driver loading failed; queue an event.
+
+    DeviceNodeDriversLoaded (2)
+        The function and filter drivers have been loaded. The PnP manager
+        is ready to call their AddDevice routines.
+        ---> DeviceNodeDevicesAdded     AddDevice succeeded for the stack.
+        ---> DeviceNodeAddDeviceFailed  An AddDevice routine failed.
+
+    DeviceNodeDevicesAdded (4)
+        The device stack has been created successfully.
+        ---> DeviceNodeResourcesAssigned
+        ---> DeviceNodeResourcesAssignmentFailed
+        Resource assignment is skipped for the root enumerator, which
+        transitions directly to DeviceNodeResourcesAssigned.
+
+    DeviceNodeResourcesAssigned (6)
+        The device has been assigned its raw and translated resources and
+        is ready to be started.
+        ---> DeviceNodeStartPending
+
+    DeviceNodeStartPending (7)
+        An IRP_MN_START_DEVICE request has been queued to the device stack.
+        ---> DeviceNodeStarted      The device started successfully.
+        ---> DeviceNodeStartFailed  Starting the device failed.
+
+    DeviceNodeStarted (11)
+        The device is running and ready to be enumerated.
+        ---> DeviceNodeEnumeratePending
+
+    DeviceNodeEnumeratePending (15)
+        An IRP_MN_QUERY_DEVICE_RELATIONS request has been sent to the bus
+        driver to discover its child devices.
+        ---> DeviceNodeEnumerateCompletion  Enumeration succeeded.
+        ---> DeviceNodeEnumerateFailed      Enumeration failed.
+
+    DeviceNodeEnumerateCompletion (17)
+        The node and its children have been enumerated. Child device nodes
+        are initialized by the parent enumeration. Re-enumeration of a
+        completed node walks its existing children without reloading or
+        restarting the node itself, allowing devices that previously failed
+        driver loading to be retried. If IopDeviceNodeEnumerate is called on
+        a Started node that already has children, it preserves the children
+        and transitions here without re-querying the bus.
+
+    DeviceNodeAddDeviceFailed (3),
+    DeviceNodeResourcesAssignmentFailed (5),
+    DeviceNodeStartFailed (10), and
+    DeviceNodeEnumerateFailed (16)
+        The corresponding stage failed. The error status is saved in
+        DEVICE_NODE::ErrorStatus. These states are currently terminal;
+        device recovery or removal is not implemented yet.
+
+    The following intermediate states are reserved for a staged
+    asynchronous start and are not currently used:
+
+    DeviceNodeStartCompletion (8)
+    DeviceNodeStartPostWork (9)
+
+    The following states are reserved for stop, restart, and power
+    management and are not currently implemented:
+
+    DeviceNodeQueryStopped (12)
+    DeviceNodeStopped (13)
+    DeviceNodeRestartCompletion (14)
+
+    The following intermediate states are reserved for orderly device
+    removal and deletion and are not currently implemented:
+
+    DeviceNodeAwaitingQueuedDeletion (18)
+    DeviceNodeAwaitingQueuedRemoval (19)
+    DeviceNodeQueryRemoved (20)
+    DeviceNodeRemovePendingCloses (21)
+    DeviceNodeDeletePendingCloses (23)
+
+    The removal states currently used are:
+
+    DeviceNodeRemoved (22)
+        Set by IopRemoveDevice when the device is removed from service.
+
+    DeviceNodeDeleted (24)
+        Set when the physical device object is deleted and its DeviceNode
+        pointer is cleared.
  */
 
 #include <initguid.h>
@@ -1510,8 +1596,9 @@ end:
 /*
  * Send the query relations IRP to the device node and create child device nodes.
  *
- * The device node must be in the DeviceNodeStarted state. The device node must
- * not have any children.
+ * The device node must be in the DeviceNodeStarted state. If it already has
+ * child device nodes, they are preserved and the device node transitions to
+ * the DeviceNodeEnumerateCompletion state so the caller can re-enumerate them.
  */
 static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
 				       IN PDEVICE_NODE DevNode)
@@ -1533,10 +1620,11 @@ static NTSTATUS IopDeviceNodeEnumerate(IN ASYNC_STATE AsyncState,
 	ASYNC_RETURN(AsyncState, STATUS_INVALID_DEVICE_STATE);
     }
 
-    /* TODO: We need to figure out re-enumeration. */
+    /* Keep existing children and let the tree walker revisit them. Re-querying
+     * the bus here would create duplicate device nodes for unchanged devices. */
     if (!IsListEmpty(&DevNode->ChildrenList)) {
-	assert(FALSE);
-	ASYNC_RETURN(AsyncState, STATUS_NOT_IMPLEMENTED);
+	IopDeviceNodeSetCurrentState(DevNode, DeviceNodeEnumerateCompletion);
+	ASYNC_RETURN(AsyncState, STATUS_SUCCESS);
     }
 
     IopDeviceNodeSetCurrentState(DevNode, DeviceNodeEnumeratePending);
@@ -1773,6 +1861,12 @@ static NTSTATUS IopDeviceTreeEnumerate(IN ASYNC_STATE AsyncState,
     NTSTATUS Status;
     ASYNC_BEGIN(AsyncState, Thread);
 
+    /* Revisit existing child nodes for devices that previously failed to load a
+     * driver. Do not reload or restart an already enumerated device. */
+    if (IopDeviceNodeGetCurrentState(DeviceNode) == DeviceNodeEnumerateCompletion) {
+	goto traverse;
+    }
+
     /* We ignore the errors of the following function calls. This is ok since these
      * functions will not process the device node if it's not in the correct state. */
     AWAIT(Status, IopDeviceNodeLoadDrivers, AsyncState, DeviceNode);
@@ -1804,6 +1898,7 @@ static NTSTATUS IopDeviceTreeEnumerate(IN ASYNC_STATE AsyncState,
 	goto out;
     }
 
+traverse:
     /* For each child node, recursively enumerate it. This will build the entire
      * device tree in a depth-first fashion. */
     AWAIT(Status, IopDeviceNodeTraverseChildrenSync, AsyncState,
