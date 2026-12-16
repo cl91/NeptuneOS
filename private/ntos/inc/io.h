@@ -179,6 +179,8 @@ typedef struct _IO_FILE_OBJECT {
 		     * all clients have closed the handles to the file object. */
 } IO_FILE_OBJECT, *PIO_FILE_OBJECT;
 
+#include <access.h>
+
 FORCEINLINE BOOLEAN IoReadAccessDesired(IN ACCESS_MASK DesiredAccess)
 {
     return DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE);
@@ -217,6 +219,8 @@ typedef struct _IO_FILE_CONTROL_BLOCK {
 			   * file objects that are not a master file object (these
 			   * are created in the case of opening a file with different
 			   * desired access, see IopFileObjectOpenProc). */
+    SHARE_ACCESS ShareAccess; /* Aggregated access and sharing rights of all open
+			       * handles of this file. */
     KEVENT WriteCompleted; /* Signaled when the WRITE IRP is completed. */
     KEVENT OpenCompleted; /* Signaled when the file open is completed. */
     BOOLEAN WritePending; /* TRUE if a WRITE IRP for this file is in progress. */

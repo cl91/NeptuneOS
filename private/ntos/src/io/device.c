@@ -351,8 +351,15 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
      * returned by the driver and allocate a copy from the pool with OB_PARSE_TAG. */
     if (NT_SUCCESS(Status)) {
 	if (Locals->FileObject->Fcb) {
-	    Locals->FileObject->Fcb->OpenInProgress = FALSE;
-	    KeSetEvent(&Locals->FileObject->Fcb->OpenCompleted);
+	    PIO_FILE_CONTROL_BLOCK Fcb = Locals->FileObject->Fcb;
+	    if (MasterFileObject) {
+		IoUpdateShareAccess(Locals->FileObject, &Fcb->ShareAccess);
+	    } else {
+		IoSetShareAccess(DesiredAccess, OpenPacket->ShareAccess,
+				 Locals->FileObject, &Fcb->ShareAccess);
+	    }
+	    Fcb->OpenInProgress = FALSE;
+	    KeSetEvent(&Fcb->OpenCompleted);
 	}
 	*pFileObject = Locals->FileObject;
     }

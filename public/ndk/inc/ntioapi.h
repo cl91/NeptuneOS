@@ -1598,4 +1598,17 @@ typedef enum _DEVICE_REGISTRY_PROPERTY {
     DevicePropertyInstancePathAnsi
 } DEVICE_REGISTRY_PROPERTY;
 
+/*
+ * Access Control Types
+ */
+typedef struct _SHARE_ACCESS {
+    ULONG OpenCount;
+    ULONG Readers;
+    ULONG Writers;
+    ULONG Deleters;
+    ULONG SharedRead;
+    ULONG SharedWrite;
+    ULONG SharedDelete;
+} SHARE_ACCESS, *PSHARE_ACCESS;
+
 #endif	/* defined(_NTOSKRNL_) || defined(_NTDDK_) */

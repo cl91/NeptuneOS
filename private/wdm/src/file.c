@@ -1,4 +1,5 @@
 #include <wdmp.h>
+#include <access.h>
 
 /* List of all file objects created by this driver */
 LIST_ENTRY IopFileObjectList;

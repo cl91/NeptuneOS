@@ -7,6 +7,7 @@ NTSTATUS IopCreateFcb(OUT PIO_FILE_CONTROL_BLOCK *pFcb,
 		      IN ULONG FileAttributes)
 {
     IopAllocatePool(Fcb, IO_FILE_CONTROL_BLOCK);
+    RtlZeroMemory(&Fcb->ShareAccess, sizeof(SHARE_ACCESS));
     if (FileName) {
 	Fcb->FileName = RtlDuplicateString(FileName, NTOS_IO_TAG);
 	if (!Fcb->FileName) {
@@ -249,23 +250,19 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    /* If the master file object was opened without sharing read access and the
-     * caller requested READ, deny the open. Likewise for WRITE and DELETE. */
-    if ((!FileObject->SharedRead && IoReadAccessDesired(DesiredAccess)) ||
-	(!FileObject->SharedWrite && (IoWriteAccessDesired(DesiredAccess) ||
-				      DispositionIsOverwrite(OpenPacket->Disposition))) ||
-	(!FileObject->SharedDelete && (IoDeleteAccessDesired(DesiredAccess) ||
-				       (OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE)))) {
-	Status = STATUS_ACCESS_DENIED;
-	goto out;
+    /* Check the desired access and sharing rights against all open file objects of
+     * this file. Overwrite and delete-on-close also require write and delete access
+     * to be shared, respectively. */
+    ACCESS_MASK ShareCheckAccess = DesiredAccess;
+    if (DispositionIsOverwrite(OpenPacket->Disposition)) {
+	ShareCheckAccess |= FILE_WRITE_DATA;
     }
-
-    /* If the caller does not want to share READ access but the master file object
-     * has READ access, deny the OPEN. Likewise for WRITE and DELETE. */
-    if ((!(OpenPacket->ShareAccess & FILE_SHARE_READ) && FileObject->ReadAccess) ||
-	(!(OpenPacket->ShareAccess & FILE_SHARE_WRITE) && FileObject->WriteAccess) ||
-	(!(OpenPacket->ShareAccess & FILE_SHARE_DELETE) && FileObject->DeleteAccess)) {
-	Status = STATUS_ACCESS_DENIED;
+    if (OpenPacket->CreateOptions & FILE_DELETE_ON_CLOSE) {
+	ShareCheckAccess |= DELETE;
+    }
+    Status = IoCheckShareAccess(ShareCheckAccess, OpenPacket->ShareAccess,
+				NULL, &FileObject->Fcb->ShareAccess, FALSE);
+    if (!NT_SUCCESS(Status)) {
 	goto out;
     }
 
@@ -292,6 +289,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	IF_ERR_GOTO(out, Status,
 		    ObCreateObject(OBJECT_TYPE_FILE, (POBJECT *)&Locals->OpenedFile,
 				   &CreaCtx));
+	IoUpdateShareAccess(Locals->OpenedFile, &FileObject->Fcb->ShareAccess);
 	InsertTailList(&FileObject->Fcb->SlaveList, &Locals->OpenedFile->SlaveLink);
 	if (OpenPacket->CreateOptions & (FILE_SYNCHRONOUS_IO_ALERT |
 					 FILE_SYNCHRONOUS_IO_NONALERT)) {
@@ -350,6 +348,10 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
 
     DbgTrace("Closing file %p\n", FileObj);
     IoDbgDumpFileObject(FileObj, 0);
+
+    if (FileObj->Fcb) {
+	IoRemoveShareAccess(FileObj, &FileObj->Fcb->ShareAccess);
+    }
 
     if (FileObj->Fcb && FileObj == FileObj->Fcb->MasterFileObject) {
 	/* If we are a master file object, count the number of our slave file objects.
@@ -531,6 +533,9 @@ NTSTATUS IoCreateDevicelessFile(IN OPTIONAL PCSTR FileName,
     NTSTATUS Status;
     if (FileName && ParentDirectory) {
 	IF_ERR_GOTO(out, Status, ObInsertObject(ParentDirectory, File, FileName, 0));
+    }
+    if (File->Fcb) {
+	IoSetShareAccess(DesiredAccess, ShareAccess, File, &File->Fcb->ShareAccess);
     }
     *pFile = File;
     Status = STATUS_SUCCESS;

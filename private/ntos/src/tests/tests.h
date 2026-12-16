@@ -6,3 +6,4 @@
 
 VOID MmRunTests();
 VOID ExRunTests();
+VOID IoRunTests();
