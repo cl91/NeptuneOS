@@ -50,7 +50,7 @@ VOID PspThreadObjectDeleteProc(IN POBJECT Object)
     /* Deallocate the async context objects of the thread */
     KeDeallocateThreadAsyncContexts(Thread);
 
-    /* Destroy the async notification if the thread has created one */
+    /* Destroy the async notification if the thread has created one. */
     if (Thread->AsyncNotification.TreeNode.Cap) {
 	KeDestroyNotification(&Thread->AsyncNotification);
     }
@@ -197,6 +197,16 @@ NTSTATUS PsTerminateThread(IN PTHREAD Thread,
      * An active async context is distinguished by the fact that its thread
      * pointer is not NULL. */
     KeCancelThreadInactiveAsyncContexts(Thread, ActiveAsyncCtx);
+    /* Destroy the async notification now that the thread is suspended and
+     * will not be resumed. We need to do this here because for drivers this
+     * is derived from the notifications in the driver object, and we require
+     * that all derived caps be deleted before the parent cap is deleted. In
+     * PsTerminateProcess we will hold a reference to the driver object so
+     * that thread termination happens before the driver object deletion
+     * routine is called. */
+    if (Thread->AsyncNotification.TreeNode.Cap) {
+	KeDestroyNotification(&Thread->AsyncNotification);
+    }
     /* Close all LPC port connections established by the thread. Since LPC
      * connections increase the refcount of the client thread object, we need
      * to close them here rather than in the thread delete routine. */
@@ -274,9 +284,11 @@ NTSTATUS PsTerminateProcess(IN ASYNC_STATE State,
     if (!Locals->DriverObject) {
 	goto close;
     }
+    /* Keep the driver object alive until the process threads have been
+     * terminated and their derived notifications destroyed. */
+    ObReferenceObjectByPointer(Locals->DriverObject);
     AWAIT(Status, IoUnloadDriver, State, Locals->DriverObject,
 	  FALSE, ExitStatus);
-    Locals->DriverObject = NULL;
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
@@ -299,6 +311,10 @@ close:
 out:
     LoopOverList(ThreadToTerminate, &Process->ThreadList, THREAD, ThreadListEntry) {
 	PsTerminateThread(ThreadToTerminate, ExitStatus, State.AsyncContext);
+    }
+    if (Locals->DriverObject) {
+	ObDereferenceObject(Locals->DriverObject);
+	Locals->DriverObject = NULL;
     }
     KeSignalDispatcherObject(&Process->Header);
     ObDereferenceObject(Process);
