@@ -76,7 +76,7 @@ NTSTATUS TestBootModules()
     Status = NtOpenFile(&ReopenHandle, FILE_WRITE_DATA, &ObjectAttributes, &IoStatus,
 			FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE);
     Success &= ExpectStatus("write-access boot module open", Status,
-			    STATUS_ACCESS_DENIED);
+			    STATUS_SHARING_VIOLATION);
     if (ReopenHandle) {
 	NtClose(ReopenHandle);
 	ReopenHandle = NULL;
@@ -85,7 +85,7 @@ NTSTATUS TestBootModules()
     Status = NtOpenFile(&ReopenHandle, GENERIC_WRITE, &ObjectAttributes, &IoStatus,
 			FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE);
     Success &= ExpectStatus("generic-write boot module open", Status,
-			    STATUS_ACCESS_DENIED);
+			    STATUS_SHARING_VIOLATION);
     if (ReopenHandle) {
 	NtClose(ReopenHandle);
 	ReopenHandle = NULL;
@@ -94,14 +94,14 @@ NTSTATUS TestBootModules()
     Status = NtCreateFile(&ReopenHandle, FILE_READ_DATA, &ObjectAttributes, &IoStatus,
 			  NULL, 0, FILE_SHARE_READ, FILE_OVERWRITE_IF,
 			  FILE_NON_DIRECTORY_FILE, NULL, 0);
-    Success &= ExpectStatus("overwrite boot module open", Status, STATUS_ACCESS_DENIED);
+    Success &= ExpectStatus("overwrite boot module open", Status, STATUS_SHARING_VIOLATION);
     if (ReopenHandle) {
 	NtClose(ReopenHandle);
 	ReopenHandle = NULL;
     }
 
     Status = NtDeleteFile(&ObjectAttributes);
-    Success &= ExpectStatus("NtDeleteFile", Status, STATUS_ACCESS_DENIED);
+    Success &= ExpectStatus("NtDeleteFile", Status, STATUS_SHARING_VIOLATION);
 
     Status = NtCreateSection(&SectionHandle, SECTION_MAP_READ | SECTION_MAP_WRITE, NULL,
 			     NULL, PAGE_READWRITE, SEC_COMMIT, FileHandle);

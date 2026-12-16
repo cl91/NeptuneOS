@@ -158,144 +158,24 @@ NTAPI NTSYSAPI NTSTATUS IoRegisterFileSystem(IN PDEVICE_OBJECT DeviceObject);
 NTAPI NTSYSAPI PFILE_OBJECT IoCreateStreamFileObject(IN PDEVICE_OBJECT DeviceObject);
 
 /*
- * Access Control Types
- */
-typedef struct _SHARE_ACCESS {
-    ULONG OpenCount;
-    ULONG Readers;
-    ULONG Writers;
-    ULONG Deleters;
-    ULONG SharedRead;
-    ULONG SharedWrite;
-    ULONG SharedDelete;
-} SHARE_ACCESS, *PSHARE_ACCESS;
-
-/*
  * Access Control Routines
  */
-FORCEINLINE NTAPI VOID IoSetShareAccess(IN ACCESS_MASK DesiredAccess,
-					IN ULONG DesiredShareAccess,
-					IN OUT PFILE_OBJECT FileObject,
-					OUT PSHARE_ACCESS ShareAccess)
-{
-    BOOLEAN ReadAccess = DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE);
-    BOOLEAN WriteAccess = DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA);
-    BOOLEAN DeleteAccess = DesiredAccess & DELETE;
+NTAPI NTSYSAPI VOID IoSetShareAccess(IN ACCESS_MASK DesiredAccess,
+				     IN ULONG DesiredShareAccess,
+				     IN OUT PFILE_OBJECT FileObject,
+				     OUT PSHARE_ACCESS ShareAccess);
 
-    /* Update basic access */
-    FileObject->ReadAccess = ReadAccess;
-    FileObject->WriteAccess = WriteAccess;
-    FileObject->DeleteAccess = DeleteAccess;
+NTAPI NTSYSAPI NTSTATUS IoCheckShareAccess(IN ACCESS_MASK DesiredAccess,
+					   IN ULONG DesiredShareAccess,
+					   IN OUT PFILE_OBJECT FileObject,
+					   IN OUT PSHARE_ACCESS ShareAccess,
+					   IN BOOLEAN Update);
 
-    /* Check if we have no access as all */
-    if (!ReadAccess && !WriteAccess && !DeleteAccess) {
-        ShareAccess->OpenCount = 0;
-        ShareAccess->Readers = 0;
-        ShareAccess->Writers = 0;
-        ShareAccess->Deleters = 0;
-        ShareAccess->SharedRead = 0;
-        ShareAccess->SharedWrite = 0;
-        ShareAccess->SharedDelete = 0;
-    } else {
-        BOOLEAN SharedRead = DesiredShareAccess & FILE_SHARE_READ;
-        BOOLEAN SharedWrite = DesiredShareAccess & FILE_SHARE_WRITE;
-        BOOLEAN SharedDelete = DesiredShareAccess & FILE_SHARE_DELETE;
+NTAPI NTSYSAPI VOID IoUpdateShareAccess(IN PFILE_OBJECT FileObject,
+					IN OUT PSHARE_ACCESS ShareAccess);
 
-        FileObject->SharedRead = SharedRead;
-        FileObject->SharedWrite = SharedWrite;
-        FileObject->SharedDelete = SharedDelete;
-
-        ShareAccess->OpenCount = 1;
-        ShareAccess->Readers = ReadAccess;
-        ShareAccess->Writers = WriteAccess;
-        ShareAccess->Deleters = DeleteAccess;
-        ShareAccess->SharedRead = SharedRead;
-        ShareAccess->SharedWrite = SharedWrite;
-        ShareAccess->SharedDelete = SharedDelete;
-    }
-}
-
-FORCEINLINE NTAPI NTSTATUS IoCheckShareAccess(IN ACCESS_MASK DesiredAccess,
-					      IN ULONG DesiredShareAccess,
-					      IN OUT PFILE_OBJECT FileObject,
-					      IN OUT PSHARE_ACCESS ShareAccess,
-					      IN BOOLEAN Update)
-{
-    BOOLEAN ReadAccess = DesiredAccess & (FILE_READ_DATA | FILE_EXECUTE);
-    BOOLEAN WriteAccess = DesiredAccess & (FILE_WRITE_DATA | FILE_APPEND_DATA);
-    BOOLEAN DeleteAccess = DesiredAccess & DELETE;
-
-    FileObject->ReadAccess = ReadAccess;
-    FileObject->WriteAccess = WriteAccess;
-    FileObject->DeleteAccess = DeleteAccess;
-
-    /* Check if we have any access */
-    if (ReadAccess || WriteAccess || DeleteAccess) {
-        /* Get shared access masks */
-        BOOLEAN SharedRead = DesiredShareAccess & FILE_SHARE_READ;
-        BOOLEAN SharedWrite = DesiredShareAccess & FILE_SHARE_WRITE;
-        BOOLEAN SharedDelete = DesiredShareAccess & FILE_SHARE_DELETE;
-
-        /* Check if the shared access is violated */
-        if ((ReadAccess && (ShareAccess->SharedRead < ShareAccess->OpenCount)) ||
-            (WriteAccess && (ShareAccess->SharedWrite < ShareAccess->OpenCount)) ||
-            (DeleteAccess && (ShareAccess->SharedDelete < ShareAccess->OpenCount)) ||
-            (ShareAccess->Readers && !SharedRead) ||
-            (ShareAccess->Writers && !SharedWrite) ||
-            (ShareAccess->Deleters && !SharedDelete)) {
-            /* Sharing violation, fail */
-            return STATUS_SHARING_VIOLATION;
-        }
-
-        /* Set them */
-        FileObject->SharedRead = SharedRead;
-        FileObject->SharedWrite = SharedWrite;
-        FileObject->SharedDelete = SharedDelete;
-
-        /* It's not, check if caller wants us to update it */
-        if (Update) {
-            ShareAccess->OpenCount++;
-
-            ShareAccess->Readers += ReadAccess;
-            ShareAccess->Writers += WriteAccess;
-            ShareAccess->Deleters += DeleteAccess;
-            ShareAccess->SharedRead += SharedRead;
-            ShareAccess->SharedWrite += SharedWrite;
-            ShareAccess->SharedDelete += SharedDelete;
-        }
-    }
-    return STATUS_SUCCESS;
-}
-
-FORCEINLINE NTAPI VOID IoUpdateShareAccess(IN PFILE_OBJECT FileObject,
-					   IN OUT PSHARE_ACCESS ShareAccess)
-{
-    if (FileObject->ReadAccess || FileObject->WriteAccess || FileObject->DeleteAccess) {
-        ShareAccess->OpenCount++;
-
-        ShareAccess->Readers += FileObject->ReadAccess;
-        ShareAccess->Writers += FileObject->WriteAccess;
-        ShareAccess->Deleters += FileObject->DeleteAccess;
-        ShareAccess->SharedRead += FileObject->SharedRead;
-        ShareAccess->SharedWrite += FileObject->SharedWrite;
-        ShareAccess->SharedDelete += FileObject->SharedDelete;
-    }
-}
-
-FORCEINLINE NTAPI VOID IoRemoveShareAccess(IN PFILE_OBJECT FileObject,
-					   IN OUT PSHARE_ACCESS ShareAccess)
-{
-    if (FileObject->ReadAccess || FileObject->WriteAccess || FileObject->DeleteAccess) {
-        ShareAccess->OpenCount--;
-
-        ShareAccess->Readers -= FileObject->ReadAccess;
-        ShareAccess->Writers -= FileObject->WriteAccess;
-        ShareAccess->Deleters -= FileObject->DeleteAccess;
-        ShareAccess->SharedRead -= FileObject->SharedRead;
-        ShareAccess->SharedWrite -= FileObject->SharedWrite;
-        ShareAccess->SharedDelete -= FileObject->SharedDelete;
-    }
-}
+NTAPI NTSYSAPI VOID IoRemoveShareAccess(IN PFILE_OBJECT FileObject,
+					IN OUT PSHARE_ACCESS ShareAccess);
 
 /*
  * File Name Helper Routines
