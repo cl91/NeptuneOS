@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <ctype.h>
 
+#define LNXDRV_DIRECTORY_QUERY_SIZE	4096
+
 typedef struct _LNX_DRV_LOADED_MODULE {
     PWSTR ModulePath;
     PVOID ViewBase;
@@ -19,6 +21,11 @@ typedef struct _DELAYED_MODULE_LOADING_WORK {
     PLNX_DRV_LOADED_MODULE Module;
 } DELAYED_MODULE_LOADING_WORK, *PDELAYED_MODULE_LOADING_WORK;
 
+typedef struct _LNX_DRV_DIRECTORY_LINK {
+    LIST_ENTRY Link;
+    PWSTR Path;
+} LNX_DRV_DIRECTORY_LINK, *PLNX_DRV_DIRECTORY_LINK;
+
 static LNX_DRV_EXPORT_TABLE LnxDrvExportTable;
 static LIST_ENTRY LnxDrvPendingIrpList;
 static KTIMER LnxDrvGlobalTimer;
@@ -33,6 +40,8 @@ static SIZE_T LnxDrvModulesDepSize;
 static LIST_ENTRY LnxDrvLoadedModules;
 static LIST_ENTRY LnxDrvDelayedModuleLoadingWorkList;
 static BOOLEAN LnxDrvDbgPrintOnScreen;
+static PWSTR LnxDrvModuleSearchPath;
+static PWSTR LnxDrvFirmwareSearchPath;
 
 static VOID LnxDbgPrint(IN PCSTR String)
 {
@@ -544,9 +553,11 @@ static NTAPI VOID LnxAddModuleWorkerRoutine(IN PDEVICE_OBJECT Unused,
     }
 }
 
-static NTSTATUS LnxDrvOpenFile(IN PWSTR FilePath,
-			       IN ACCESS_MASK DesiredAccess,
-			       OUT HANDLE *FileHandle)
+static NTSTATUS LnxDrvOpenFileWithOptions(IN PCWSTR FilePath,
+					  IN ACCESS_MASK DesiredAccess,
+					  IN ULONG ShareAccess,
+					  IN ULONG CreateOptions,
+					  OUT HANDLE *FileHandle)
 {
     UNICODE_STRING FilePathU;
     RtlInitUnicodeString(&FilePathU, FilePath);
@@ -556,10 +567,19 @@ static NTSTATUS LnxDrvOpenFile(IN PWSTR FilePath,
 			       OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
 
     IO_STATUS_BLOCK IoStatus;
-    return NtCreateFile(FileHandle, DesiredAccess | FILE_READ_DATA | SYNCHRONIZE,
+    return NtCreateFile(FileHandle, DesiredAccess | SYNCHRONIZE,
 			&ObjectAttributes, &IoStatus, NULL, FILE_ATTRIBUTE_NORMAL,
-			FILE_SHARE_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
+			ShareAccess, FILE_OPEN,
+			CreateOptions | FILE_SYNCHRONOUS_IO_NONALERT,
 			NULL, 0);
+}
+
+static NTSTATUS LnxDrvOpenFile(IN PCWSTR FilePath,
+			       IN ACCESS_MASK DesiredAccess,
+			       OUT HANDLE *FileHandle)
+{
+    return LnxDrvOpenFileWithOptions(FilePath, DesiredAccess | FILE_READ_DATA,
+				     FILE_SHARE_READ, 0, FileHandle);
 }
 
 static NTSTATUS LnxDrvMapFileSection(IN PWSTR FilePath,
@@ -739,25 +759,644 @@ static inline PCSTR GetModuleBaseName(IN PCSTR Buffer,
     }
 }
 
-/* Same as GetModuleBaseNameW, but Delimiter is NUL, and Buffer is assume to
- * be NUL terminated. The path separator is also assumed to be '\\'. */
-static inline PWSTR GetModuleBaseNameW(IN PWSTR Buffer)
+static BOOLEAN LnxDrvIsNotFoundStatus(IN NTSTATUS Status)
 {
-    while (*Buffer) {
-	PWSTR NextToken = wcspbrk(Buffer, L"\\");
-	if (!NextToken) {
-	    return Buffer;
-	}
-	Buffer = NextToken + 1;
-    }
-    /* We should never get here. */
-    assert(FALSE);
-    return NULL;
+    return Status == STATUS_OBJECT_NAME_NOT_FOUND ||
+	   Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+	   Status == STATUS_OBJECT_NAME_INVALID ||
+	   Status == STATUS_NO_SUCH_FILE ||
+	   Status == STATUS_NOT_FOUND;
 }
 
-static NTSTATUS LnxDrvLoadModuleWithDependency(IN PWSTR ModulePath,
+static PCWSTR LnxDrvGetBaseName(IN PCWSTR Path)
+{
+    PCWSTR BaseName = Path;
+    for (PCWSTR Cursor = Path; *Cursor; Cursor++) {
+	if (*Cursor == L'\\' || *Cursor == L'/') {
+	    BaseName = Cursor + 1;
+	}
+    }
+    return BaseName;
+}
+
+static BOOLEAN LnxDrvIsDotDirectory(IN PCWSTR Name,
+				    IN SIZE_T NameLength)
+{
+    return (NameLength == 1 && Name[0] == L'.') ||
+	   (NameLength == 2 && Name[0] == L'.' && Name[1] == L'.');
+}
+
+static NTSTATUS LnxDrvAllocatePath(IN PCWSTR Directory,
+				   IN PCWSTR Name,
+				   IN SIZE_T NameLength,
+				   OUT PWSTR *Path)
+{
+    if (!*Directory || !NameLength) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    SIZE_T DirectoryLength = wcslen(Directory);
+    while (DirectoryLength > 1 && Directory[DirectoryLength - 1] == L'\\') {
+	DirectoryLength--;
+    }
+    BOOLEAN NeedSeparator = Directory[DirectoryLength - 1] != L'\\';
+    SIZE_T TotalLength = DirectoryLength + (NeedSeparator ? 1 : 0) + NameLength;
+    if (TotalLength > UNICODE_STRING_MAX_CHARS) {
+	return STATUS_NAME_TOO_LONG;
+    }
+    PWSTR Buffer = ExAllocatePoolWithTag(NonPagedPool,
+					 (TotalLength + 1) * sizeof(WCHAR),
+					 LNXDRV_TAG);
+    if (!Buffer) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(Buffer, Directory, DirectoryLength * sizeof(WCHAR));
+    SIZE_T Offset = DirectoryLength;
+    if (NeedSeparator) {
+	Buffer[Offset++] = L'\\';
+    }
+    RtlCopyMemory(&Buffer[Offset], Name, NameLength * sizeof(WCHAR));
+    Buffer[TotalLength] = UNICODE_NULL;
+    *Path = Buffer;
+    return STATUS_SUCCESS;
+}
+
+static PWSTR LnxDrvAllocateString(IN PCWSTR String, IN SIZE_T Length)
+{
+    PWSTR Copy = ExAllocatePoolWithTag(NonPagedPool, (Length + 1) * sizeof(WCHAR),
+				       LNXDRV_TAG);
+    if (Copy) {
+	RtlCopyMemory(Copy, String, Length * sizeof(WCHAR));
+	Copy[Length] = UNICODE_NULL;
+    }
+    return Copy;
+}
+
+static PWSTR LnxDrvDuplicateString(IN PCWSTR String)
+{
+    return LnxDrvAllocateString(String, wcslen(String));
+}
+
+static NTSTATUS LnxDrvFileExists(IN PCWSTR FilePath)
+{
+    HANDLE FileHandle;
+    NTSTATUS Status = LnxDrvOpenFileWithOptions(FilePath, FILE_READ_DATA,
+						 FILE_SHARE_READ,
+						 FILE_NON_DIRECTORY_FILE,
+						 &FileHandle);
+    if (NT_SUCCESS(Status)) {
+	NtClose(FileHandle);
+    }
+    return Status;
+}
+
+static NTSTATUS LnxDrvFindDirectFile(IN PCWSTR RootPath,
+				     IN PCWSTR RequestedName,
+				     OUT PWSTR *FoundPath)
+{
+    PCWSTR BaseName = LnxDrvGetBaseName(RequestedName);
+    if (!*BaseName) {
+	return STATUS_OBJECT_NAME_INVALID;
+    }
+
+    PWSTR Candidate;
+    NTSTATUS Status = LnxDrvAllocatePath(RootPath, BaseName, wcslen(BaseName),
+					 &Candidate);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    Status = LnxDrvFileExists(Candidate);
+    if (NT_SUCCESS(Status)) {
+	*FoundPath = Candidate;
+	return STATUS_SUCCESS;
+    }
+    ExFreePool(Candidate);
+    if (!LnxDrvIsNotFoundStatus(Status) && Status != STATUS_FILE_IS_A_DIRECTORY) {
+	return Status;
+    }
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static BOOLEAN LnxDrvFileNamesEqual(IN PCWSTR First,
+				    IN SIZE_T FirstLength,
+				    IN PCWSTR Second,
+				    IN SIZE_T SecondLength)
+{
+    if (FirstLength != SecondLength) {
+	return FALSE;
+    }
+    for (SIZE_T i = 0; i < FirstLength; i++) {
+	WCHAR FirstChar = First[i];
+	WCHAR SecondChar = Second[i];
+	if (FirstChar >= L'A' && FirstChar <= L'Z') {
+	    FirstChar += L'a' - L'A';
+	}
+	if (SecondChar >= L'A' && SecondChar <= L'Z') {
+	    SecondChar += L'a' - L'A';
+	}
+	if (FirstChar != SecondChar) {
+	    return FALSE;
+	}
+    }
+    return TRUE;
+}
+
+typedef struct _LNX_DRV_DIRECTORY_MATCH {
+    PCWSTR Name;
+    SIZE_T NameLength;
+    BOOLEAN IsDirectory;
+} LNX_DRV_DIRECTORY_MATCH, *PLNX_DRV_DIRECTORY_MATCH;
+
+typedef NTSTATUS (*LNX_DRV_DIRECTORY_VISITOR)(
+    IN PCWSTR DirectoryPath,
+    IN PFILE_DIRECTORY_INFORMATION Entry,
+    IN PVOID Context,
+    OUT PWSTR *FoundPath);
+
+static NTSTATUS LnxDrvVisitDirectory(IN PCWSTR DirectoryPath,
+				     IN LNX_DRV_DIRECTORY_VISITOR Visitor,
+				     IN PVOID Context,
+				     OUT PWSTR *FoundPath)
+{
+    HANDLE DirectoryHandle;
+    NTSTATUS Status = LnxDrvOpenFileWithOptions(DirectoryPath, FILE_LIST_DIRECTORY,
+						 FILE_SHARE_READ | FILE_SHARE_WRITE |
+						     FILE_SHARE_DELETE,
+						 FILE_DIRECTORY_FILE,
+						 &DirectoryHandle);
+    if (!NT_SUCCESS(Status)) {
+	return LnxDrvIsNotFoundStatus(Status) || Status == STATUS_NOT_A_DIRECTORY ?
+		   STATUS_OBJECT_NAME_NOT_FOUND : Status;
+    }
+
+    PVOID Buffer = ExAllocatePoolWithTag(NonPagedPool, LNXDRV_DIRECTORY_QUERY_SIZE,
+					 LNXDRV_TAG);
+    if (!Buffer) {
+	NtClose(DirectoryHandle);
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    BOOLEAN FirstQuery = TRUE;
+    Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    for (;;) {
+	IO_STATUS_BLOCK IoStatus;
+	NTSTATUS QueryStatus = NtQueryDirectoryFile(DirectoryHandle, NULL, NULL, NULL,
+						     &IoStatus, Buffer,
+						     LNXDRV_DIRECTORY_QUERY_SIZE,
+						     FileDirectoryInformation, FALSE,
+						     NULL, FirstQuery);
+	FirstQuery = FALSE;
+	if (!NT_SUCCESS(QueryStatus)) {
+	    if (!LnxDrvIsNotFoundStatus(QueryStatus) &&
+		QueryStatus != STATUS_NO_MORE_FILES) {
+		Status = QueryStatus;
+	    }
+	    break;
+	}
+	if (!IoStatus.Information) {
+	    break;
+	}
+
+	ULONG Offset = 0;
+	while (Offset < IoStatus.Information) {
+	    PFILE_DIRECTORY_INFORMATION Entry =
+		(PFILE_DIRECTORY_INFORMATION)((PUCHAR)Buffer + Offset);
+	    ULONG Remaining = IoStatus.Information - Offset;
+	    ULONG NameOffset = FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName);
+	    if (Remaining < NameOffset ||
+		Entry->FileNameLength > Remaining - NameOffset ||
+		(Entry->FileNameLength & (sizeof(WCHAR) - 1))) {
+		Status = STATUS_OBJECT_NAME_NOT_FOUND;
+		goto out;
+	    }
+
+	    Status = Visitor(DirectoryPath, Entry, Context, FoundPath);
+	    if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+		goto out;
+	    }
+
+	    if (!Entry->NextEntryOffset) {
+		break;
+	    }
+	    if (Entry->NextEntryOffset > IoStatus.Information - Offset) {
+		Status = STATUS_OBJECT_NAME_NOT_FOUND;
+		goto out;
+	    }
+	    Offset += Entry->NextEntryOffset;
+	}
+	Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+out:
+    ExFreePool(Buffer);
+    NtClose(DirectoryHandle);
+    return Status;
+}
+
+static NTSTATUS LnxDrvMatchDirectoryEntry(IN PCWSTR DirectoryPath,
+					  IN PFILE_DIRECTORY_INFORMATION Entry,
+					  IN PVOID Context,
+					  OUT PWSTR *FoundPath)
+{
+    PLNX_DRV_DIRECTORY_MATCH Match = Context;
+    SIZE_T NameLength = Entry->FileNameLength / sizeof(WCHAR);
+    BOOLEAN IsDirectory = Entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+    if (IsDirectory != Match->IsDirectory ||
+	!LnxDrvFileNamesEqual(Entry->FileName, NameLength,
+			      Match->Name, Match->NameLength)) {
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    return LnxDrvAllocatePath(DirectoryPath, Entry->FileName, NameLength, FoundPath);
+}
+
+static NTSTATUS LnxDrvFindEntryInDirectory(IN PCWSTR DirectoryPath,
+					   IN PCWSTR EntryName,
+					   IN SIZE_T EntryNameLength,
+					   IN BOOLEAN FindDirectory,
+					   OUT PWSTR *FoundPath)
+{
+    LNX_DRV_DIRECTORY_MATCH Match = {
+	.Name = EntryName,
+	.NameLength = EntryNameLength,
+	.IsDirectory = FindDirectory
+    };
+    return LnxDrvVisitDirectory(DirectoryPath, LnxDrvMatchDirectoryEntry,
+				&Match, FoundPath);
+}
+
+typedef struct _LNX_DRV_DIRECTORY_SEARCH {
+    PCWSTR BaseName;
+    SIZE_T BaseNameLength;
+    LIST_ENTRY Subdirectories;
+} LNX_DRV_DIRECTORY_SEARCH, *PLNX_DRV_DIRECTORY_SEARCH;
+
+static NTSTATUS LnxDrvCollectFilesAndSubdirectories(
+    IN PCWSTR DirectoryPath,
+    IN PFILE_DIRECTORY_INFORMATION Entry,
+    IN PVOID Context,
+    OUT PWSTR *FoundPath)
+{
+    PLNX_DRV_DIRECTORY_SEARCH Search = Context;
+    SIZE_T NameLength = Entry->FileNameLength / sizeof(WCHAR);
+    BOOLEAN IsDirectory = Entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+    if (!IsDirectory &&
+	LnxDrvFileNamesEqual(Entry->FileName, NameLength,
+			     Search->BaseName, Search->BaseNameLength)) {
+	return LnxDrvAllocatePath(DirectoryPath, Entry->FileName,
+				  NameLength, FoundPath);
+    }
+
+    if (IsDirectory && !LnxDrvIsDotDirectory(Entry->FileName, NameLength)) {
+	PLNX_DRV_DIRECTORY_LINK Subdirectory =
+	    ExAllocatePoolWithTag(NonPagedPool, sizeof(*Subdirectory), LNXDRV_TAG);
+	if (!Subdirectory) {
+	    return STATUS_INSUFFICIENT_RESOURCES;
+	}
+	NTSTATUS Status = LnxDrvAllocatePath(DirectoryPath, Entry->FileName,
+					     NameLength, &Subdirectory->Path);
+	if (!NT_SUCCESS(Status)) {
+	    ExFreePool(Subdirectory);
+	    return Status;
+	}
+	InsertTailList(&Search->Subdirectories, &Subdirectory->Link);
+    }
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static NTSTATUS LnxDrvFindFileRecursive(IN PCWSTR DirectoryPath,
+					IN PCWSTR BaseName,
+					OUT PWSTR *FoundPath)
+{
+    LNX_DRV_DIRECTORY_SEARCH Search = {
+	.BaseName = BaseName,
+	.BaseNameLength = wcslen(BaseName)
+    };
+    InitializeListHead(&Search.Subdirectories);
+
+    NTSTATUS Status = LnxDrvVisitDirectory(DirectoryPath,
+					   LnxDrvCollectFilesAndSubdirectories,
+					   &Search, FoundPath);
+    if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+	goto out;
+    }
+
+    while (!IsListEmpty(&Search.Subdirectories)) {
+	PLNX_DRV_DIRECTORY_LINK Subdirectory =
+	    CONTAINING_RECORD(Search.Subdirectories.Flink,
+			      LNX_DRV_DIRECTORY_LINK, Link);
+	RemoveEntryList(&Subdirectory->Link);
+	PWSTR ChildPath = Subdirectory->Path;
+	ExFreePool(Subdirectory);
+	Status = LnxDrvFindFileRecursive(ChildPath, BaseName, FoundPath);
+	ExFreePool(ChildPath);
+	if (NT_SUCCESS(Status)) {
+	    goto out;
+	}
+	if (!LnxDrvIsNotFoundStatus(Status) &&
+	    Status != STATUS_NOT_IMPLEMENTED &&
+	    Status != STATUS_INVALID_DEVICE_REQUEST &&
+	    Status != STATUS_NOT_A_DIRECTORY) {
+	    goto out;
+	}
+	Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+out:
+    while (!IsListEmpty(&Search.Subdirectories)) {
+	PLNX_DRV_DIRECTORY_LINK Subdirectory =
+	    CONTAINING_RECORD(Search.Subdirectories.Flink,
+			      LNX_DRV_DIRECTORY_LINK, Link);
+	RemoveEntryList(&Subdirectory->Link);
+	ExFreePool(Subdirectory->Path);
+	ExFreePool(Subdirectory);
+    }
+    return Status;
+}
+
+static NTSTATUS LnxDrvFindRelativeFile(IN PCWSTR SearchPath,
+				       IN PCWSTR RequestedName,
+				       OUT PWSTR *FoundPath)
+{
+    if (RequestedName[0] == L'\\') {
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+    PWSTR CurrentPath = LnxDrvDuplicateString(SearchPath);
+    if (!CurrentPath) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    PCWSTR Cursor = RequestedName;
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    while (*Cursor) {
+	PCWSTR Slash = wcschr(Cursor, L'\\');
+	SIZE_T NameLength = Slash ? Slash - Cursor : wcslen(Cursor);
+	if (!NameLength || (Slash && !Slash[1]) ||
+	    LnxDrvIsDotDirectory(Cursor, NameLength)) {
+	    Status = STATUS_OBJECT_NAME_INVALID;
+	    break;
+	}
+
+	BOOLEAN FindDirectory = Slash != NULL;
+	PWSTR NextPath = NULL;
+	Status = LnxDrvFindEntryInDirectory(CurrentPath, Cursor, NameLength,
+					    FindDirectory, &NextPath);
+	ExFreePool(CurrentPath);
+	CurrentPath = NULL;
+	if (!NT_SUCCESS(Status)) {
+	    break;
+	}
+	CurrentPath = NextPath;
+	if (!FindDirectory) {
+	    *FoundPath = CurrentPath;
+	    return STATUS_SUCCESS;
+	}
+	Cursor = Slash + 1;
+    }
+    if (CurrentPath) {
+	ExFreePool(CurrentPath);
+    }
+    return Status;
+}
+
+static NTSTATUS LnxDrvFindFileInSearchPath(IN PCWSTR SearchPath,
+					   IN PCWSTR RequestedName,
+					   OUT PWSTR *FoundPath)
+{
+    NTSTATUS Status = LnxDrvFindRelativeFile(SearchPath, RequestedName, FoundPath);
+    /* Some roots, such as the deviceless \??\BootModules object directory,
+     * cannot enumerate directories and return STATUS_NOT_IMPLEMENTED or
+     * STATUS_INVALID_DEVICE_REQUEST. Retry with a direct open instead of
+     * treating these errors as a missing file. */
+    if (Status == STATUS_NOT_IMPLEMENTED ||
+	Status == STATUS_INVALID_DEVICE_REQUEST) {
+	return LnxDrvFindDirectFile(SearchPath, RequestedName, FoundPath);
+    }
+    if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+	return Status;
+    }
+    Status = LnxDrvFindFileRecursive(SearchPath, LnxDrvGetBaseName(RequestedName),
+				     FoundPath);
+    if (Status == STATUS_NOT_IMPLEMENTED ||
+	Status == STATUS_INVALID_DEVICE_REQUEST) {
+	return LnxDrvFindDirectFile(SearchPath, RequestedName, FoundPath);
+    }
+    return Status;
+}
+
+static BOOLEAN LnxDrvIsPathListWhitespace(IN WCHAR Char)
+{
+    return Char == L' ' || Char == L'\t';
+}
+
+typedef NTSTATUS (*LNX_DRV_SEARCH_PATH_RESOLVER)(IN PCWSTR SearchPath,
+						 IN PCWSTR RequestedName,
+						 OUT PWSTR *FoundPath);
+
+static NTSTATUS LnxDrvFindFileInSearchPaths(IN PCWSTR SearchPaths,
+					    IN PCWSTR RequestedName,
+					    IN LNX_DRV_SEARCH_PATH_RESOLVER Resolver,
+					    OUT PWSTR *FoundPath)
+{
+    if (!SearchPaths) {
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+    PCWSTR Cursor = SearchPaths;
+    while (TRUE) {
+	PCWSTR End = Cursor;
+	while (*End && *End != L';') {
+	    End++;
+	}
+	PCWSTR Start = Cursor;
+	while (Start < End && LnxDrvIsPathListWhitespace(*Start)) {
+	    Start++;
+	}
+	while (End > Start && LnxDrvIsPathListWhitespace(End[-1])) {
+	    End--;
+	}
+	if (Start < End) {
+	    PWSTR SearchPath = LnxDrvAllocateString(Start, End - Start);
+	    if (!SearchPath) {
+		return STATUS_INSUFFICIENT_RESOURCES;
+	    }
+	    NTSTATUS Status = Resolver(SearchPath, RequestedName, FoundPath);
+	    ExFreePool(SearchPath);
+	    if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+		return Status;
+	    }
+	}
+	if (!*End) {
+	    break;
+	}
+	Cursor = End + 1;
+    }
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static NTSTATUS LnxDrvConvertAnsiPath(IN PCSTR Path,
+				      OUT PWSTR *UnicodePath)
+{
+    SIZE_T Length = strlen(Path);
+    if (!Length) {
+	return STATUS_OBJECT_NAME_INVALID;
+    }
+    PWSTR Buffer = ExAllocatePoolWithTag(NonPagedPool,
+					 (Length + 1) * sizeof(WCHAR),
+					 LNXDRV_TAG);
+    if (!Buffer) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    for (SIZE_T i = 0; i < Length; i++) {
+	WCHAR Char = (WCHAR)(UCHAR)Path[i];
+	Buffer[i] = Char == L'/' ? L'\\' : Char;
+    }
+    Buffer[Length] = UNICODE_NULL;
+    *UnicodePath = Buffer;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS LnxDrvFindModulePath(IN PCWSTR ModuleReference,
+				     OUT PWSTR *ModulePath)
+{
+    PCWSTR BaseName = LnxDrvGetBaseName(ModuleReference);
+    if (!*BaseName) {
+	return STATUS_OBJECT_NAME_INVALID;
+    }
+
+    if (LnxDrvModuleSearchPath) {
+	NTSTATUS Status = LnxDrvFindFileInSearchPaths(LnxDrvModuleSearchPath,
+						      ModuleReference,
+						      LnxDrvFindFileInSearchPath,
+						      ModulePath);
+	if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+	    return Status;
+	}
+    }
+
+    /* Preserve support for explicit module paths outside the search paths. */
+    if (!LnxDrvModuleSearchPath && ModuleReference[0] == L'\\' &&
+	NT_SUCCESS(LnxDrvFileExists(ModuleReference))) {
+	*ModulePath = LnxDrvDuplicateString(ModuleReference);
+	return *ModulePath ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
+    }
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static BOOLEAN LnxDrvIsLowerCaseString(IN PCWSTR String)
+{
+    for (; *String; String++) {
+	if (*String >= L'A' && *String <= L'Z') {
+	    return FALSE;
+	}
+    }
+    return TRUE;
+}
+
+static NTSTATUS LnxDrvPrependUnderscoreToBaseName(IN PCWSTR Path,
+						  OUT PWSTR *ModifiedPath)
+{
+    PCWSTR BaseName = LnxDrvGetBaseName(Path);
+    SIZE_T PrefixLength = BaseName - Path;
+    SIZE_T PathLength = wcslen(Path);
+    SIZE_T BaseNameLength = PathLength - PrefixLength;
+    if (PathLength + 1 > UNICODE_STRING_MAX_CHARS) {
+	return STATUS_NAME_TOO_LONG;
+    }
+
+    PWSTR Buffer = ExAllocatePoolWithTag(NonPagedPool,
+					 (PathLength + 2) * sizeof(WCHAR),
+					 LNXDRV_TAG);
+    if (!Buffer) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(Buffer, Path, PrefixLength * sizeof(WCHAR));
+    Buffer[PrefixLength] = L'_';
+    RtlCopyMemory(&Buffer[PrefixLength + 1], BaseName,
+		  (BaseNameLength + 1) * sizeof(WCHAR));
+    *ModifiedPath = Buffer;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS LnxDrvFindFirmwareFileInSearchPath(IN PCWSTR SearchPath,
+						   IN PCWSTR RequestedName,
+						   OUT PWSTR *FoundPath)
+{
+    NTSTATUS Status = LnxDrvFindRelativeFile(SearchPath, RequestedName, FoundPath);
+    /* Like above, directory enumeration is unavailable for some roots, such as
+     * the \??\BootModules object directory, and for drivers that do not support
+     * IRP_MN_QUERY_DIRECTORY. These statuses do not mean the file is absent, so
+     * try the full relative path directly without recursing. */
+    if (Status != STATUS_NOT_IMPLEMENTED &&
+	Status != STATUS_INVALID_DEVICE_REQUEST) {
+	return Status;
+    }
+
+    PWSTR Candidate;
+    Status = LnxDrvAllocatePath(SearchPath, RequestedName,
+				wcslen(RequestedName), &Candidate);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    Status = LnxDrvFileExists(Candidate);
+    if (NT_SUCCESS(Status)) {
+	*FoundPath = Candidate;
+	return STATUS_SUCCESS;
+    }
+    ExFreePool(Candidate);
+    if (!LnxDrvIsNotFoundStatus(Status) && Status != STATUS_FILE_IS_A_DIRECTORY &&
+	Status != STATUS_NOT_A_DIRECTORY) {
+	return Status;
+    }
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+static NTSTATUS LnxDrvFindFirmwarePath(IN PCSTR Name,
+				       OUT PWSTR *FirmwarePath)
+{
+    PWSTR RequestedName;
+    NTSTATUS Status = LnxDrvConvertAnsiPath(Name, &RequestedName);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
+    if (!LnxDrvFirmwareSearchPath) {
+	Status = STATUS_OBJECT_NAME_NOT_FOUND;
+	goto out;
+    }
+
+    PCWSTR BaseName = LnxDrvGetBaseName(RequestedName);
+    if (*BaseName && LnxDrvIsLowerCaseString(BaseName)) {
+	PWSTR ModifiedName;
+	Status = LnxDrvPrependUnderscoreToBaseName(RequestedName, &ModifiedName);
+	if (!NT_SUCCESS(Status)) {
+	    goto out;
+	}
+	Status = LnxDrvFindFileInSearchPaths(LnxDrvFirmwareSearchPath, ModifiedName,
+					     LnxDrvFindFirmwareFileInSearchPath,
+					     FirmwarePath);
+	ExFreePool(ModifiedName);
+	if (NT_SUCCESS(Status) || !LnxDrvIsNotFoundStatus(Status)) {
+	    goto out;
+	}
+    }
+
+    Status = LnxDrvFindFileInSearchPaths(LnxDrvFirmwareSearchPath, RequestedName,
+					 LnxDrvFindFirmwareFileInSearchPath,
+					 FirmwarePath);
+out:
+    ExFreePool(RequestedName);
+    return Status;
+}
+
+static NTSTATUS LnxDrvLoadModuleWithDependency(IN PWSTR ModuleReference,
 					       IN OPTIONAL PKEVENT Event)
 {
+    PWSTR ModulePath = NULL;
+    NTSTATUS Status = LnxDrvFindModulePath(ModuleReference, &ModulePath);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
     /* Parse the modules.dep file to load its dependencies, before loading the given module. */
     if (LnxDrvModulesDepSize) {
 	for (PCSTR Buffer = LnxDrvModulesDep;
@@ -771,12 +1410,10 @@ static NTSTATUS LnxDrvLoadModuleWithDependency(IN PWSTR ModulePath,
 	    _snwprintf(NameBuffer, ARRAYSIZE(NameBuffer), L"%.*hs",
 		       BaseNameLength, Buffer);
 	    /* Make sure we are looking at the entry for this module */
-	    if (wcscmp(NameBuffer, GetModuleBaseNameW(ModulePath))) {
+	    if (wcscmp(NameBuffer, LnxDrvGetBaseName(ModulePath))) {
 		Buffer = GetNextLine(Buffer);
 		continue;
 	    }
-	    _snwprintf(NameBuffer, ARRAYSIZE(NameBuffer), L"\\??\\BootModules\\%.*hs",
-		       BaseNameLength, Buffer);
 
 	    /* Skip the basename as well as the ':', and optionally the ' ' after it */
 	    Buffer += BaseNameLength + 1;
@@ -789,12 +1426,11 @@ static NTSTATUS LnxDrvLoadModuleWithDependency(IN PWSTR ModulePath,
 		if (!*Buffer || !BaseNameLength) {
 		    break;
 		}
-		/* For now we will hard-code the module search path */
-		_snwprintf(NameBuffer, ARRAYSIZE(NameBuffer), L"\\??\\BootModules\\%.*hs",
+		_snwprintf(NameBuffer, ARRAYSIZE(NameBuffer), L"%.*hs",
 			   BaseNameLength, Buffer);
 		NTSTATUS Status = LnxDrvLoadModuleWithDependency(NameBuffer, Event);
 		if (!NT_SUCCESS(Status)) {
-		    return Status;
+		    goto out;
 		}
 		Buffer += BaseNameLength;
 		if (*Buffer == ' ') {
@@ -806,7 +1442,11 @@ static NTSTATUS LnxDrvLoadModuleWithDependency(IN PWSTR ModulePath,
 	    }
 	}
     }
-    return LnxDrvLoadModule(ModulePath, Event);
+
+    Status = LnxDrvLoadModule(ModulePath, Event);
+out:
+    ExFreePool(ModulePath);
+    return Status;
 }
 
 FORCEINLINE BOOLEAN IsHexDigit(IN CHAR Digit)
@@ -899,16 +1539,14 @@ static NTSTATUS LnxRequestModule(IN PCSTR AliasPath,
 	    }
 	}
 
-	/* For now we will hard-code the module search path */
 	WCHAR ModuleToLoad[512];
 	_snwprintf(ModuleToLoad, ARRAYSIZE(ModuleToLoad),
-		   L"\\??\\BootModules\\%hs.ko", BaseNameHyphen);
+		   L"%hs.ko", BaseNameHyphen);
 	NTSTATUS Status = LnxDrvLoadModuleWithDependency(ModuleToLoad, Event);
 	if (!NT_SUCCESS(Status)) {
 	    /* Try the module file name without hyphen conversion */
 	    _snwprintf(ModuleToLoad, ARRAYSIZE(ModuleToLoad),
-		       L"\\??\\BootModules\\%.*hs.ko",
-		       BaseNameLength, Buffer);
+		       L"%.*hs.ko", BaseNameLength, Buffer);
 	    return LnxDrvLoadModuleWithDependency(ModuleToLoad, Event);
 	} else {
 	    return STATUS_SUCCESS;
@@ -921,13 +1559,15 @@ static NTSTATUS LnxRequestFirmware(IN PCSTR Name,
 				   OUT PVOID *Data,
 				   OUT SIZE_T *Size)
 {
-    ULONG NameLength;
-    Name = GetModuleBaseName(Name, &NameLength, '\\');
-    WCHAR PathBuffer[512] = {};
-    /* For now we will hard-code the firmware search path */
-    _snwprintf(PathBuffer, ARRAYSIZE(PathBuffer), L"\\??\\BootModules\\%hs", Name);
+    PWSTR FirmwarePath;
+    NTSTATUS Status = LnxDrvFindFirmwarePath(Name, &FirmwarePath);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
     SIZE_T ViewSize = 0;
-    return LnxDrvMapFileSection(PathBuffer, Data, &ViewSize, Size);
+    Status = LnxDrvMapFileSection(FirmwarePath, Data, &ViewSize, Size);
+    ExFreePool(FirmwarePath);
+    return Status;
 }
 
 static VOID LnxReleaseFirmware(IN PCVOID Data)
@@ -1612,6 +2252,44 @@ static NTSTATUS LnxDrvQueryServiceKey(IN PUNICODE_STRING RegistryPath,
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS LnxDrvQueryServiceString(IN PUNICODE_STRING RegistryPath,
+					 IN PWSTR ValueNameString,
+					 OUT PWSTR *pValue)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION ValueInfo;
+    NTSTATUS Status = LnxDrvQueryServiceKey(RegistryPath, REG_SZ, ValueNameString,
+					    &ValueInfo);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
+    if (!ValueInfo->DataLength ||
+	ValueInfo->DataLength % sizeof(WCHAR) ||
+	ValueInfo->DataLength / sizeof(WCHAR) >= UNICODE_STRING_MAX_CHARS) {
+	ExFreePool(ValueInfo);
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+    SIZE_T Length = ValueInfo->DataLength / sizeof(WCHAR);
+    PWSTR Value = ExAllocatePoolWithTag(NonPagedPool,
+					(Length + 1) * sizeof(WCHAR),
+					LNXDRV_TAG);
+    if (!Value) {
+	ExFreePool(ValueInfo);
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(Value, ValueInfo->Data, ValueInfo->DataLength);
+    Value[Length] = UNICODE_NULL;
+    ExFreePool(ValueInfo);
+
+    if (!*Value) {
+	ExFreePool(Value);
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    *pValue = Value;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS LnxDrvLoadImage(IN PWSTR ImagePath,
 				OUT PVOID *pImageBase,
 				OUT PVOID *pLoadedBase,
@@ -1794,6 +2472,17 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     ExFreePool(ValueInfo);
     if (!NT_SUCCESS(Status)) {
 	return Status;
+    }
+
+    Status = LnxDrvQueryServiceString(RegistryPath, L"ModuleSearchPath",
+				      &LnxDrvModuleSearchPath);
+    if (!NT_SUCCESS(Status)) {
+	goto err;
+    }
+    Status = LnxDrvQueryServiceString(RegistryPath, L"FirmwareSearchPath",
+				      &LnxDrvFirmwareSearchPath);
+    if (!NT_SUCCESS(Status)) {
+	goto err;
     }
 
     /* Call extension entry */

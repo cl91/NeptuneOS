@@ -482,6 +482,8 @@ LoadIntoBusDriver = 1
 Parameter.DriverExtensionImage = REG_SZ:\??\BootModules\lnxdrv.elf
 Parameter.ModulesAliasDatabase = REG_SZ:\??\BootModules\modules.alias
 Parameter.ModulesDepDatabase = REG_SZ:\??\BootModules\modules.dep
+Parameter.ModuleSearchPath = REG_SZ:\??\BootModules;\SystemRoot\drivers\lnxdrv
+Parameter.FirmwareSearchPath = REG_SZ:\??\BootModules;\SystemRoot\firmware
 
 [Service.usbhci]
 Match = PCI\CC_0C03
