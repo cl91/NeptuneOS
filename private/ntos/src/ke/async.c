@@ -784,6 +784,10 @@ NTSTATUS NtAsyncContinue(IN PTHREAD Thread,
 	     * suspend the thread. */
 	    assert(!Thread->Suspended);
 	    assert(Thread->SuspendedAsyncObjId == KE_INVALID_ASYNC_OBJ_ID);
+	    /* The caller's reply cap must be saved because the service dispatcher
+	     * will continue processing other messages and reply to this thread
+	     * from the ready thread list once the async object completes. */
+	    RET_ERR(KiServiceSaveReplyCap(Thread));
 	    Thread->Suspended = TRUE;
 	    Thread->SuspendedAsyncObjId = AsyncObjId;
 	    return STATUS_NTOS_NO_REPLY;
