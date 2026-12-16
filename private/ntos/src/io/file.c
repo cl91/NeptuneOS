@@ -266,11 +266,13 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    /* If the desired access or the share access is different from the master file,
-     * or we are requesting to delete the file (this include overwrite, supersede,
-     * and rename), call the driver to create a new driver-side handle. Otherwise,
-     * simply create a slave file object which does not have a driver-side handle. */
-    BOOLEAN CallDriver = DispositionIsOverwrite(OpenPacket->Disposition) ||
+    /* If the master's driver-side handle is gone, or the desired access or the share
+     * access is different from the master file, or we are requesting to delete the file
+     * (this include overwrite, supersede, and rename), call the driver to create a new
+     * driver-side handle. Otherwise, simply create a slave file object which does not
+     * have a driver-side handle. */
+    BOOLEAN CallDriver = FileObject->Fcb->MasterCleaned ||
+	DispositionIsOverwrite(OpenPacket->Disposition) ||
 	(IoReadAccessDesired(DesiredAccess) != FileObject->ReadAccess) ||
 	(IoWriteAccessDesired(DesiredAccess) != FileObject->WriteAccess) ||
 	(IoDeleteAccessDesired(DesiredAccess) != FileObject->DeleteAccess) ||
@@ -405,6 +407,12 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
     }
     /* File with a driver-side handle must have a device object. */
     assert(FileObj->DeviceObject);
+    /* Once the master's driver-side handle is being cleaned up, it cannot be reused
+     * by any subsequent slave open. Set this before queuing the IRP so a concurrent
+     * open cannot observe a stale driver handle. */
+    if (FileObj->Fcb && TargetFileObject == FileObj->Fcb->MasterFileObject) {
+	FileObj->Fcb->MasterCleaned = TRUE;
+    }
     /* If the file has a driver-side handle, send the driver a IRP_MJ_CLEANUP
      * for the needed cleanup. */
     IO_REQUEST_PARAMETERS Irp = {
@@ -2030,6 +2038,8 @@ VOID IoDbgDumpFileObject(IN PIO_FILE_OBJECT File,
 	DbgPrint("    IsDirectory = %d\n", File->Fcb->IsDirectory);
 	RtlDbgPrintIndentation(Indentation);
 	DbgPrint("    MasterClosed = %d\n", File->Fcb->MasterClosed);
+	RtlDbgPrintIndentation(Indentation);
+	DbgPrint("    MasterCleaned = %d\n", File->Fcb->MasterCleaned);
 	RtlDbgPrintIndentation(Indentation);
 	DbgPrint("    OpenInProgress = %d\n", File->Fcb->OpenInProgress);
 	RtlDbgPrintIndentation(Indentation);

@@ -227,6 +227,8 @@ typedef struct _IO_FILE_CONTROL_BLOCK {
     BOOLEAN OpenInProgress; /* TRUE if there is an existing FILE open request in progress. */
     BOOLEAN IsDirectory;  /* TRUE if the FCB is for a directory file. */
     BOOLEAN MasterClosed; /* TRUE if the master file object has no open handle. */
+    BOOLEAN MasterCleaned; /* TRUE if IRP_MJ_CLEANUP has been sent for the master file
+			    * object, so its driver-side handle can no longer be reused. */
 } IO_FILE_CONTROL_BLOCK, *PIO_FILE_CONTROL_BLOCK;
 
 /*
