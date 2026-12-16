@@ -105,6 +105,7 @@ NTSTATUS KiAsyncContinue(IN PASYNC_CONTEXT AsyncContext);
 NTSTATUS KiGetAsyncContext(IN PTHREAD Thread,
 			   IN OPTIONAL ULONG MsgBufferEnd,
 			   OUT PASYNC_CONTEXT *pAsyncCtx);
+NTSTATUS KiServiceSaveReplyCap(IN PTHREAD Thread);
 VOID KiPutAsyncContext(IN PASYNC_CONTEXT AsyncCtx);
 NTSTATUS KiInitExecutiveServices();
 VOID KiDispatchExecutiveServices();

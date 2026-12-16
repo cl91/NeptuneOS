@@ -803,7 +803,7 @@ static inline NTSTATUS KiServiceMapPnpEventBuffer(IN PTHREAD Thread,
 			       ClientAddress, BufferLength);
 }
 
-static NTSTATUS KiServiceSaveReplyCap(IN PTHREAD Thread)
+NTSTATUS KiServiceSaveReplyCap(IN PTHREAD Thread)
 {
     assert(Thread->ReplyEndpoint.TreeNode.CNode != NULL);
     int Error = seL4_CNode_SaveCaller(Thread->ReplyEndpoint.TreeNode.CNode->TreeNode.Cap,
