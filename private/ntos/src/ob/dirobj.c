@@ -241,18 +241,31 @@ NTSTATUS ObDirectoryObjectInsertPath(IN POBJECT_DIRECTORY Directory,
 				     IN PCSTR EmptyObjectName,
 				     IN BOOLEAN CaseInsensitive)
 {
-    assert(Path[0] != OBJ_NAME_PATH_SEPARATOR);
+    if (!Directory) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    if (!ObObjectIsType(Directory, OBJECT_TYPE_DIRECTORY)) {
+	return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    if (!Path || Path[0] == OBJ_NAME_PATH_SEPARATOR) {
+	return STATUS_OBJECT_PATH_INVALID;
+    }
+
     ULONG Sep = ObLocateFirstPathSeparator(Path);
     while (Sep && Path[Sep] == OBJ_NAME_PATH_SEPARATOR) {
 	POBJECT_DIRECTORY ChildDir = NULL;
 	NTSTATUS Status = ObpLookupDirectoryEntry(Directory, Path, Sep, CaseInsensitive,
 						  (POBJECT *)&ChildDir, NULL);
-	if (!NT_SUCCESS(Status)) {
+	if (Status == STATUS_OBJECT_NAME_NOT_FOUND) {
 	    RET_ERR(ObCreateObject(OBJECT_TYPE_DIRECTORY, (POBJECT *)&ChildDir, NULL));
 	    RET_ERR_EX(ObpDirectoryObjectInsertObject(Directory, ChildDir, Path, Sep),
 		       ObDereferenceObject(ChildDir));
 	    OBJECT_TO_OBJECT_HEADER(ChildDir)->ParentObject = Directory;
 	    ObReferenceObjectByPointer(Directory);
+	} else if (!NT_SUCCESS(Status)) {
+	    return Status;
+	} else if (!ObObjectIsType(ChildDir, OBJECT_TYPE_DIRECTORY)) {
+	    return STATUS_OBJECT_TYPE_MISMATCH;
 	}
 	Path += Sep + 1;
 	Directory = ChildDir;
@@ -260,8 +273,9 @@ NTSTATUS ObDirectoryObjectInsertPath(IN POBJECT_DIRECTORY Directory,
     }
 
     if (*Path) {
-	assert(Sep);
-	assert(Path[Sep] == '\0');
+	if (!Sep || Path[Sep] != '\0') {
+	    return STATUS_OBJECT_PATH_INVALID;
+	}
 	return ObpDirectoryObjectInsertObject(Directory, Object, Path, Sep);
     } else {
 	return ObpDirectoryObjectInsertObject(Directory, Object,
