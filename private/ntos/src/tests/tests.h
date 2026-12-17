@@ -5,5 +5,6 @@
 #include <printf.h>
 
 VOID MmRunTests();
+VOID ObRunTests();
 VOID ExRunTests();
 VOID IoRunTests();
