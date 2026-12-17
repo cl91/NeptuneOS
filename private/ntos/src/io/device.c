@@ -234,21 +234,43 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
 
     if (Device->Vcb && !MasterFileObject && !OpenPacket->OpenTargetDirectory) {
 	/* If the open is case-insensitive, we insert with an all-lower case path. */
+	BOOLEAN CaseInsensitive = Attributes & OBJ_CASE_INSENSITIVE;
+	/* For directories, append a trailing backslash so the object manager creates
+	 * an object directory and caches the file object under it as ".". */
+	BOOLEAN IsDirectory = (OpenPacket->CreateOptions & FILE_DIRECTORY_FILE) ||
+	    (OpenPacket->FileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+	SIZE_T SubPathLength = strlen(SubPath);
+	BOOLEAN AddTrailingSeparator = IsDirectory && SubPathLength &&
+	    SubPath[SubPathLength - 1] != OBJ_NAME_PATH_SEPARATOR;
 	PCHAR ObjectName = NULL;
-	if (Attributes & OBJ_CASE_INSENSITIVE) {
-	    ObjectName = ExAllocatePoolWithTag(strlen(SubPath) + 1, NTOS_IO_TAG);
+	PCSTR InsertPath = SubPath;
+	if (CaseInsensitive || AddTrailingSeparator) {
+	    SIZE_T ObjectNameSize =
+		SubPathLength + (AddTrailingSeparator ? 1 : 0) + 1;
+	    ObjectName = ExAllocatePoolWithTag(ObjectNameSize, NTOS_IO_TAG);
 	    if (!ObjectName) {
 		Status = STATUS_INSUFFICIENT_RESOURCES;
 		goto out;
 	    }
-	    for (PCSTR p = SubPath; p[0]; p++) {
-		ObjectName[p - SubPath] = tolower(*p);
+	    for (SIZE_T i = 0; i < SubPathLength; i++) {
+		CHAR Char = SubPath[i];
+		ObjectName[i] = CaseInsensitive ? tolower((UCHAR)Char) : Char;
 	    }
+	    if (AddTrailingSeparator) {
+		ObjectName[SubPathLength++] = OBJ_NAME_PATH_SEPARATOR;
+	    }
+	    ObjectName[SubPathLength] = '\0';
+	    InsertPath = ObjectName;
+	}
+	if (CaseInsensitive) {
 	    /* Set the case-insensitivity flag of the file object according. */
 	    Locals->FileObject->Flags |= FO_OPENED_CASE_SENSITIVE;
 	}
-	Status = ObInsertObject(Locals->TargetDevice, Locals->FileObject,
-				ObjectName ? ObjectName : SubPath, OBJ_NO_PARSE);
+	Status = ObInsertObject(Locals->TargetDevice, Locals->FileObject, InsertPath,
+				OBJ_NO_PARSE);
+	if (ObjectName) {
+	    ExFreePoolWithTag(ObjectName, NTOS_IO_TAG);
+	}
 	if (!NT_SUCCESS(Status)) {
 	    goto out;
 	}
