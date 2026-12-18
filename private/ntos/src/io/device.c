@@ -767,7 +767,7 @@ NTSTATUS WdmGetTopDeviceObject(IN ASYNC_STATE AsyncState,
     PIO_DRIVER_OBJECT DriverObject = IoGetDriverObjectFromProcess(Thread->Process);
     assert(DriverObject != NULL);
     PIO_FILE_OBJECT FileObject = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, OpenFileHandle, OBJECT_TYPE_FILE,
+    RET_ERR(ObReferenceObjectByHandle(Thread, OpenFileHandle, 0, OBJECT_TYPE_FILE,
 				      (POBJECT *)&FileObject));
     assert(FileObject);
     NTSTATUS Status;

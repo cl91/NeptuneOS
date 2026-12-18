@@ -110,6 +110,8 @@ struct _PROCESS;
 struct _HANDLE_TABLE_ENTRY;
 NTSTATUS ExCreateEvent(IN struct _PROCESS *Process,
 		       IN EVENT_TYPE EventType,
+		       IN ACCESS_MASK DesiredAccess,
+		       IN ULONG HandleAttributes,
 		       OUT PEVENT_OBJECT *Event,
 		       OUT HANDLE *EventHandle,
 		       OUT struct _HANDLE_TABLE_ENTRY **HandleTableEntry);

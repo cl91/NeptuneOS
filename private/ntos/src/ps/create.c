@@ -803,6 +803,7 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
 #define CREATE_EVENT(ObjName)						\
     IF_ERR_GOTO(fail, Status, ExCreateEvent(Process,			\
 					    SynchronizationEvent,	\
+					    EVENT_ALL_ACCESS, 0,	\
 					    &Process->ObjName,		\
 					    &Process->InitInfo.ObjName,	\
 					    &ObjName##HandleTableEntry))
@@ -819,6 +820,12 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
     LARGE_INTEGER SystemTime = { .QuadPart = KeQuerySystemTime().SystemTime };
     Process->Cookie =
 	KeQueryInterruptTime().InterruptTime ^ SystemTime.LowPart ^ SystemTime.HighPart;
+
+    /* Every process owns an independent primary token. If no parent token
+     * was supplied (for internal system processes), clone the bootstrap
+     * System token. */
+    IF_ERR_GOTO(fail, Status,
+		SeCreatePrimaryToken(Ctx->PrimaryToken, &Process->PrimaryToken));
 
     InsertTailList(&PspProcessList, &Process->ProcessListEntry);
 
@@ -884,20 +891,29 @@ NTSTATUS PsCreateThread(IN PPROCESS Process,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS PsCreateProcess(IN OPTIONAL PSECTION ImageSection,
-			 IN OPTIONAL PIO_DRIVER_OBJECT DriverObject,
-			 OUT PPROCESS *pProcess)
+static NTSTATUS PspCreateProcess(IN OPTIONAL PSECTION ImageSection,
+				 IN OPTIONAL PIO_DRIVER_OBJECT DriverObject,
+				 IN OPTIONAL PTOKEN PrimaryToken,
+				 OUT PPROCESS *pProcess)
 {
     assert(pProcess != NULL);
 
     PPROCESS Process = NULL;
     PROCESS_CREATION_CONTEXT CreaCtx = {
 	.DriverObject = DriverObject,
-	.ImageSection = ImageSection
+	.ImageSection = ImageSection,
+	.PrimaryToken = PrimaryToken,
     };
     RET_ERR(ObCreateObject(OBJECT_TYPE_PROCESS, (POBJECT *)&Process, &CreaCtx));
     *pProcess = Process;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS PsCreateProcess(IN OPTIONAL PSECTION ImageSection,
+			 IN OPTIONAL PIO_DRIVER_OBJECT DriverObject,
+			 OUT PPROCESS *pProcess)
+{
+    return PspCreateProcess(ImageSection, DriverObject, NULL, pProcess);
 }
 
 NTSTATUS NtCreateThread(IN ASYNC_STATE State,
@@ -916,6 +932,7 @@ NTSTATUS NtCreateThread(IN ASYNC_STATE State,
 
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_CREATE_THREAD,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     ObDereferenceObject(Process);
@@ -930,7 +947,9 @@ NTSTATUS NtCreateThread(IN ASYNC_STATE State,
      * states that thread object is always created as a temporary object, we don't make
      * it temporary at this point. The refcount decrement is done in PsTerminateThread,
      * when the thread exits. */
-    RET_ERR_EX(ObCreateHandle(Thread->Process, CreatedThread, FALSE, ThreadHandle, NULL),
+    RET_ERR_EX(ObCreateHandle(Thread->Process, CreatedThread, DesiredAccess,
+			      ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			      FALSE, ThreadHandle, NULL),
 	       PsTerminateThread(CreatedThread, Status, State.AsyncContext));
     *ClientId = PsGetClientId(CreatedThread);
     return STATUS_SUCCESS;
@@ -965,6 +984,7 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
     assert(Thread->Process != NULL);
+    NTSTATUS Status = STATUS_SUCCESS;
 
     /* Inheriting address space from parent process is not yet implemented */
     if (SectionHandle == NULL) {
@@ -973,6 +993,7 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
 
     PSECTION Section = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, SectionHandle,
+				      SECTION_MAP_EXECUTE,
 				      OBJECT_TYPE_SECTION, (POBJECT *)&Section));
     assert(Section != NULL);
     ObDereferenceObject(Section);
@@ -980,14 +1001,29 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
 	return STATUS_INVALID_PARAMETER_6;
     }
 
+    PPROCESS Parent = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, ParentProcess,
+				      PROCESS_CREATE_PROCESS,
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Parent));
+    if (Parent->PrimaryToken == NULL) {
+	ObDereferenceObject(Parent);
+	return STATUS_NO_TOKEN;
+    }
+
     PPROCESS Process = NULL;
     /* The newly created process will increase the reference count of the image section
      * object and decrease it when the process exits or is terminated. */
-    RET_ERR(PsCreateProcess(Section, NULL, &Process));
+    Status = PspCreateProcess(Section, NULL, Parent->PrimaryToken, &Process);
+    ObDereferenceObject(Parent);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
     /* Like the case of thread objects, the newly created thread object will have
      * refcount 2, but we don't make decrement its refcount at this point. That is
      * done in PsTerminateProcess, when the process exits. */
-    RET_ERR_EX(ObCreateHandle(Thread->Process, Process, FALSE, ProcessHandle, NULL),
+    RET_ERR_EX(ObCreateHandle(Thread->Process, Process, DesiredAccess,
+			      ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			      FALSE, ProcessHandle, NULL),
 	       ObDereferenceObject(Process));
 
     /* The NT kernel sets the ArbitraryUserPointer member of the calling thread's TIB

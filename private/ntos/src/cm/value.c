@@ -494,7 +494,7 @@ static NTSTATUS CmpQueryValueKeyByHandle(IN PTHREAD Thread,
 	return STATUS_DATATYPE_MISALIGNMENT;
     }
     PCM_KEY_OBJECT Key = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle, KEY_QUERY_VALUE,
 				      OBJECT_TYPE_KEY, (POBJECT *)&Key));
     assert(Key != NULL);
     CmpDbgDumpKey(Key);
@@ -585,7 +585,7 @@ NTSTATUS NtSetValueKey(IN ASYNC_STATE AsyncState,
     }
     assert(Thread->Process != NULL);
     PCM_KEY_OBJECT Key = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle, KEY_SET_VALUE,
 				      OBJECT_TYPE_KEY, (POBJECT *)&Key));
     assert(Key != NULL);
     assert(Data != NULL);
@@ -660,7 +660,7 @@ static NTSTATUS CmpEnumerateValueKeyByHandle(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
 
     PCM_KEY_OBJECT Key = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle, KEY_QUERY_VALUE,
 				      OBJECT_TYPE_KEY, (POBJECT *)&Key));
     assert(Key != NULL);
     NTSTATUS Status = CmpEnumerateValueKey(Key, Index, InfoClass, OutputBuffer,

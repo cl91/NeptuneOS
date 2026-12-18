@@ -40,6 +40,7 @@ typedef enum _OBJECT_TYPE_ENUM {
     OBJECT_TYPE_SYMBOLIC_LINK,
     OBJECT_TYPE_THREAD,
     OBJECT_TYPE_PROCESS,
+    OBJECT_TYPE_TOKEN,
     OBJECT_TYPE_SECTION,
     OBJECT_TYPE_FILE,
     OBJECT_TYPE_DEVICE,
@@ -452,6 +453,8 @@ typedef struct _HANDLE_TABLE_ENTRY {
     POBJECT Object;
     struct _PROCESS *Process;
     LIST_ENTRY HandleEntryLink; /* Link for the object header's HandleEntryList */
+    ACCESS_MASK GrantedAccess;
+    ULONG HandleAttributes;
     BOOLEAN InvokeClose; /* TRUE if the handle was created as part of an open and
 			  * we should invoke the close routine when closing it. */
 } HANDLE_TABLE_ENTRY, *PHANDLE_TABLE_ENTRY;
@@ -555,10 +558,13 @@ NTSTATUS ObReferenceObjectByName(IN PCSTR Path,
 				 OUT POBJECT *Object);
 NTSTATUS ObReferenceObjectByHandle(IN struct _THREAD *Thread,
 				   IN HANDLE Handle,
+				   IN ACCESS_MASK DesiredAccess,
 				   IN OBJECT_TYPE_ENUM Type,
 				   OUT POBJECT *pObject);
 NTSTATUS ObCreateHandle(IN struct _PROCESS *Process,
 			IN POBJECT Object,
+			IN ACCESS_MASK DesiredAccess,
+			IN ULONG HandleAttributes,
 			IN BOOLEAN ObjectOpened,
 			OUT HANDLE *pHandle,
 			OUT OPTIONAL PHANDLE_TABLE_ENTRY *pEntry);

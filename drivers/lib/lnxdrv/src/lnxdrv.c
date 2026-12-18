@@ -2303,8 +2303,9 @@ static NTSTATUS LnxDrvLoadImage(IN PWSTR ImagePath,
 
     /* Create SEC_IMAGE section */
     HANDLE SectionHandle = NULL;
-    Status = NtCreateSection(&SectionHandle, SECTION_MAP_EXECUTE | SECTION_MAP_READ, NULL,
-			     NULL, PAGE_EXECUTE, SEC_IMAGE, FileHandle);
+    Status = NtCreateSection(&SectionHandle,
+			     SECTION_MAP_EXECUTE | SECTION_MAP_READ | SECTION_QUERY,
+			     NULL, NULL, PAGE_EXECUTE, SEC_IMAGE, FileHandle);
 
     NtClose(FileHandle);
 

@@ -33,6 +33,10 @@ VOID PspThreadObjectDeleteProc(IN POBJECT Object)
     if (Thread->Process == NULL) {
 	return;
     }
+    if (Thread->ImpersonationToken != NULL) {
+	ObDereferenceObject(Thread->ImpersonationToken);
+	Thread->ImpersonationToken = NULL;
+    }
 
 #ifndef _WIN64
     /* If we have generated the thread ID, remove it */
@@ -115,6 +119,10 @@ VOID PspProcessObjectDeleteProc(IN POBJECT Object)
 {
     DbgTrace("Deleting process %p\n", Object);
     PPROCESS Process = Object;
+    if (Process->PrimaryToken != NULL) {
+	ObDereferenceObject(Process->PrimaryToken);
+	Process->PrimaryToken = NULL;
+    }
     if (!Process->ImageSection) {
 	return;
     }
@@ -244,7 +252,7 @@ NTSTATUS NtTerminateThread(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
     PTHREAD ThreadToTerminate = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_TERMINATE,
 				      OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToTerminate));
     ObDereferenceObject(ThreadToTerminate);
     assert(ThreadToTerminate != NULL);
@@ -331,6 +339,7 @@ NTSTATUS NtTerminateProcess(IN ASYNC_STATE State,
 	    PPROCESS Process;
 	});
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ProcessHandle,
+						   PROCESS_TERMINATE,
 						   OBJECT_TYPE_PROCESS,
 						   (POBJECT *)&Locals->Process));
     /* Before we terminate the give process we need to increase the refcount of the
@@ -358,7 +367,7 @@ NTSTATUS NtResumeThread(IN ASYNC_STATE AsyncState,
     if (ThreadHandle == NtCurrentThread()) {
 	return STATUS_INVALID_PARAMETER_1;
     } else {
-	RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle,
+	RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_SUSPEND_RESUME,
 					  OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToResume));
 	ObDereferenceObject(ThreadToResume);
     }

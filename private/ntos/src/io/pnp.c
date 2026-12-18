@@ -640,6 +640,7 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 	goto load;
     }
     Status = ObReferenceObjectByHandle(Thread, Locals->ClassKeyHandle,
+				       KEY_ENUMERATE_SUB_KEYS,
 				       OBJECT_TYPE_KEY, &Locals->ClassKey);
     assert(Locals->ClassKey);
     /* Like the case in IopLoadDriver, there is no async routine invocation between

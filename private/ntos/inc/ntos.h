@@ -26,6 +26,7 @@
 #include "ke.h"
 #include "ex.h"
 #include "ob.h"
+#include "se.h"
 #include "io.h"
 #include "cm.h"
 #include "ps.h"

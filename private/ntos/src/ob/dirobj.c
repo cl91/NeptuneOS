@@ -456,7 +456,7 @@ NTSTATUS NtCreateDirectoryObject(IN ASYNC_STATE AsyncState,
     }
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
-					  OBJECT_TYPE_ANY, &RootDirectory));
+					  0, OBJECT_TYPE_ANY, &RootDirectory));
     }
     POBJECT_DIRECTORY DirObj = NULL;
     IF_ERR_GOTO(out, Status,
@@ -466,8 +466,10 @@ NTSTATUS NtCreateDirectoryObject(IN ASYNC_STATE AsyncState,
     /* Note here ObCreateHandle increases the refcount to two (ObInsertObject does
      * NOT increase refcount of the object), making the object permanent as per
      * NT API semantics. */
-    IF_ERR_GOTO(out, Status, ObCreateHandle(Thread->Process, DirObj, FALSE,
-					    DirectoryHandle, NULL));
+    IF_ERR_GOTO(out, Status,
+		ObCreateHandle(Thread->Process, DirObj, DesiredAccess,
+			       ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			       FALSE, DirectoryHandle, NULL));
     Status = STATUS_SUCCESS;
 
 out:
@@ -508,7 +510,7 @@ NTSTATUS NtQueryDirectoryObject(IN ASYNC_STATE AsyncState,
     PTHREAD Thread = AsyncState.AsyncContext->Thread;
     assert(Thread != NULL);
     POBJECT_DIRECTORY Directory = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, DirectoryHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, DirectoryHandle, DIRECTORY_QUERY,
 				      OBJECT_TYPE_DIRECTORY,
 				      (PVOID *)&Directory));
 

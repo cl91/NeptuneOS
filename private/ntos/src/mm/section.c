@@ -1353,6 +1353,7 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
 
     if (FileHandle) {
 	ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, FileHandle,
+						       FILE_READ_DATA,
 						       OBJECT_TYPE_FILE,
 						       (POBJECT *)&Locals->FileObject));
 	assert(Locals->FileObject);
@@ -1377,7 +1378,9 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
     }
     assert(Locals->Section);
     assert(SectionHandle);
-    Status = ObCreateHandle(Thread->Process, Locals->Section, FALSE, SectionHandle, NULL);
+    Status = ObCreateHandle(Thread->Process, Locals->Section, DesiredAccess,
+			    ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			    FALSE, SectionHandle, NULL);
     if (!NT_SUCCESS(Status)) {
 	ObDereferenceObject(Locals->Section);
     }
@@ -1453,10 +1456,12 @@ NTSTATUS NtMapViewOfSection(IN ASYNC_STATE AsyncState,
     PPROCESS Process = NULL;
     NTSTATUS Status;
 
-    IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, SectionHandle,
+    /* MmMapViewOfSection validates the requested protection against the section. */
+    IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, SectionHandle, 0,
 						       OBJECT_TYPE_SECTION,
 						       (POBJECT *)&Section));
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, ProcessHandle,
+						       PROCESS_VM_OPERATION,
 						       OBJECT_TYPE_PROCESS,
 						       (POBJECT *)&Process));
     Status = MmMapViewOfSection(&Process->VSpace, Section, (MWORD *)BaseAddress,
@@ -1484,6 +1489,7 @@ NTSTATUS NtUnmapViewOfSection(IN ASYNC_STATE AsyncState,
     NTSTATUS Status;
 
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, ProcessHandle,
+						       PROCESS_VM_OPERATION,
 						       OBJECT_TYPE_PROCESS,
 						       (POBJECT *)&Process));
 
@@ -1526,7 +1532,8 @@ NTSTATUS NtQuerySection(IN ASYNC_STATE State,
 
     PSECTION Section = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, SectionHandle,
-				      OBJECT_TYPE_SECTION, (POBJECT *)&Section));
+				      SECTION_QUERY, OBJECT_TYPE_SECTION,
+				      (POBJECT *)&Section));
 
     NTSTATUS Status = STATUS_SUCCESS;
     if (SectionInformationClass == SectionBasicInformation) {

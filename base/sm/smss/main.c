@@ -131,8 +131,8 @@ static NTSTATUS SmMountDrives(OUT PMOUNTMGR_MOUNT_POINTS MountPoints,
 			       OBJ_CASE_INSENSITIVE, NULL, NULL);
     HANDLE MountmgrHandle = NULL;
     IO_STATUS_BLOCK IoStatus;
-    Status = NtOpenFile(&MountmgrHandle, FILE_GENERIC_READ, &ObjAttr,
-			&IoStatus, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    Status = NtOpenFile(&MountmgrHandle, FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+			&ObjAttr, &IoStatus, FILE_SHARE_READ | FILE_SHARE_WRITE,
 			FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to open mount manager device. Error = 0x%x\n", Status);

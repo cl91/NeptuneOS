@@ -170,6 +170,7 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
     if (ObjectAttributes.RootDirectory) {
 	ASYNC_RET_ERR(AsyncState, ObReferenceObjectByHandle(Thread,
 							    ObjectAttributes.RootDirectory,
+							    0,
 							    OBJECT_TYPE_ANY,
 							    &Locals->UserRootDirectory));
 	assert(Locals->UserRootDirectory != NULL);
@@ -325,7 +326,9 @@ done:
     /* Remaining path is empty. Open is successful. Check the object type. */
     if (Type == OBJECT_TYPE_ANY || Type == OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->Index) {
 	/* Type is valid. Assign the handle. */
-	Status = ObCreateHandle(Thread->Process, Locals->Object, TRUE, pHandle, NULL);
+	Status = ObCreateHandle(Thread->Process, Locals->Object, DesiredAccess,
+				ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+				TRUE, pHandle, NULL);
 	/* If object is being opened exclusively, ensure we only have one handle. */
 	assert(!ObObjectIsExclusive(Locals->Object) ||
 	       (ObGetObjectHandleCount(Locals->Object) == 1));

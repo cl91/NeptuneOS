@@ -647,7 +647,8 @@ NTSTATUS NtQueueApcThread(IN ASYNC_STATE AsyncState,
     assert(AsyncState.AsyncContext->Thread);
     PTHREAD Thread = NULL;
     RET_ERR(ObReferenceObjectByHandle(AsyncState.AsyncContext->Thread,
-				      ThreadHandle, OBJECT_TYPE_THREAD, (POBJECT *)&Thread));
+				      ThreadHandle, THREAD_SET_CONTEXT,
+				      OBJECT_TYPE_THREAD, (POBJECT *)&Thread));
     RET_ERR(KeQueueApcToThread(Thread, ApcRoutine, NormalContext,
 			       SystemArgument1, SystemArgument2));
     ObDereferenceObject(Thread);
@@ -704,6 +705,7 @@ NTSTATUS NtSetThreadExecutionMode(IN PTHREAD Thread,
 			 INTERRUPT_SERVICE, Link) {
 		PTHREAD IsrThread = NULL;
 		Status = ObReferenceObjectByHandle(Thread, Interrupt->ThreadHandle,
+						   0,
 						   OBJECT_TYPE_THREAD,
 						   (PVOID)&IsrThread);
 		assert(NT_SUCCESS(Status));
