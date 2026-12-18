@@ -6,7 +6,7 @@
  * PROGRAMMER: Alex Ionescu (alex@relsoft.net)
  */
 
-#include "../../../../../../private/rtl/inc/x86asm.h"
+#include "../../../../../private/rtl/inc/x86asm.h"
 .intel_syntax noprefix
 
 .code

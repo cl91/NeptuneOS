@@ -6,7 +6,7 @@
  * PROGRAMMER:
  */
 
-#include "../../../../../../private/rtl/inc/arm64asm.h"
+#include "../../../../../private/rtl/inc/arm64asm.h"
 
 .PROC BaseThreadStartupThunk
     /* BaseInitializeContext enters here with X0 containing the start routine
