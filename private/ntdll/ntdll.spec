@@ -61,6 +61,7 @@
 @ stdcall NtOpenThreadTokenEx(long long long long ptr)
 @ stdcall NtOpenProcessTokenEx(long long long ptr)
 @ stdcall NtQueryInformationToken(ptr long ptr long ptr)
+@ stdcall NtAdjustPrivilegesToken(ptr long ptr long ptr ptr)
 @ stdcall NtDuplicateToken(long long ptr long long ptr)
 @ stdcall NtAllocateVirtualMemory(long ptr ptr ptr long long)
 @ stdcall NtFreeVirtualMemory(long ptr ptr long)

@@ -231,8 +231,7 @@ NTSTATUS SeInitSystemPhase0()
 	.Type = TokenPrimary,
 	.ImpersonationLevel = SecurityAnonymous,
     };
-    RET_ERR(ObCreateObject(OBJECT_TYPE_TOKEN,
-			   (POBJECT *)&SepSystemToken, &Ctx));
+    RET_ERR(ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)&SepSystemToken, &Ctx));
     return STATUS_SUCCESS;
 }
 
@@ -252,8 +251,7 @@ NTSTATUS SeCreatePrimaryToken(IN OPTIONAL PTOKEN ParentToken,
 	.ImpersonationLevel = SecurityAnonymous,
 	.SourceToken = ParentToken ? ParentToken : SepSystemToken,
     };
-    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN,
-				     (POBJECT *)Token, &Ctx);
+    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)Token, &Ctx);
     if (NT_SUCCESS(Status)) {
 	SepMakeTokenTemporary(*Token);
     }
@@ -273,8 +271,7 @@ NTSTATUS SeCreateImpersonationToken(IN SECURITY_IMPERSONATION_LEVEL Level,
 	.ImpersonationLevel = Level,
 	.SourceToken = SepSystemToken,
     };
-    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN,
-				     (POBJECT *)Token, &Ctx);
+    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)Token, &Ctx);
     if (NT_SUCCESS(Status)) {
 	SepMakeTokenTemporary(*Token);
     }
@@ -366,8 +363,7 @@ static NTSTATUS SepOpenProcessToken(IN PTHREAD Caller,
 				    OUT HANDLE *TokenHandle)
 {
     PPROCESS Process = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Caller, ProcessHandle,
-				      PROCESS_QUERY_INFORMATION,
+    RET_ERR(ObReferenceObjectByHandle(Caller, ProcessHandle, PROCESS_QUERY_INFORMATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     NTSTATUS Status = STATUS_NO_TOKEN;
     PTOKEN Token = Process->PrimaryToken;
@@ -412,8 +408,7 @@ static NTSTATUS SepOpenThreadToken(IN PTHREAD Caller,
 				   OUT HANDLE *TokenHandle)
 {
     PTHREAD TargetThread = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Caller, ThreadHandle,
-				      THREAD_QUERY_INFORMATION,
+    RET_ERR(ObReferenceObjectByHandle(Caller, ThreadHandle, THREAD_QUERY_INFORMATION,
 				      OBJECT_TYPE_THREAD, (POBJECT *)&TargetThread));
     NTSTATUS Status = SepOpenThreadTokenObject(Caller, TargetThread, DesiredAccess,
 					       OpenAsSelf, HandleAttributes,
@@ -846,15 +841,169 @@ NTSTATUS NtQueryInformationToken(IN ASYNC_STATE AsyncState,
     return Status;
 }
 
+static ULONG SepTokenPrivilegesRequiredLength(IN ULONG Count)
+{
+    return FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+	Count * sizeof(LUID_AND_ATTRIBUTES);
+}
+
+static BOOLEAN SepTokenHoldsPrivilege(IN PTOKEN Token,
+				      IN PLUID Luid)
+{
+    for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
+	if (RtlEqualLuid(&Token->Privileges[i].Luid, Luid)) {
+	    return TRUE;
+	}
+    }
+    return FALSE;
+}
+
+static BOOLEAN SepComputePrivilegeChange(IN PTOKEN Token,
+					 IN ULONG Index,
+					 IN BOOLEAN DisableAllPrivileges,
+					 IN OPTIONAL PTOKEN_PRIVILEGES NewState,
+					 OUT PULONG NewAttributes,
+					 OUT PBOOLEAN Remove)
+{
+    LUID_AND_ATTRIBUTES Current = Token->Privileges[Index];
+
+    if (DisableAllPrivileges) {
+	*NewAttributes = Current.Attributes & ~SE_PRIVILEGE_ENABLED;
+	*Remove = FALSE;
+	return TRUE;
+    }
+
+    for (ULONG i = 0; i < NewState->PrivilegeCount; i++) {
+	LUID_AND_ATTRIBUTES Request = NewState->Privileges[i];
+	if (!RtlEqualLuid(&Current.Luid, &Request.Luid)) {
+	    continue;
+	}
+	*NewAttributes = Current.Attributes & ~SE_PRIVILEGE_ENABLED;
+	if (Request.Attributes & SE_PRIVILEGE_REMOVED) {
+	    *Remove = TRUE;
+	} else {
+	    *Remove = FALSE;
+	    if (Request.Attributes & SE_PRIVILEGE_ENABLED) {
+		*NewAttributes |= SE_PRIVILEGE_ENABLED;
+	    }
+	}
+	return TRUE;
+    }
+    return FALSE;
+}
+
+NTSTATUS SepAdjustTokenPrivileges(IN OUT PTOKEN Token,
+				  IN BOOLEAN DisableAllPrivileges,
+				  IN OPTIONAL PTOKEN_PRIVILEGES NewState,
+				  IN ULONG BufferLength,
+				  OUT OPTIONAL PTOKEN_PRIVILEGES PreviousState,
+				  OUT OPTIONAL ULONG *ReturnLength)
+{
+    assert(Token != NULL);
+    if (!DisableAllPrivileges && NewState == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    BOOLEAN AllAssigned = TRUE;
+    if (!DisableAllPrivileges) {
+	for (ULONG i = 0; i < NewState->PrivilegeCount; i++) {
+	    if (!SepTokenHoldsPrivilege(Token, &NewState->Privileges[i].Luid)) {
+		AllAssigned = FALSE;
+	    }
+	}
+    }
+
+    ULONG ChangeCount = 0;
+    for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
+	ULONG NewAttributes;
+	BOOLEAN Remove;
+	if (!SepComputePrivilegeChange(Token, i, DisableAllPrivileges,
+				       NewState, &NewAttributes, &Remove)) {
+	    continue;
+	}
+	if (Remove ||
+	    NewAttributes != Token->Privileges[i].Attributes) {
+	    ChangeCount++;
+	}
+    }
+
+    ULONG RequiredLength = SepTokenPrivilegesRequiredLength(ChangeCount);
+    if (ReturnLength != NULL) {
+	*ReturnLength = RequiredLength;
+    }
+    if (PreviousState != NULL) {
+	if (BufferLength < RequiredLength) {
+	    return STATUS_BUFFER_TOO_SMALL;
+	}
+    }
+
+    ULONG Destination = 0;
+    ULONG PreviousCount = 0;
+    for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
+	LUID_AND_ATTRIBUTES Current = Token->Privileges[i];
+	ULONG NewAttributes;
+	BOOLEAN Remove;
+	BOOLEAN Matched = SepComputePrivilegeChange(Token, i,
+						    DisableAllPrivileges, NewState,
+						    &NewAttributes, &Remove);
+	BOOLEAN Changed = Matched && (Remove || NewAttributes != Current.Attributes);
+
+	if (Changed) {
+	    if (PreviousState != NULL) {
+		PreviousState->Privileges[PreviousCount] = Current;
+	    }
+	    PreviousCount++;
+	}
+	if (Matched && Remove) {
+	    continue;
+	}
+	if (Destination != i) {
+	    Token->Privileges[Destination] = Current;
+	}
+	if (Changed) {
+	    Token->Privileges[Destination].Attributes = NewAttributes;
+	}
+	Destination++;
+    }
+
+    assert(PreviousCount == ChangeCount);
+    Token->PrivilegeCount = Destination;
+    if (PreviousState != NULL) {
+	PreviousState->PrivilegeCount = PreviousCount;
+    }
+    if (PreviousCount != 0) {
+	Token->ModifiedId.LowPart = SepAllocateTokenId();
+	Token->ModifiedId.HighPart = 0;
+    }
+    return AllAssigned ? STATUS_SUCCESS : STATUS_NOT_ALL_ASSIGNED;
+}
+
 NTSTATUS NtAdjustPrivilegesToken(IN ASYNC_STATE AsyncState,
                                  IN HANDLE TokenHandle,
                                  IN BOOLEAN DisableAllPrivileges,
-                                 IN PVOID NewState,
+                                 IN OPTIONAL PTOKEN_PRIVILEGES NewState,
                                  IN ULONG BufferLength,
                                  OUT OPTIONAL PVOID PreviousState,
                                  OUT OPTIONAL ULONG *ReturnLength)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+    if (!DisableAllPrivileges && NewState == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    ACCESS_MASK DesiredAccess = TOKEN_ADJUST_PRIVILEGES;
+    if (PreviousState != NULL) {
+	DesiredAccess |= TOKEN_QUERY;
+    }
+    PTOKEN Token = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, TokenHandle, DesiredAccess,
+				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token));
+    NTSTATUS Status = SepAdjustTokenPrivileges(Token, DisableAllPrivileges,
+					       NewState, BufferLength,
+					       PreviousState, ReturnLength);
+    ObDereferenceObject(Token);
+    return Status;
 }
 
 NTSTATUS NtDuplicateToken(IN ASYNC_STATE AsyncState,

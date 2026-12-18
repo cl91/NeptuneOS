@@ -1,5 +1,14 @@
 #include "umtests.h"
 
+#define TEST_CHECK(Expression)                                          \
+    do {                                                                \
+	if (!(Expression)) {                                            \
+	    VgaPrint("Token test check failed at line %d\n", __LINE__); \
+	    Status = STATUS_UNSUCCESSFUL;                               \
+	    goto out;                                                   \
+	}                                                               \
+    } while (0)
+
 static BOOLEAN TokenSidInBuffer(IN PVOID Buffer,
 				IN ULONG BufferLength,
 				IN PSID Sid)
@@ -46,6 +55,42 @@ static NTSTATUS QueryTokenInformation(IN HANDLE Token,
 	return STATUS_UNSUCCESSFUL;
     }
     *ReturnLength = Length;
+    return STATUS_SUCCESS;
+}
+
+static PLUID_AND_ATTRIBUTES FindTokenPrivilege(IN PTOKEN_PRIVILEGES Privileges,
+					       IN ULONG Privilege)
+{
+    LUID Luid = RtlConvertUlongToLuid(Privilege);
+    for (ULONG i = 0; i < Privileges->PrivilegeCount; i++) {
+	if (RtlEqualLuid(&Privileges->Privileges[i].Luid, &Luid)) {
+	    return &Privileges->Privileges[i];
+	}
+    }
+    return NULL;
+}
+
+static NTSTATUS QueryTokenPrivilege(IN HANDLE Token,
+				    IN ULONG Privilege,
+				    OUT PBOOLEAN Present,
+				    OUT PULONG Attributes)
+{
+    PVOID Buffer = NULL;
+    ULONG Length = 0;
+
+    *Present = FALSE;
+    *Attributes = 0;
+    NTSTATUS Status = QueryTokenInformation(Token, TokenPrivileges,
+					    &Buffer, &Length);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    PLUID_AND_ATTRIBUTES Entry = FindTokenPrivilege(Buffer, Privilege);
+    if (Entry != NULL) {
+	*Present = TRUE;
+	*Attributes = Entry->Attributes;
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
     return STATUS_SUCCESS;
 }
 
@@ -119,15 +164,6 @@ NTSTATUS TestTokenOpen(VOID)
 
 NTSTATUS TestTokenQuery(VOID)
 {
-#define TEST_CHECK(Expression)                                           \
-    do {                                                                 \
-	if (!(Expression)) {                                             \
-	    VgaPrint("Token query check failed at line %d\n", __LINE__); \
-	    Status = STATUS_UNSUCCESSFUL;                                \
-	    goto out;                                                    \
-	}                                                                \
-    } while (0)
-
     NTSTATUS Status;
     HANDLE Token = NULL;
     HANDLE QueryOnlyToken = NULL;
@@ -340,5 +376,219 @@ out:
 	NtClose(Token);
     }
     return Status;
-#undef TEST_CHECK
+}
+
+NTSTATUS TestTokenAdjustPrivileges(VOID)
+{
+    NTSTATUS Status;
+    HANDLE Token = NULL;
+    HANDLE AdjustOnlyToken = NULL;
+    PVOID Buffer = NULL;
+    ULONG Length = 0;
+    ULONG ReturnLength = 0;
+    ULONG ExpectedPrivilegeCount = SE_MAX_WELL_KNOWN_PRIVILEGE - SE_MIN_WELL_KNOWN_PRIVILEGE + 1;
+    ULONG ExpectedRequiredLength = FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+	ExpectedPrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+    LUID PrivilegeLuid = RtlConvertUlongToLuid(SE_IMPERSONATE_PRIVILEGE);
+    LUID DebugLuid = RtlConvertUlongToLuid(SE_DEBUG_PRIVILEGE);
+    TOKEN_PRIVILEGES NewState;
+    TOKEN_PRIVILEGES PreviousState;
+    UCHAR PreviousBuffer[1024];
+    PTOKEN_PRIVILEGES LargePreviousState = (PTOKEN_PRIVILEGES)PreviousBuffer;
+    BOOLEAN Present;
+    ULONG Attributes;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(),
+				TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Token);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Status = QueryTokenInformation(Token, TokenPrivileges, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(((PTOKEN_PRIVILEGES)Buffer)->PrivilegeCount == ExpectedPrivilegeCount);
+    PLUID_AND_ATTRIBUTES Entry = FindTokenPrivilege(Buffer, SE_IMPERSONATE_PRIVILEGE);
+    TEST_CHECK(Entry != NULL);
+    TEST_CHECK(Entry->Attributes & SE_PRIVILEGE_ENABLED);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = NtAdjustPrivilegesToken(Token, FALSE, NULL, 0, NULL, NULL);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+
+    RtlZeroMemory(&NewState, sizeof(NewState));
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Luid = PrivilegeLuid;
+    NewState.Privileges[0].Attributes = 0;
+    RtlZeroMemory(&PreviousState, sizeof(PreviousState));
+    ReturnLength = 0;
+
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState,
+				     sizeof(PreviousState), &PreviousState,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+    TEST_CHECK(ReturnLength == sizeof(PreviousState));
+    TEST_CHECK(PreviousState.PrivilegeCount == 1);
+    TEST_CHECK(RtlEqualLuid(&PreviousState.Privileges[0].Luid,
+			    &PrivilegeLuid));
+    TEST_CHECK(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present);
+    TEST_CHECK(!(Attributes & SE_PRIVILEGE_ENABLED));
+
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    UCHAR TinyPrevious[4];
+    memset(TinyPrevious, 0xA5, sizeof(TinyPrevious));
+    ReturnLength = 0;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState, 0,
+				     (PTOKEN_PRIVILEGES)TinyPrevious, &ReturnLength);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    TEST_CHECK(ReturnLength == 0);
+    for (ULONG i = 0; i < sizeof(TinyPrevious); i++) {
+	TEST_CHECK(TinyPrevious[i] == 0xA5);
+    }
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    ReturnLength = 0x12345678;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState,
+				     sizeof(PreviousState), NULL,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+    TEST_CHECK(ReturnLength == sizeof(PreviousState));
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && (Attributes & SE_PRIVILEGE_ENABLED));
+
+    RtlZeroMemory(&PreviousState, sizeof(PreviousState));
+    ReturnLength = 0;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState,
+				     sizeof(PreviousState), &PreviousState,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+    TEST_CHECK(PreviousState.PrivilegeCount == 0);
+    TEST_CHECK(ReturnLength == FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges));
+
+    memset(&PreviousState, 0xA5, sizeof(PreviousState));
+    ReturnLength = 0;
+    Status = NtAdjustPrivilegesToken(Token, TRUE, NULL,
+				     sizeof(PreviousState), &PreviousState,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_BUFFER_TOO_SMALL);
+    TEST_CHECK(ReturnLength == ExpectedRequiredLength);
+    for (ULONG i = 0; i < sizeof(PreviousState); i++) {
+	TEST_CHECK(((PUCHAR)&PreviousState)[i] == 0xA5);
+    }
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && (Attributes & SE_PRIVILEGE_ENABLED));
+
+    ReturnLength = 0;
+    Status = NtAdjustPrivilegesToken(Token, TRUE, NULL,
+				     sizeof(PreviousBuffer),
+				     LargePreviousState, &ReturnLength);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+    TEST_CHECK(ReturnLength == ExpectedRequiredLength);
+    TEST_CHECK(LargePreviousState->PrivilegeCount ==
+	       ExpectedPrivilegeCount);
+    for (ULONG i = 0; i < ExpectedPrivilegeCount; i++) {
+	TEST_CHECK(LargePreviousState->Privileges[i].Attributes &
+		   SE_PRIVILEGE_ENABLED);
+    }
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    Status = NtAdjustPrivilegesToken(Token, FALSE, LargePreviousState,
+				     0, NULL, NULL);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+
+    Status = QueryTokenInformation(Token, TokenPrivileges, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_PRIVILEGES Privileges = Buffer;
+    TEST_CHECK(Privileges->PrivilegeCount == ExpectedPrivilegeCount);
+    for (ULONG i = 0; i < Privileges->PrivilegeCount; i++) {
+	TEST_CHECK(Privileges->Privileges[i].Attributes &
+		   SE_PRIVILEGE_ENABLED);
+    }
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    UCHAR NotAllStateBuffer[FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+			     2 * sizeof(LUID_AND_ATTRIBUTES)];
+    PTOKEN_PRIVILEGES NotAllState = (PTOKEN_PRIVILEGES)NotAllStateBuffer;
+    RtlZeroMemory(NotAllStateBuffer, sizeof(NotAllStateBuffer));
+    NotAllState->PrivilegeCount = 2;
+    PLUID_AND_ATTRIBUTES NotAllEntries = NotAllState->Privileges;
+    NotAllEntries[0].Luid = PrivilegeLuid;
+    NotAllEntries[1].Luid.LowPart = 0xdead;
+    NotAllEntries[1].Attributes = SE_PRIVILEGE_ENABLED;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, NotAllState,
+				     0, NULL, NULL);
+    TEST_CHECK(Status == STATUS_NOT_ALL_ASSIGNED);
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    RtlZeroMemory(&NewState, sizeof(NewState));
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Luid = PrivilegeLuid;
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState,
+				     0, NULL, NULL);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+
+    NewState.Privileges[0].Luid = DebugLuid;
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
+    RtlZeroMemory(&PreviousState, sizeof(PreviousState));
+    ReturnLength = 0;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState,
+				     sizeof(PreviousState), &PreviousState,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+    TEST_CHECK(ReturnLength == sizeof(PreviousState));
+    TEST_CHECK(PreviousState.PrivilegeCount == 1);
+    TEST_CHECK(RtlEqualLuid(&PreviousState.Privileges[0].Luid, &DebugLuid));
+    TEST_CHECK(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+    Status = QueryTokenPrivilege(Token, SE_DEBUG_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(!Present);
+    Status = QueryTokenInformation(Token, TokenPrivileges, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(((PTOKEN_PRIVILEGES)Buffer)->PrivilegeCount == ExpectedPrivilegeCount - 1);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_ADJUST_PRIVILEGES,
+				&AdjustOnlyToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    RtlZeroMemory(&NewState, sizeof(NewState));
+    Status = NtAdjustPrivilegesToken(AdjustOnlyToken, FALSE, &NewState,
+				     sizeof(PreviousState), &PreviousState,
+				     &ReturnLength);
+    TEST_CHECK(Status == STATUS_ACCESS_DENIED);
+    Status = NtAdjustPrivilegesToken(AdjustOnlyToken, FALSE, &NewState,
+				     0, NULL, NULL);
+    TEST_CHECK(Status == STATUS_SUCCESS);
+
+    Status = STATUS_SUCCESS;
+out:
+    if (Buffer != NULL) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    }
+    if (AdjustOnlyToken != NULL) {
+	NtClose(AdjustOnlyToken);
+    }
+    if (Token != NULL) {
+	NtClose(Token);
+    }
+    return Status;
 }

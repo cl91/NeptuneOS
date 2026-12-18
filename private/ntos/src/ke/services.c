@@ -418,6 +418,41 @@ static inline BOOLEAN KiValidateSecurityDescriptor(IN MWORD IpcBufferServerAddr,
     return TRUE;
 }
 
+static inline BOOLEAN SepValidateTokenPrivileges(IN MWORD IpcBufferServerAddr,
+						  IN MWORD MsgWord,
+						  IN BOOLEAN Optional)
+{
+    if (MsgWord == 0) {
+	return Optional;
+    }
+    if (!KiServiceValidateArgument(MsgWord, 0, FALSE)) {
+	return FALSE;
+    }
+    SERVICE_ARGUMENT Arg = { .Word = MsgWord };
+    ULONG HeaderSize = FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges);
+    if (Arg.BufferSize < HeaderSize) {
+	return FALSE;
+    }
+    PTOKEN_PRIVILEGES NewState = KiServiceGetArgument(IpcBufferServerAddr,
+						      MsgWord);
+    ULONG MaxCount = (SVC_MSGBUF_SIZE - Arg.BufferStart - HeaderSize) /
+	sizeof(LUID_AND_ATTRIBUTES);
+    if (NewState->PrivilegeCount > MaxCount) {
+	return FALSE;
+    }
+    ULONG Size = HeaderSize +
+	NewState->PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+    return Arg.BufferSize == Size;
+}
+
+static inline PTOKEN_PRIVILEGES SepUnmarshalTokenPrivileges(
+    IN MWORD IpcBufferServerAddr,
+    IN MWORD MsgWord)
+{
+    return (PTOKEN_PRIVILEGES)KiServiceGetArgument(IpcBufferServerAddr,
+						   MsgWord);
+}
+
 static inline BOOLEAN KiValidateObjectAttributes(IN MWORD IpcBufferServerAddr,
 						 IN MWORD MsgWord,
 						 IN BOOLEAN Optional)
