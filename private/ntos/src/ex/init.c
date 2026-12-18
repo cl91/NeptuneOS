@@ -4,6 +4,7 @@ NTSTATUS ExInitSystemPhase0(seL4_BootInfo *bootinfo)
 {
     RET_ERR(MmInitSystemPhase0(bootinfo));
     RET_ERR(ObInitSystemPhase0());
+    RET_ERR(SeInitSystemPhase0());
     RET_ERR(MmSectionInitialization());
     RET_ERR(PsInitSystemPhase0());
     RET_ERR(IoInitSystemPhase0());

@@ -1635,6 +1635,7 @@ NTSTATUS NtAllocateVirtualMemory(IN ASYNC_STATE State,
     assert(Thread != NULL);
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_VM_OPERATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE VSpace = &Process->VSpace;
@@ -1796,6 +1797,7 @@ NTSTATUS NtFreeVirtualMemory(IN ASYNC_STATE State,
     /* Get the process object refereed by ProcessHandle */
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_VM_OPERATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE VSpace = &Process->VSpace;
@@ -1874,6 +1876,7 @@ NTSTATUS NtWriteVirtualMemory(IN ASYNC_STATE State,
     assert(NumberOfBytesToWrite != 0);
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_VM_WRITE,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE TargetVSpace = &Process->VSpace;

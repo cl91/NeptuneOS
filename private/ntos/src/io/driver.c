@@ -450,7 +450,7 @@ check:
 	goto out;
     }
     Status = ObReferenceObjectByHandle(Thread, Locals->DriverImageHandle,
-				       OBJECT_TYPE_FILE,
+				       FILE_EXECUTE, OBJECT_TYPE_FILE,
 				       (PVOID *)&Locals->DriverImageFile);
     /* Since there is no async routine invocation between ObOpenObjectByName and
      * ObReferenceObjectByHandle, this handle cannot be closed by another thread.
@@ -842,8 +842,9 @@ static NTSTATUS IopCreateInterruptServiceThread(IN PASYNC_CONTEXT AsyncCtx,
 					IsrThread->CSpace));
 
     /* Assign a handle for the ISR thread in the driver process */
-    IF_ERR_GOTO(err, Status, ObCreateHandle(DriverProcess, IsrThread, FALSE,
-					    &Svc->ThreadHandle, NULL));
+    IF_ERR_GOTO(err, Status,
+		ObCreateHandle(DriverProcess, IsrThread, THREAD_ALL_ACCESS, 0,
+			       FALSE, &Svc->ThreadHandle, NULL));
 
     Svc->Vector = Vector;
     InsertTailList(&DriverObject->InterruptServiceList, &Svc->Link);
@@ -937,7 +938,8 @@ NTSTATUS WdmDisconnectInterrupt(IN ASYNC_STATE State,
     if (!Locals->Svc) {
 	ASYNC_RETURN(State, STATUS_NOT_FOUND);
     }
-    Status = ObReferenceObjectByHandle(Thread, Locals->Svc->ThreadHandle, OBJECT_TYPE_THREAD,
+    Status = ObReferenceObjectByHandle(Thread, Locals->Svc->ThreadHandle,
+				       THREAD_TERMINATE, OBJECT_TYPE_THREAD,
 				       (POBJECT *)&Locals->IsrThread);
     if (!NT_SUCCESS(Status)) {
 	assert(FALSE);
@@ -1023,8 +1025,9 @@ NTSTATUS WdmCreateDpcThread(IN ASYNC_STATE AsyncState,
 				       OBJECT_TO_GLOBAL_HANDLE(DriverObject)));
 
     /* Assign a handle for the DPC thread in the driver process */
-    IF_ERR_GOTO(err, Status, ObCreateHandle(Thread->Process, DpcThread,
-					    FALSE, ThreadHandle, NULL));
+    IF_ERR_GOTO(err, Status,
+		ObCreateHandle(Thread->Process, DpcThread, THREAD_ALL_ACCESS, 0,
+			       FALSE, ThreadHandle, NULL));
     *WdmServiceCap =
 	PsThreadCNodeIndexToGuardedCap(DpcThread->WdmServiceEndpoint->TreeNode.Cap,
 				       0, DpcThread);

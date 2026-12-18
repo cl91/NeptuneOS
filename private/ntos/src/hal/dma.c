@@ -385,7 +385,7 @@ NTSTATUS WdmHalDmaOpenSystemAdapter(IN ASYNC_STATE AsyncState,
     if (AdapterObject == NULL) {
 	return STATUS_NO_SUCH_DEVICE;
     }
-    return ObCreateHandle(Thread->Process, AdapterObject, FALSE, Handle, NULL);
+    return ObCreateHandle(Thread->Process, AdapterObject, 0, 0, FALSE, Handle, NULL);
 }
 
 #define DMA_START_TRANSFER(Ty)						\
@@ -433,7 +433,7 @@ NTSTATUS WdmHalDmaStartTransfer(IN ASYNC_STATE AsyncState,
     RET_ERR(HalpInitDma());
 
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
 				      (POBJECT *)&AdapterObject));
     assert(AdapterObject != NULL);
@@ -456,7 +456,7 @@ NTSTATUS WdmHalDmaDisableChannel(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     RET_ERR(HalpInitDma());
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
 				      (POBJECT *)&AdapterObject));
     assert(AdapterObject != NULL);
@@ -483,7 +483,7 @@ NTSTATUS WdmHalDmaReadProgressCounter(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     RET_ERR(HalpInitDma());
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
 				      (POBJECT *)&AdapterObject));
     assert(AdapterObject != NULL);

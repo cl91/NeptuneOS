@@ -5,6 +5,7 @@
 #include "mm.h"
 #include "ex.h"
 #include "ob.h"
+#include "se.h"
 #include "cm.h"
 #include "io.h"
 
@@ -83,6 +84,7 @@ typedef struct _THREAD {
     BOOLEAN DpcThread; /* TRUE if the thread is the DPC thread of a driver */
     BOOLEAN Suspended; /* TRUE if the thread is waiting synchronously for an async await */
     BOOLEAN Alertable; /* TRUE if we can deliver APC to the thread */
+    PTOKEN ImpersonationToken; /* Optional impersonation token for this thread */
     LIST_ENTRY PendingIrpList;	/* List of pending IO packets. The objects of this list
 				 * are PENDING_IRP. List entry is PENDING_IRP.Link. */
     LIST_ENTRY ReadyListLink; /* Links all threads that are ready to be resumed. */
@@ -119,6 +121,7 @@ typedef struct _PROCESS {
     LIST_ENTRY ThreadList;
     PCNODE SharedCNode;
     HANDLE_TABLE HandleTable;
+    PTOKEN PrimaryToken;
     VIRT_ADDR_SPACE VSpace;	/* Virtual address space of the process */
     PMMVAD IpcRegionVad;
     PSECTION ImageSection;

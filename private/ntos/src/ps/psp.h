@@ -34,6 +34,7 @@ typedef struct _THREAD_CREATION_CONTEXT {
 typedef struct _PROCESS_CREATION_CONTEXT {
     IN PSECTION ImageSection;
     IN PIO_DRIVER_OBJECT DriverObject;
+    IN OPTIONAL PTOKEN PrimaryToken;
 } PROCESS_CREATION_CONTEXT, *PPROCESS_CREATION_CONTEXT;
 
 /* arch/context.c */

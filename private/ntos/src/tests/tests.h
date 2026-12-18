@@ -8,3 +8,4 @@ VOID MmRunTests();
 VOID ObRunTests();
 VOID ExRunTests();
 VOID IoRunTests();
+VOID SeRunTests();

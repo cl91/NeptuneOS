@@ -471,7 +471,7 @@ NTSTATUS NtQueryInformationProcess(IN ASYNC_STATE State,
     }
 
     PPROCESS Process = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle, PROCESS_QUERY_INFORMATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     ObDereferenceObject(Process);
@@ -761,8 +761,8 @@ NTSTATUS NtQueryInformationThread(IN ASYNC_STATE State,
 
 
     PTHREAD QueryThread = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&QueryThread));
+    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_QUERY_INFORMATION,
+				      OBJECT_TYPE_THREAD, (POBJECT *)&QueryThread));
     assert(QueryThread != NULL);
     ObDereferenceObject(QueryThread);
     /* Check the information class */
@@ -796,7 +796,7 @@ NTSTATUS NtSetInformationProcess(IN ASYNC_STATE State,
 					   NULL));
 
     PPROCESS Process = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle, PROCESS_SET_INFORMATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
     assert(Process != NULL);
     ObDereferenceObject(Process);
@@ -838,8 +838,8 @@ NTSTATUS NtSetInformationThread(IN ASYNC_STATE State,
 					   NULL));
 
     PTHREAD QueryThread = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&QueryThread));
+    RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_SET_INFORMATION,
+				      OBJECT_TYPE_THREAD, (POBJECT *)&QueryThread));
     assert(QueryThread != NULL);
     ObDereferenceObject(QueryThread);
     /* Check the information class */

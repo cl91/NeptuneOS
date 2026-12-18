@@ -559,7 +559,9 @@ NTSTATUS NtCreateTimer(IN ASYNC_STATE State,
     RET_ERR(KeCreateTimer(TimerType, &Timer));
     assert(Timer != NULL);
 
-    RET_ERR_EX(ObCreateHandle(Thread->Process, Timer, FALSE, Handle, NULL),
+    RET_ERR_EX(ObCreateHandle(Thread->Process, Timer, DesiredAccess,
+			      ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			      FALSE, Handle, NULL),
 	       KeUninitializeTimer(Timer));
     ObMakeTemporaryObject(Timer);
     assert(*Handle != NULL);
@@ -588,7 +590,8 @@ NTSTATUS NtSetTimer(IN ASYNC_STATE State,
     assert(Thread != NULL);
     assert(Thread->Process != NULL);
     PTIMER Timer = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, TimerHandle, OBJECT_TYPE_TIMER, (POBJECT *)&Timer));
+    RET_ERR(ObReferenceObjectByHandle(Thread, TimerHandle, TIMER_MODIFY_STATE,
+				      OBJECT_TYPE_TIMER, (POBJECT *)&Timer));
     assert(Timer != NULL);
     BOOLEAN PreviousState = KeSetTimer(Timer,
 				       (SYSTEM_TIME) { .SystemTime = DueTime->QuadPart },

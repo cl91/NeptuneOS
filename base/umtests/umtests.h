@@ -31,3 +31,6 @@ VOID VgaPrint(IN PCSTR Fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* bootmodules.c */
 NTSTATUS TestBootModules(VOID);
+
+/* token.c */
+NTSTATUS TestTokenOpen(VOID);

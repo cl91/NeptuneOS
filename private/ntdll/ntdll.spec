@@ -58,6 +58,8 @@
 @ stdcall NtTerminateJobObject(ptr long)
 @ stdcall NtOpenThreadToken(long long long ptr)
 @ stdcall NtOpenProcessToken(long long ptr)
+@ stdcall NtOpenThreadTokenEx(long long long long ptr)
+@ stdcall NtOpenProcessTokenEx(long long long ptr)
 @ stdcall NtQueryInformationToken(ptr long ptr long ptr)
 @ stdcall NtDuplicateToken(long long ptr long long ptr)
 @ stdcall NtAllocateVirtualMemory(long ptr ptr ptr long long)

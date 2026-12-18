@@ -33,16 +33,21 @@ static NTSTATUS ObpLookupObjectHandle(IN PPROCESS Process,
 static NTSTATUS ObpLookupObjectHandleWithType(IN PPROCESS Process,
 					      IN HANDLE Handle,
 					      IN OBJECT_TYPE_ENUM Type,
-					      OUT POBJECT *pObject)
+					      OUT POBJECT *pObject,
+					      OUT OPTIONAL PHANDLE_TABLE_ENTRY *pEntry)
 {
     assert(pObject != NULL);
     POBJECT Object = NULL;
-    RET_ERR(ObpLookupObjectHandle(Process, Handle, &Object, NULL));
+    PHANDLE_TABLE_ENTRY Entry = NULL;
+    RET_ERR(ObpLookupObjectHandle(Process, Handle, &Object, &Entry));
     assert(Object != NULL);
     POBJECT_HEADER ObjectHeader = OBJECT_TO_OBJECT_HEADER(Object);
     assert(ObjectHeader->Type != NULL);
     if (Type == OBJECT_TYPE_ANY || Type == ObjectHeader->Type->Index) {
 	*pObject = Object;
+	if (pEntry) {
+	    *pEntry = Entry;
+	}
 	return STATUS_SUCCESS;
     }
     ObDbg("Object handle %p (process %s) lookup type mismatch: "
@@ -114,6 +119,8 @@ static NTSTATUS ObpAllocateHandle(IN PPROCESS Process,
 
 static VOID ObpInsertHandle(IN PPROCESS Process,
 			    IN POBJECT Object,
+			    IN ACCESS_MASK GrantedAccess,
+			    IN ULONG HandleAttributes,
 			    IN BOOLEAN ObjectOpened,
 			    IN PHANDLE_TABLE_ENTRY Entry,
 			    IN PAVL_NODE Parent,
@@ -125,6 +132,8 @@ static VOID ObpInsertHandle(IN PPROCESS Process,
     POBJECT_HEADER Header = OBJECT_TO_OBJECT_HEADER(Object);
     Entry->Object = Object;
     Entry->Process = Process;
+    Entry->GrantedAccess = GrantedAccess;
+    Entry->HandleAttributes = HandleAttributes;
     Entry->InvokeClose = ObjectOpened;
     InsertTailList(&Header->HandleEntryList, &Entry->HandleEntryLink);
     AvlTreeInsertNode(&Process->HandleTable.Tree, Parent, &Entry->AvlNode);
@@ -133,21 +142,134 @@ static VOID ObpInsertHandle(IN PPROCESS Process,
     *pHandle = (HANDLE)Entry->AvlNode.Key;
 }
 
+static ACCESS_MASK ObpMapGenericAccess(IN OBJECT_TYPE_ENUM Type,
+					IN ACCESS_MASK DesiredAccess)
+{
+    ACCESS_MASK GenericRead = 0;
+    ACCESS_MASK GenericWrite = 0;
+    ACCESS_MASK GenericExecute = 0;
+    ACCESS_MASK GenericAll = 0;
+
+    switch (Type) {
+    case OBJECT_TYPE_DIRECTORY:
+	GenericRead = STANDARD_RIGHTS_READ | DIRECTORY_QUERY | DIRECTORY_TRAVERSE;
+	GenericWrite = STANDARD_RIGHTS_WRITE | DIRECTORY_CREATE_SUBDIRECTORY |
+	    DIRECTORY_CREATE_OBJECT;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | DIRECTORY_QUERY | DIRECTORY_TRAVERSE;
+	GenericAll = DIRECTORY_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_SYMBOLIC_LINK:
+	GenericRead = STANDARD_RIGHTS_READ | SYMBOLIC_LINK_QUERY;
+	GenericWrite = STANDARD_RIGHTS_WRITE;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SYMBOLIC_LINK_QUERY;
+	GenericAll = SYMBOLIC_LINK_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_THREAD:
+	GenericRead = STANDARD_RIGHTS_READ | THREAD_GET_CONTEXT |
+	    THREAD_QUERY_INFORMATION;
+	GenericWrite = STANDARD_RIGHTS_WRITE | THREAD_TERMINATE |
+	    THREAD_SUSPEND_RESUME | THREAD_ALERT | THREAD_SET_INFORMATION |
+	    THREAD_SET_CONTEXT | THREAD_SET_LIMITED_INFORMATION;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE |
+	    THREAD_QUERY_LIMITED_INFORMATION;
+	GenericAll = THREAD_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_PROCESS:
+	GenericRead = STANDARD_RIGHTS_READ | PROCESS_QUERY_INFORMATION |
+	    PROCESS_VM_READ;
+	GenericWrite = STANDARD_RIGHTS_WRITE | PROCESS_CREATE_PROCESS |
+	    PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE |
+	    PROCESS_DUP_HANDLE | PROCESS_TERMINATE | PROCESS_SET_QUOTA |
+	    PROCESS_SET_INFORMATION | PROCESS_SUSPEND_RESUME;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE;
+	GenericAll = PROCESS_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_SECTION:
+	GenericRead = STANDARD_RIGHTS_READ | SECTION_MAP_READ | SECTION_QUERY;
+	GenericWrite = STANDARD_RIGHTS_WRITE | SECTION_MAP_WRITE;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SECTION_MAP_EXECUTE;
+	GenericAll = SECTION_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_FILE:
+    case OBJECT_TYPE_DEVICE:
+    case OBJECT_TYPE_DRIVER:
+	GenericRead = FILE_GENERIC_READ;
+	GenericWrite = FILE_GENERIC_WRITE;
+	GenericExecute = FILE_GENERIC_EXECUTE;
+	GenericAll = FILE_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_TIMER:
+	GenericRead = STANDARD_RIGHTS_READ | TIMER_QUERY_STATE;
+	GenericWrite = STANDARD_RIGHTS_WRITE | TIMER_MODIFY_STATE;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE;
+	GenericAll = TIMER_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_KEY:
+	GenericRead = KEY_READ;
+	GenericWrite = KEY_WRITE;
+	GenericExecute = KEY_EXECUTE;
+	GenericAll = KEY_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_EVENT:
+	GenericRead = STANDARD_RIGHTS_READ | EVENT_QUERY_STATE;
+	GenericWrite = STANDARD_RIGHTS_WRITE | EVENT_MODIFY_STATE;
+	GenericExecute = STANDARD_RIGHTS_EXECUTE | SYNCHRONIZE;
+	GenericAll = EVENT_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_LPC_PORT:
+	GenericRead = READ_CONTROL | PORT_CONNECT;
+	GenericWrite = DELETE | PORT_CONNECT;
+	GenericAll = PORT_ALL_ACCESS;
+	break;
+    case OBJECT_TYPE_TOKEN:
+	GenericRead = TOKEN_READ;
+	GenericWrite = TOKEN_WRITE;
+	GenericExecute = TOKEN_EXECUTE;
+	GenericAll = TOKEN_ALL_ACCESS;
+	break;
+    default:
+	return DesiredAccess;
+    }
+
+    if (DesiredAccess & MAXIMUM_ALLOWED) {
+	return GenericAll;
+    }
+    if (DesiredAccess & GENERIC_READ) {
+	DesiredAccess |= GenericRead;
+    }
+    if (DesiredAccess & GENERIC_WRITE) {
+	DesiredAccess |= GenericWrite;
+    }
+    if (DesiredAccess & GENERIC_EXECUTE) {
+	DesiredAccess |= GenericExecute;
+    }
+    if (DesiredAccess & GENERIC_ALL) {
+	DesiredAccess |= GenericAll;
+    }
+    return DesiredAccess & ~(GENERIC_READ | GENERIC_WRITE |
+			     GENERIC_EXECUTE | GENERIC_ALL);
+}
+
 /*
  * Create a client handle for the given object.
  */
 NTSTATUS ObCreateHandle(IN PPROCESS Process,
 			IN POBJECT Object,
+			IN ACCESS_MASK DesiredAccess,
+			IN ULONG HandleAttributes,
 			IN BOOLEAN ObjectOpened,
 			OUT HANDLE *pHandle,
 			OUT OPTIONAL PHANDLE_TABLE_ENTRY *pEntry)
 {
+    assert(Process != NULL);
     assert(Object != NULL);
     assert(pHandle != NULL);
     PHANDLE_TABLE_ENTRY Entry = NULL;
     PAVL_NODE Parent = NULL;
     RET_ERR(ObpAllocateHandle(Process, &Entry, &Parent));
-    ObpInsertHandle(Process, Object, ObjectOpened, Entry, Parent, pHandle);
+    DesiredAccess = ObpMapGenericAccess(ObObjectGetType(Object), DesiredAccess);
+    ObpInsertHandle(Process, Object, DesiredAccess, HandleAttributes,
+		    ObjectOpened, Entry, Parent, pHandle);
     if (pEntry) {
 	*pEntry = Entry;
     }
@@ -219,8 +341,23 @@ NTSTATUS ObReferenceObjectByName(IN PCSTR Path,
     return STATUS_OBJECT_TYPE_MISMATCH;
 }
 
+static inline BOOLEAN ObpHandleGrantsAccess(IN PHANDLE_TABLE_ENTRY Entry,
+					     IN ACCESS_MASK DesiredAccess)
+{
+    if (DesiredAccess == 0) {
+	return TRUE;
+    }
+    ACCESS_MASK RequiredAccess = DesiredAccess & ~MAXIMUM_ALLOWED;
+    if (DesiredAccess & MAXIMUM_ALLOWED) {
+	return Entry->GrantedAccess != 0 &&
+	    ((Entry->GrantedAccess & RequiredAccess) == RequiredAccess);
+    }
+    return (Entry->GrantedAccess & RequiredAccess) == RequiredAccess;
+}
+
 NTSTATUS ObReferenceObjectByHandle(IN PTHREAD Thread,
 				   IN HANDLE Handle,
+				   IN ACCESS_MASK DesiredAccess,
 				   IN OBJECT_TYPE_ENUM Type,
 				   OUT POBJECT *pObject)
 {
@@ -234,7 +371,14 @@ NTSTATUS ObReferenceObjectByHandle(IN PTHREAD Thread,
     } else if (Handle == NtCurrentThread() && (Type == OBJECT_TYPE_ANY || Type == OBJECT_TYPE_THREAD)) {
 	*pObject = Thread;
     } else {
-	RET_ERR(ObpLookupObjectHandleWithType(Thread->Process, Handle, Type, pObject));
+	PHANDLE_TABLE_ENTRY Entry = NULL;
+	RET_ERR(ObpLookupObjectHandleWithType(Thread->Process, Handle, Type,
+					      pObject, &Entry));
+	DesiredAccess = ObpMapGenericAccess(ObObjectGetType(*pObject), DesiredAccess);
+	if (!ObpHandleGrantsAccess(Entry, DesiredAccess)) {
+	    *pObject = NULL;
+	    return STATUS_ACCESS_DENIED;
+	}
     }
     ObReferenceObjectByPointer(*pObject);
     return STATUS_SUCCESS;
@@ -363,7 +507,7 @@ NTSTATUS NtMakeTemporaryObject(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT Object = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle,
-				      OBJECT_TYPE_ANY, &Object));
+				      DELETE, OBJECT_TYPE_ANY, &Object));
     assert(Object);
     ObMakeTemporaryObject(Object);
     ObDereferenceObject(Object);
@@ -377,7 +521,7 @@ NTSTATUS NtMakePermanentObject(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT Object = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle,
-				      OBJECT_TYPE_ANY, &Object));
+				      0, OBJECT_TYPE_ANY, &Object));
     assert(Object);
     ObMakePermanentObject(Object);
     ObDereferenceObject(Object);

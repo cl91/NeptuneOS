@@ -248,7 +248,7 @@ NTSTATUS NtCreatePort(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT RootDirectory = NULL;
     if (ObjectAttributes.RootDirectory) {
-	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
+	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory, 0,
 					  OBJECT_TYPE_ANY, &RootDirectory));
     }
 
@@ -269,7 +269,9 @@ NTSTATUS NtCreatePort(IN ASYNC_STATE AsyncState,
     }
 
     IF_ERR_GOTO(out, Status,
-		ObCreateHandle(Thread->Process, Port, FALSE, PortHandle, NULL));
+		ObCreateHandle(Thread->Process, Port, PORT_ALL_ACCESS,
+			       ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			       FALSE, PortHandle, NULL));
 
     /* Even if the object is inserted into the NT namespace, NT API semantics says that
      * it is still a temporary object. */
@@ -319,7 +321,8 @@ NTSTATUS NtListenPort(IN ASYNC_STATE State,
 	});
 
     IF_ERR_GOTO(out, Status,
-		ObReferenceObjectByHandle(Thread, PortHandle, OBJECT_TYPE_LPC_PORT,
+		ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
+					  OBJECT_TYPE_LPC_PORT,
 					  (POBJECT *)&Locals->PortObject));
 
 wait:
@@ -412,14 +415,15 @@ NTSTATUS NtAcceptPort(IN ASYNC_STATE AsyncState,
     PTHREAD Thread = AsyncState.AsyncContext->Thread;
     assert(Thread != NULL);
     PLPC_PORT_OBJECT Port = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, OBJECT_TYPE_LPC_PORT,
+    RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
+				      OBJECT_TYPE_LPC_PORT,
 				      (POBJECT *)&Port));
     NTSTATUS Status = STATUS_NTOS_BUG;
     PSECTION SectionObject = NULL;
     if (ServerView && ServerView->SectionHandle) {
 	IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread,
 							   ServerView->SectionHandle,
-							   OBJECT_TYPE_SECTION,
+							   0, OBJECT_TYPE_SECTION,
 							   (POBJECT *)&SectionObject));
     }
     PAVL_NODE Node = AvlTreeFindNode(&Port->Connections, (ULONG_PTR)ClientId->UniqueThread);
@@ -449,6 +453,7 @@ NTSTATUS NtAcceptPort(IN ASYNC_STATE AsyncState,
     if (EventHandle) {
 	IF_ERR_GOTO(refuse, Status,
 		    ExCreateEvent(Thread->Process, SynchronizationEvent,
+				  EVENT_ALL_ACCESS, 0,
 				  &Connection->EventObject, EventHandle, &Entry));
     }
 
@@ -494,7 +499,8 @@ NTSTATUS NtReserveReplyPort(IN ASYNC_STATE AsyncState,
     PTHREAD Thread = AsyncState.AsyncContext->Thread;
     assert(Thread != NULL);
     PLPC_PORT_OBJECT Port = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, OBJECT_TYPE_LPC_PORT,
+    RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
+				      OBJECT_TYPE_LPC_PORT,
 				      (POBJECT *)&Port));
 
     NTSTATUS Status = STATUS_NTOS_BUG;
@@ -564,7 +570,7 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
 	(!ConnectionInformation && ConnectionInformationLength)) {
 	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER)
     }
-    IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, PortHandle,
+    IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 						       OBJECT_TYPE_LPC_PORT,
 						       (POBJECT *)&Locals->PortObject));
 
@@ -637,6 +643,7 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
 	if (Locals->Connection->EventObject) {
 	    IF_ERR_GOTO(err, Status, ObCreateHandle(Thread->Process,
 						    Locals->Connection->EventObject,
+						    EVENT_ALL_ACCESS, 0,
 						    FALSE, EventHandle, &Entry));
 	}
     }

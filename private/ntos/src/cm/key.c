@@ -725,7 +725,7 @@ static NTSTATUS CmpEnumerateKeyByHandle(IN ASYNC_STATE AsyncState,
     assert(Thread->Process != NULL);
 
     PCM_KEY_OBJECT Key = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle, KEY_ENUMERATE_SUB_KEYS,
 				      OBJECT_TYPE_KEY, (POBJECT *)&Key));
     assert(Key != NULL);
     NTSTATUS Status = CmpEnumerateKey(Key, Index, KeyInformationClass,
@@ -773,7 +773,7 @@ static NTSTATUS CmpQueryKeyByHandle(IN ASYNC_STATE AsyncState,
     assert(Thread->Process != NULL);
 
     PCM_KEY_OBJECT Key = NULL;
-    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle,
+    RET_ERR(ObReferenceObjectByHandle(Thread, KeyHandle, KEY_QUERY_VALUE,
 				      OBJECT_TYPE_KEY, (POBJECT *)&Key));
     assert(Key != NULL);
     NTSTATUS Status = CmpQueryKey(Key, KeyInformationClass, OutputBuffer,

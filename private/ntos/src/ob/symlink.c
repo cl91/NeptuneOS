@@ -133,7 +133,7 @@ NTSTATUS NtCreateSymbolicLinkObject(IN ASYNC_STATE AsyncState,
     }
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
-					  OBJECT_TYPE_ANY, &RootDirectory));
+					  0, OBJECT_TYPE_ANY, &RootDirectory));
     }
     /* The reparse path in the symbolic link object created by this routine is
      * always absolute, ie. with respect to the global root directory. */
@@ -144,8 +144,10 @@ NTSTATUS NtCreateSymbolicLinkObject(IN ASYNC_STATE AsyncState,
     /* Note here ObCreateHandle increases the refcount to two (ObInsertObject does
      * NOT increase refcount of the object), making the object permanent as per
      * NT API semantics. */
-    IF_ERR_GOTO(out, Status, ObCreateHandle(Thread->Process, Symlink,
-					    FALSE, SymbolicLinkHandle, NULL));
+    IF_ERR_GOTO(out, Status,
+		ObCreateHandle(Thread->Process, Symlink, DesiredAccess,
+			       ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			       FALSE, SymbolicLinkHandle, NULL));
 
     Status = STATUS_SUCCESS;
 
