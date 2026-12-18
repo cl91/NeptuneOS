@@ -64,8 +64,12 @@ Explain why complete, line-for-line driver source code compatibility is a non-go
 | drivers/storage/mountmgr  | Mountpoint manager driver            |
 | drivers/linux             | Linkable userspace extension drivers |
 | posix                     | POSIX Subsystem                      |
-| win32/base                | Win32 Subsystem (native exes)        |
-| win32/shell               | Win32 applications (win32 exes)      |
+| win32                     | Win32 Subsystem                      |
+| win32/base                | Base Win32 API                       |
+| win32/base/basesrv        | Win32 Subsystem base server          |
+| win32/base/kernel32       | Win32 Kernel API library             |
+| win32/console             | Win32 Console Subsystem              |
+| win32/cmd                 | Win32 Command Prompt                 |
 | tools                     | Build tools                          |
 | tools/elfloader           | ELF loader for ARM64 systems         |
 

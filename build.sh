@@ -628,7 +628,7 @@ drivers/base/mem/mem.sys drivers/base/pvpanic/pvpanic.sys
 drivers/net/ethernet/ethernet.sys drivers/video/videoprt/videoprt.sys
 drivers/video/intelgpu/intelgpu.sys drivers/video/amdgpu/amdgpu.sys
 drivers/video/nvgpu/nvgpu.sys drivers/video/virtio_gpu/virtio_gpu.sys
-win32/base/client/kernel32/kernel32.dll win32/base/server/basesrv/basesrv.dll
+win32/base/kernel32/kernel32.dll win32/base/basesrv/basesrv.dll
 win32/console/condrv/condrv.sys win32/console/conhost/conhost.dll win32/console/cmd/cmd.exe"
 for i in $OS_FILE_LIST; do
     mkdir -p "rootfs/NeptuneOS/$(dirname "$i" | cut -f1 -d'/')" || build_failed
