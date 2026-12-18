@@ -459,6 +459,124 @@ static NTSTATUS IopUnmarshalObjectInformation(IN PVOID ClientBuffer,
     return Status;
 }
 
+/*
+ * The server writes pointer fields in token information buffers as offsets
+ * from the start of the buffer so that they remain valid regardless of where
+ * the server mapped the client buffer. Turn those offsets back into client
+ * pointers after copying the response out of the IPC buffer.
+ */
+static PVOID SepUnmarshalTokenPointer(IN PVOID ClientBuffer,
+				      IN PVOID EncodedPointer)
+{
+    if (EncodedPointer == NULL) {
+	return NULL;
+    }
+    return (PVOID)((ULONG_PTR)ClientBuffer + (ULONG_PTR)EncodedPointer);
+}
+
+static VOID SepUnmarshalTokenSidArray(IN PVOID ClientBuffer,
+				      IN PSID_AND_ATTRIBUTES Sids,
+				      IN ULONG Count)
+{
+    for (ULONG i = 0; i < Count; i++) {
+	Sids[i].Sid = SepUnmarshalTokenPointer(ClientBuffer, Sids[i].Sid);
+    }
+}
+
+static NTSTATUS SepMarshalTokenInformation(IN OPTIONAL PVOID ClientBuffer,
+					   IN ULONG BufferLength,
+					   IN TOKEN_INFORMATION_CLASS TokenInformationClass,
+					   OUT SERVICE_ARGUMENT *BufferArg,
+					   OUT SERVICE_ARGUMENT *SizeArg,
+					   OUT SERVICE_ARGUMENT *TypeArg,
+					   IN BOOLEAN InParam,
+					   OUT ULONG *MsgBufOffset)
+{
+    TypeArg->Word = TokenInformationClass;
+    return KiServiceMarshalBuffer(ClientBuffer, BufferLength, BufferArg,
+				  SizeArg, InParam, MsgBufOffset);
+}
+
+static NTSTATUS SepUnmarshalTokenInformation(IN PVOID ClientBuffer,
+					     IN SERVICE_ARGUMENT BufferArg,
+					     IN NTSTATUS Status,
+					     IN MWORD ClientBufferLength,
+					     IN OUT ULONG *BufferSize,
+					     IN TOKEN_INFORMATION_CLASS TokenInformationClass)
+{
+    if (Status != STATUS_SUCCESS) {
+	return Status;
+    }
+    assert(ClientBuffer != NULL);
+    if (ClientBuffer == NULL || *BufferSize > ClientBufferLength) {
+	return STATUS_INTERNAL_ERROR;
+    }
+    if (KiPtrInSvcMsgBuf((PVOID)BufferArg.Word)) {
+	memcpy(ClientBuffer, (PVOID)BufferArg.Word, *BufferSize);
+    }
+
+    switch (TokenInformationClass) {
+    case TokenUser:
+    {
+	PTOKEN_USER User = ClientBuffer;
+	User->User.Sid = SepUnmarshalTokenPointer(ClientBuffer, User->User.Sid);
+	break;
+    }
+
+    case TokenGroups:
+    case TokenRestrictedSids:
+    {
+	PTOKEN_GROUPS Groups = ClientBuffer;
+	SepUnmarshalTokenSidArray(ClientBuffer, Groups->Groups,
+				  Groups->GroupCount);
+	break;
+    }
+
+    case TokenOwner:
+    {
+	PTOKEN_OWNER Owner = ClientBuffer;
+	Owner->Owner = SepUnmarshalTokenPointer(ClientBuffer, Owner->Owner);
+	break;
+    }
+
+    case TokenPrimaryGroup:
+    {
+	PTOKEN_PRIMARY_GROUP PrimaryGroup = ClientBuffer;
+	PrimaryGroup->PrimaryGroup = SepUnmarshalTokenPointer(ClientBuffer,
+							      PrimaryGroup->PrimaryGroup);
+	break;
+    }
+
+    case TokenDefaultDacl:
+    {
+	PTOKEN_DEFAULT_DACL DefaultDacl = ClientBuffer;
+	DefaultDacl->DefaultDacl = SepUnmarshalTokenPointer(ClientBuffer,
+							    DefaultDacl->DefaultDacl);
+	break;
+    }
+
+    case TokenGroupsAndPrivileges:
+    {
+	PTOKEN_GROUPS_AND_PRIVILEGES Info = ClientBuffer;
+	Info->Sids = SepUnmarshalTokenPointer(ClientBuffer, Info->Sids);
+	if (Info->Sids != NULL) {
+	    SepUnmarshalTokenSidArray(ClientBuffer, Info->Sids, Info->SidCount);
+	}
+	Info->RestrictedSids = SepUnmarshalTokenPointer(ClientBuffer, Info->RestrictedSids);
+	if (Info->RestrictedSids != NULL) {
+	    SepUnmarshalTokenSidArray(ClientBuffer, Info->RestrictedSids,
+				      Info->RestrictedSidCount);
+	}
+	Info->Privileges = SepUnmarshalTokenPointer(ClientBuffer, Info->Privileges);
+	break;
+    }
+
+    default:
+	break;
+    }
+    return Status;
+}
+
 static VOID IopFreeMarshaledObjectInformation(IN PVOID Data,
 					      IN SERVICE_ARGUMENT DataArg,
 					      IN SERVICE_ARGUMENT DataSizeArg,

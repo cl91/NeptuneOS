@@ -18,3 +18,11 @@ NTSTATUS SepOpenThreadTokenObject(IN PTHREAD Caller,
 				  IN BOOLEAN OpenAsSelf,
 				  IN ULONG HandleAttributes,
 				  OUT HANDLE *TokenHandle);
+
+/* Internal token query helper. Pointer fields are written as buffer offsets
+ * for the NTDLL client stub to rebase. */
+NTSTATUS SepQueryTokenInformation(IN PTOKEN Token,
+				  IN TOKEN_INFORMATION_CLASS TokenInformationClass,
+				  OUT OPTIONAL PVOID TokenInformationBuffer,
+				  IN ULONG TokenInformationLength,
+				  OUT OPTIONAL ULONG *ReturnLength);
