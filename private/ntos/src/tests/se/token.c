@@ -15,6 +15,18 @@ static PVOID SepTestDecodePointer(IN PVOID Buffer,
     return (PVOID)((ULONG_PTR)Buffer + (ULONG_PTR)EncodedPointer);
 }
 
+static PLUID_AND_ATTRIBUTES SepTestFindPrivilege(IN PTOKEN Token,
+						 IN ULONG Privilege)
+{
+    LUID Luid = RtlConvertUlongToLuid(Privilege);
+    for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
+	if (RtlEqualLuid(&Token->Privileges[i].Luid, &Luid)) {
+	    return &Token->Privileges[i];
+	}
+    }
+    return NULL;
+}
+
 VOID TestSeTokenObjectLifecycle()
 {
     PTOKEN Parent = NULL;
@@ -255,6 +267,93 @@ VOID TestSeTokenQueryInfo()
     Status = SepQueryTokenInformation(Token, (TOKEN_INFORMATION_CLASS)0x7fff,
 				      Buffer, sizeof(Buffer), &BufferLength);
     assert(Status == STATUS_INVALID_INFO_CLASS);
+
+    ObDereferenceObject(Token);
+}
+
+VOID TestSeTokenAdjustPrivileges()
+{
+    PTOKEN Token = NULL;
+    assert(NT_SUCCESS(SeCreatePrimaryToken(NULL, &Token)));
+
+    ULONG ExpectedPrivilegeCount = SE_MAX_WELL_KNOWN_PRIVILEGE -
+	SE_MIN_WELL_KNOWN_PRIVILEGE + 1;
+    assert(Token->PrivilegeCount == ExpectedPrivilegeCount);
+    PLUID_AND_ATTRIBUTES Entry = SepTestFindPrivilege(
+	Token, SE_IMPERSONATE_PRIVILEGE);
+    assert(Entry != NULL && (Entry->Attributes & SE_PRIVILEGE_ENABLED));
+
+    LUID ModifiedId = Token->ModifiedId;
+    TOKEN_PRIVILEGES NewState = {
+	.PrivilegeCount = 1,
+    };
+    NewState.Privileges[0].Luid =
+	RtlConvertUlongToLuid(SE_IMPERSONATE_PRIVILEGE);
+    NewState.Privileges[0].Attributes = 0;
+    TOKEN_PRIVILEGES PreviousState = {};
+    ULONG ReturnLength = 0;
+    NTSTATUS Status = SepAdjustTokenPrivileges(
+	Token, FALSE, &NewState, sizeof(PreviousState), &PreviousState,
+	&ReturnLength);
+    assert(NT_SUCCESS(Status));
+    assert(ReturnLength == sizeof(PreviousState));
+    assert(PreviousState.PrivilegeCount == 1);
+    assert(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+    assert(!RtlEqualLuid(&Token->ModifiedId, &ModifiedId));
+    Entry = SepTestFindPrivilege(Token, SE_IMPERSONATE_PRIVILEGE);
+    assert(Entry != NULL && !(Entry->Attributes & SE_PRIVILEGE_ENABLED));
+
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    UCHAR TinyPrevious[4];
+    memset(TinyPrevious, 0xA5, sizeof(TinyPrevious));
+    ReturnLength = 0;
+    assert(SepAdjustTokenPrivileges(
+	Token, FALSE, &NewState, 0, (PTOKEN_PRIVILEGES)TinyPrevious,
+	&ReturnLength) == STATUS_BUFFER_TOO_SMALL);
+    assert(ReturnLength == sizeof(PreviousState));
+    for (ULONG i = 0; i < sizeof(TinyPrevious); i++) {
+	assert(TinyPrevious[i] == 0xA5);
+    }
+    Entry = SepTestFindPrivilege(Token, SE_IMPERSONATE_PRIVILEGE);
+    assert(Entry != NULL && !(Entry->Attributes & SE_PRIVILEGE_ENABLED));
+
+    ReturnLength = 0x12345678;
+    assert(NT_SUCCESS(SepAdjustTokenPrivileges(
+	Token, TRUE, NULL, 0, NULL, &ReturnLength)));
+    assert(ReturnLength == FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+	   (ExpectedPrivilegeCount - 1) * sizeof(LUID_AND_ATTRIBUTES));
+    for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
+	assert(!(Token->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED));
+    }
+
+    UCHAR TwoPrivilegesBuffer[FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+			      2 * sizeof(LUID_AND_ATTRIBUTES)];
+    PTOKEN_PRIVILEGES TwoPrivileges = (PTOKEN_PRIVILEGES)TwoPrivilegesBuffer;
+    RtlZeroMemory(TwoPrivilegesBuffer, sizeof(TwoPrivilegesBuffer));
+    TwoPrivileges->PrivilegeCount = 2;
+    PLUID_AND_ATTRIBUTES TwoEntries = TwoPrivileges->Privileges;
+    TwoEntries[0] = NewState.Privileges[0];
+    TwoEntries[1].Luid.LowPart = 0xdead;
+    TwoEntries[1].Attributes = SE_PRIVILEGE_ENABLED;
+    assert(SepAdjustTokenPrivileges(
+	Token, FALSE, TwoPrivileges, 0, NULL, NULL) ==
+	STATUS_NOT_ALL_ASSIGNED);
+    Entry = SepTestFindPrivilege(Token, SE_IMPERSONATE_PRIVILEGE);
+    assert(Entry != NULL && (Entry->Attributes & SE_PRIVILEGE_ENABLED));
+
+    NewState.Privileges[0].Luid =
+	RtlConvertUlongToLuid(SE_DEBUG_PRIVILEGE);
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
+    memset(&PreviousState, 0, sizeof(PreviousState));
+    ReturnLength = 0;
+    assert(NT_SUCCESS(SepAdjustTokenPrivileges(
+	Token, FALSE, &NewState, sizeof(PreviousState), &PreviousState,
+	&ReturnLength)));
+    assert(ReturnLength == sizeof(PreviousState));
+    assert(PreviousState.PrivilegeCount == 1);
+    assert(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+    assert(SepTestFindPrivilege(Token, SE_DEBUG_PRIVILEGE) == NULL);
+    assert(Token->PrivilegeCount == ExpectedPrivilegeCount - 1);
 
     ObDereferenceObject(Token);
 }

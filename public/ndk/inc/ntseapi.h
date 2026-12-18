@@ -604,6 +604,13 @@ NTAPI NTSYSAPI NTSTATUS NtQueryInformationToken(IN HANDLE TokenHandle,
 						IN ULONG TokenInformationLength,
 						OUT PULONG ReturnLength);;
 
+NTAPI NTSYSAPI NTSTATUS NtAdjustPrivilegesToken(IN HANDLE TokenHandle,
+						IN BOOLEAN DisableAllPrivileges,
+						IN OPTIONAL PTOKEN_PRIVILEGES NewState,
+						IN ULONG BufferLength,
+						OUT OPTIONAL PTOKEN_PRIVILEGES PreviousState,
+						OUT OPTIONAL PULONG ReturnLength);
+
 NTAPI NTSYSAPI NTSTATUS NtOpenProcessToken(IN HANDLE ProcessHandle,
 					   IN ACCESS_MASK DesiredAccess,
 					   OUT PHANDLE TokenHandle);

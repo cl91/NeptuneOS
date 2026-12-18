@@ -577,6 +577,62 @@ static NTSTATUS SepUnmarshalTokenInformation(IN PVOID ClientBuffer,
     return Status;
 }
 
+static NTSTATUS SepMarshalTokenPrivileges(OUT SERVICE_ARGUMENT *SvcArg,
+					  IN PTOKEN_PRIVILEGES NewState,
+					  IN OUT ULONG *MsgBufOffset)
+{
+    if (NewState == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    if (KiPtrInSvcMsgBuf(NewState)) {
+	return STATUS_INVALID_USER_BUFFER;
+    }
+    ULONG HeaderSize = FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges);
+    ULONG MaxCount = (SVC_MSGBUF_SIZE - HeaderSize) / sizeof(LUID_AND_ATTRIBUTES);
+    if (NewState->PrivilegeCount > MaxCount) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    ULONG Size = HeaderSize + NewState->PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+    RET_ERR(KiServiceMarshalArgument(SvcArg, NewState, Size, MsgBufOffset));
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepMarshalPrivilegeState(IN OPTIONAL PTOKEN_PRIVILEGES ClientBuffer,
+					 IN MWORD BufferSize,
+					 OUT SERVICE_ARGUMENT *BufferArg,
+					 OUT SERVICE_ARGUMENT *SizeArg,
+					 IN BOOLEAN InParam,
+					 OUT ULONG *MsgBufOffset)
+{
+    assert(!InParam);
+    if (ClientBuffer == NULL) {
+	BufferArg->Word = 0;
+	SizeArg->Word = BufferSize;
+	return STATUS_SUCCESS;
+    }
+    return KiServiceMarshalBuffer(ClientBuffer, BufferSize, BufferArg,
+				  SizeArg, InParam, MsgBufOffset);
+}
+
+static NTSTATUS SepUnmarshalPrivilegeState(IN PTOKEN_PRIVILEGES ClientBuffer,
+					   IN SERVICE_ARGUMENT BufferArg,
+					   IN NTSTATUS Status,
+					   IN MWORD ClientBufferLength,
+					   IN OUT ULONG *BufferSize)
+{
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    assert(ClientBuffer != NULL);
+    if (ClientBuffer == NULL || *BufferSize > ClientBufferLength) {
+	return STATUS_INTERNAL_ERROR;
+    }
+    if (KiPtrInSvcMsgBuf((PVOID)BufferArg.Word)) {
+	memcpy(ClientBuffer, (PVOID)BufferArg.Word, *BufferSize);
+    }
+    return Status;
+}
+
 static VOID IopFreeMarshaledObjectInformation(IN PVOID Data,
 					      IN SERVICE_ARGUMENT DataArg,
 					      IN SERVICE_ARGUMENT DataSizeArg,

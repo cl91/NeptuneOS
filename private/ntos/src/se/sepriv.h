@@ -26,3 +26,10 @@ NTSTATUS SepQueryTokenInformation(IN PTOKEN Token,
 				  OUT OPTIONAL PVOID TokenInformationBuffer,
 				  IN ULONG TokenInformationLength,
 				  OUT OPTIONAL ULONG *ReturnLength);
+
+NTSTATUS SepAdjustTokenPrivileges(IN OUT PTOKEN Token,
+				  IN BOOLEAN DisableAllPrivileges,
+				  IN OPTIONAL PTOKEN_PRIVILEGES NewState,
+				  IN ULONG BufferLength,
+				  OUT OPTIONAL PTOKEN_PRIVILEGES PreviousState,
+				  OUT OPTIONAL ULONG *ReturnLength);
