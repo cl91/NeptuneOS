@@ -480,8 +480,8 @@
 
   <svc name="NtQueryInformationToken">
     <parameter annotation="in" type="HANDLE" name="TokenHandle" />
-    <parameter annotation="in" type="TOKEN_INFORMATION_CLASS" name="TokenInformationClass" />
-    <parameter annotation="out" type="buf::Void" name="TokenInformationBuffer" />
+    <parameter annotation="in" type="buftype::TOKEN_INFORMATION_CLASS" name="TokenInformationClass" />
+    <parameter annotation="out opt" type="buf::TokenInformation" name="TokenInformationBuffer" />
     <parameter annotation="in" type="bufsize::ULONG" name="TokenInformationLength" />
     <parameter annotation="out opt" type="bufsize::ULONG" name="ReturnLength" />
   </svc>

@@ -1,5 +1,54 @@
 #include "umtests.h"
 
+static BOOLEAN TokenSidInBuffer(IN PVOID Buffer,
+				IN ULONG BufferLength,
+				IN PSID Sid)
+{
+    if (Sid == NULL ||
+	(ULONG_PTR)Sid < (ULONG_PTR)Buffer ||
+	(ULONG_PTR)Sid - (ULONG_PTR)Buffer > BufferLength ||
+	BufferLength - ((ULONG_PTR)Sid - (ULONG_PTR)Buffer) <
+	    FIELD_OFFSET(SID, SubAuthority)) {
+	return FALSE;
+    }
+    PISID Header = Sid;
+    if (Header->Revision != SID_REVISION ||
+	Header->SubAuthorityCount > SID_MAX_SUB_AUTHORITIES) {
+	return FALSE;
+    }
+    ULONG Length = RtlLengthSid(Sid);
+    return Length <= BufferLength - ((ULONG_PTR)Sid - (ULONG_PTR)Buffer);
+}
+
+static NTSTATUS QueryTokenInformation(IN HANDLE Token,
+				      IN TOKEN_INFORMATION_CLASS Class,
+				      OUT PVOID *Buffer,
+				      OUT PULONG ReturnLength)
+{
+    *Buffer = NULL;
+    *ReturnLength = 0;
+    ULONG RequiredLength = 0;
+    NTSTATUS Status = NtQueryInformationToken(Token, Class, NULL, 0,
+					      &RequiredLength);
+    if (Status != STATUS_BUFFER_TOO_SMALL || RequiredLength == 0) {
+	return STATUS_UNSUCCESSFUL;
+    }
+    *Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, RequiredLength);
+    if (*Buffer == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    ULONG Length = 0;
+    Status = NtQueryInformationToken(Token, Class, *Buffer, RequiredLength,
+				     &Length);
+    if (!NT_SUCCESS(Status) || Length != RequiredLength) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, *Buffer);
+	*Buffer = NULL;
+	return STATUS_UNSUCCESSFUL;
+    }
+    *ReturnLength = Length;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS TestTokenOpen(VOID)
 {
     HANDLE Token = (HANDLE)(ULONG_PTR)0xdeadbeef;
@@ -66,4 +115,230 @@ NTSTATUS TestTokenOpen(VOID)
     }
 
     return STATUS_SUCCESS;
+}
+
+NTSTATUS TestTokenQuery(VOID)
+{
+#define TEST_CHECK(Expression)                                           \
+    do {                                                                 \
+	if (!(Expression)) {                                             \
+	    VgaPrint("Token query check failed at line %d\n", __LINE__); \
+	    Status = STATUS_UNSUCCESSFUL;                                \
+	    goto out;                                                    \
+	}                                                                \
+    } while (0)
+
+    NTSTATUS Status;
+    HANDLE Token = NULL;
+    HANDLE QueryOnlyToken = NULL;
+    PVOID Buffer = NULL;
+    ULONG Length = 0;
+    LUID SystemLuid = SYSTEM_LUID;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(),
+				TOKEN_QUERY | TOKEN_QUERY_SOURCE, &Token);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    SID_IDENTIFIER_AUTHORITY NtAuthority = SECURITY_NT_AUTHORITY;
+    SID_IDENTIFIER_AUTHORITY WorldAuthority = SECURITY_WORLD_SID_AUTHORITY;
+    UCHAR SystemSidBuffer[SECURITY_MAX_SID_SIZE];
+    UCHAR AdministratorsSidBuffer[SECURITY_MAX_SID_SIZE];
+    UCHAR EveryoneSidBuffer[SECURITY_MAX_SID_SIZE];
+    PSID SystemSid = (PSID)SystemSidBuffer;
+    PSID AdministratorsSid = (PSID)AdministratorsSidBuffer;
+    PSID EveryoneSid = (PSID)EveryoneSidBuffer;
+    TEST_CHECK(NT_SUCCESS(RtlInitializeSid(SystemSid, &NtAuthority, 1)));
+    *RtlSubAuthoritySid(SystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
+    TEST_CHECK(NT_SUCCESS(RtlInitializeSid(AdministratorsSid, &NtAuthority, 2)));
+    *RtlSubAuthoritySid(AdministratorsSid, 0) =	SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid(AdministratorsSid, 1) = DOMAIN_ALIAS_RID_ADMINS;
+    TEST_CHECK(NT_SUCCESS(RtlInitializeSid(EveryoneSid, &WorldAuthority, 1)));
+    *RtlSubAuthoritySid(EveryoneSid, 0) = SECURITY_WORLD_RID;
+
+    Status = QueryTokenInformation(Token, TokenUser, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_USER User = Buffer;
+    TEST_CHECK(TokenSidInBuffer(Buffer, Length, User->User.Sid));
+    TEST_CHECK(RtlEqualSid(User->User.Sid, SystemSid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenOwner, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_OWNER Owner = Buffer;
+    TEST_CHECK(TokenSidInBuffer(Buffer, Length, Owner->Owner));
+    TEST_CHECK(RtlEqualSid(Owner->Owner, SystemSid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenPrimaryGroup, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_PRIMARY_GROUP PrimaryGroup = Buffer;
+    TEST_CHECK(TokenSidInBuffer(Buffer, Length, PrimaryGroup->PrimaryGroup));
+    TEST_CHECK(RtlEqualSid(PrimaryGroup->PrimaryGroup, SystemSid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenGroups, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_GROUPS Groups = Buffer;
+    ULONG GroupCount = Groups->GroupCount;
+    TEST_CHECK(GroupCount == 2);
+    PSID_AND_ATTRIBUTES GroupEntries = Groups->Groups;
+    TEST_CHECK(TokenSidInBuffer(Buffer, Length, GroupEntries[0].Sid));
+    TEST_CHECK(TokenSidInBuffer(Buffer, Length, GroupEntries[1].Sid));
+    TEST_CHECK(RtlEqualSid(GroupEntries[0].Sid, AdministratorsSid));
+    TEST_CHECK(RtlEqualSid(GroupEntries[1].Sid, EveryoneSid));
+    TEST_CHECK((GroupEntries[0].Attributes &
+		(SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT |
+		 SE_GROUP_ENABLED)) ==
+	       (SE_GROUP_MANDATORY | SE_GROUP_ENABLED_BY_DEFAULT |
+		SE_GROUP_ENABLED));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    ULONG PrivilegeCount = SE_MAX_WELL_KNOWN_PRIVILEGE - SE_MIN_WELL_KNOWN_PRIVILEGE + 1;
+    Status = QueryTokenInformation(Token, TokenPrivileges, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_PRIVILEGES Privileges = Buffer;
+    TEST_CHECK(Privileges->PrivilegeCount == PrivilegeCount);
+    TEST_CHECK(Privileges->Privileges[0].Luid.LowPart == SE_MIN_WELL_KNOWN_PRIVILEGE);
+    TEST_CHECK(Privileges->Privileges[PrivilegeCount - 1].Luid.LowPart ==
+	       SE_MAX_WELL_KNOWN_PRIVILEGE);
+    TEST_CHECK(Privileges->Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenDefaultDacl, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Length == sizeof(TOKEN_DEFAULT_DACL));
+    TEST_CHECK(((PTOKEN_DEFAULT_DACL)Buffer)->DefaultDacl == NULL);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenSource, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Length == sizeof(TOKEN_SOURCE));
+    PTOKEN_SOURCE Source = Buffer;
+    TEST_CHECK(memcmp(Source->SourceName, "*SYSTEM*",
+		      TOKEN_SOURCE_LENGTH) == 0);
+    TEST_CHECK(RtlEqualLuid(&Source->SourceIdentifier, &SystemLuid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenType, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Length == sizeof(TOKEN_TYPE));
+    TEST_CHECK(*(PTOKEN_TYPE)Buffer == TokenPrimary);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenStatistics, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Length == sizeof(TOKEN_STATISTICS));
+    PTOKEN_STATISTICS Statistics = Buffer;
+    TEST_CHECK(Statistics->TokenId.LowPart != 0);
+    TEST_CHECK(RtlEqualLuid(&Statistics->AuthenticationId, &SystemLuid));
+    TEST_CHECK(Statistics->TokenType == TokenPrimary);
+    TEST_CHECK(Statistics->GroupCount == GroupCount);
+    TEST_CHECK(Statistics->PrivilegeCount == PrivilegeCount);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenRestrictedSids, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(((PTOKEN_GROUPS)Buffer)->GroupCount == 0);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenSessionId, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(*(PULONG)Buffer == 0);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenGroupsAndPrivileges, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_GROUPS_AND_PRIVILEGES Info = Buffer;
+    TEST_CHECK(Info->SidCount == 3);
+    TEST_CHECK(Info->SidLength ==
+	       3 * sizeof(SID_AND_ATTRIBUTES) + RtlLengthRequiredSid(1) +
+	       RtlLengthRequiredSid(1) + RtlLengthRequiredSid(2));
+    TEST_CHECK(Info->Sids != NULL);
+    TEST_CHECK((PUCHAR)Info->Sids >= (PUCHAR)Buffer + sizeof(*Info));
+    TEST_CHECK((PUCHAR)Info->Sids + Info->SidLength <= (PUCHAR)Buffer + Length);
+    TEST_CHECK(RtlEqualSid(Info->Sids[0].Sid, SystemSid));
+    TEST_CHECK(RtlEqualSid(Info->Sids[1].Sid, AdministratorsSid));
+    TEST_CHECK(RtlEqualSid(Info->Sids[2].Sid, EveryoneSid));
+    TEST_CHECK(Info->RestrictedSidCount == 0);
+    TEST_CHECK(Info->RestrictedSids == NULL);
+    TEST_CHECK(Info->PrivilegeCount == PrivilegeCount);
+    TEST_CHECK(Info->PrivilegeLength ==
+	       PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES));
+    TEST_CHECK(Info->Privileges ==
+	       (PLUID_AND_ATTRIBUTES)((PUCHAR)Buffer + sizeof(*Info) + Info->SidLength));
+    TEST_CHECK(Info->Privileges[0].Luid.LowPart == SE_MIN_WELL_KNOWN_PRIVILEGE);
+    TEST_CHECK(RtlEqualLuid(&Info->AuthenticationId, &SystemLuid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenOrigin, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Length == sizeof(TOKEN_ORIGIN));
+    TEST_CHECK(RtlEqualLuid(
+	&((PTOKEN_ORIGIN)Buffer)->OriginatingLogonSession, &SystemLuid));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenInformation(Token, TokenSandBoxInert, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(*(PULONG)Buffer == 0);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    UCHAR TinyBuffer = 0xA5;
+    Status = NtQueryInformationToken(Token, TokenUser, &TinyBuffer,
+				     sizeof(TinyBuffer), &Length);
+    TEST_CHECK(Status == STATUS_BUFFER_TOO_SMALL);
+    TEST_CHECK(Length > sizeof(TinyBuffer));
+    TEST_CHECK(TinyBuffer == 0xA5);
+
+    TOKEN_TYPE QueriedTokenType = 0;
+    Status = NtQueryInformationToken(Token, TokenType, &QueriedTokenType,
+				     sizeof(QueriedTokenType), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(QueriedTokenType == TokenPrimary);
+
+    TOKEN_SOURCE AccessTestSource;
+    Status = NtQueryInformationToken(Token, TokenImpersonationLevel,
+				     &AccessTestSource,
+				     sizeof(SECURITY_IMPERSONATION_LEVEL),
+				     &Length);
+    TEST_CHECK(Status == STATUS_INVALID_INFO_CLASS);
+
+    Status = NtQueryInformationToken(Token, (TOKEN_INFORMATION_CLASS)0x7fff,
+				     NULL, 0, &Length);
+    TEST_CHECK(Status == STATUS_INVALID_INFO_CLASS);
+
+    Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY,
+				&QueryOnlyToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtQueryInformationToken(QueryOnlyToken, TokenSource,
+				     &AccessTestSource,
+				     sizeof(AccessTestSource), &Length);
+    TEST_CHECK(Status == STATUS_ACCESS_DENIED);
+
+    Status = STATUS_SUCCESS;
+out:
+    if (Buffer != NULL) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    }
+    if (QueryOnlyToken != NULL) {
+	NtClose(QueryOnlyToken);
+    }
+    if (Token != NULL) {
+	NtClose(Token);
+    }
+    return Status;
+#undef TEST_CHECK
 }

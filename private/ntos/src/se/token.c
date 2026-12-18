@@ -6,7 +6,164 @@ typedef struct _TOKEN_CREATE_CONTEXT {
     PTOKEN SourceToken;
 } TOKEN_CREATE_CONTEXT, *PTOKEN_CREATE_CONTEXT;
 
+#define SEP_TOKEN_TAG	EX_POOL_TAG('n', 't', 's', 't')
+
 static PTOKEN SepSystemToken;
+static volatile LONG SepNextTokenId;
+
+static ULONG SepAllocateTokenId()
+{
+    return ++SepNextTokenId;
+}
+
+static VOID SepMakeTokenTemporary(IN PTOKEN Token)
+{
+    /*
+     * ObCreateObject installs the sole reference as a permanent reference.
+     * For tokens, transfer that reference to the owning process or caller by
+     * clearing the permanent flag without dropping the reference count.
+     */
+    ObClearPermanentFlag(Token);
+}
+
+static NTSTATUS SepInitializeTokenSid(IN OUT PSEP_TOKEN_SID TokenSid,
+				      IN PSID_IDENTIFIER_AUTHORITY Authority,
+				      IN ULONG SubAuthorityCount,
+				      IN const ULONG *SubAuthorities)
+{
+    if (SubAuthorityCount > SID_MAX_SUB_AUTHORITIES) {
+	return STATUS_INVALID_SID;
+    }
+    RET_ERR(RtlInitializeSid((PSID)TokenSid->Sid, Authority,
+			     (UCHAR)SubAuthorityCount));
+    for (ULONG i = 0; i < SubAuthorityCount; i++) {
+	*RtlSubAuthoritySid((PSID)TokenSid->Sid, i) = SubAuthorities[i];
+    }
+    TokenSid->Length = RtlLengthSid((PSID)TokenSid->Sid);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepCopyTokenSidArray(OUT PSEP_TOKEN_SID *Dest,
+				     OUT PULONG DestCount,
+				     IN PSEP_TOKEN_SID Src,
+				     IN ULONG Count)
+{
+    *Dest = NULL;
+    *DestCount = 0;
+    if (Count == 0) {
+	return STATUS_SUCCESS;
+    }
+    PSEP_TOKEN_SID Copy = ExAllocatePoolWithTag(Count * sizeof(*Copy), SEP_TOKEN_TAG);
+    if (Copy == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    RtlCopyMemory(Copy, Src, Count * sizeof(*Copy));
+    *Dest = Copy;
+    *DestCount = Count;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepInitializeSystemToken(IN OUT PTOKEN Token)
+{
+    SID_IDENTIFIER_AUTHORITY NtAuthority = SECURITY_NT_AUTHORITY;
+    SID_IDENTIFIER_AUTHORITY WorldAuthority = SECURITY_WORLD_SID_AUTHORITY;
+    ULONG LocalSystemSubAuthority[] = { SECURITY_LOCAL_SYSTEM_RID };
+    ULONG AdministratorsSubAuthorities[] = {
+	SECURITY_BUILTIN_DOMAIN_RID,
+	DOMAIN_ALIAS_RID_ADMINS,
+    };
+    ULONG EveryoneSubAuthority[] = { SECURITY_WORLD_RID };
+    LUID SystemLuid = SYSTEM_LUID;
+    ULONG PrivilegeCount = SE_MAX_WELL_KNOWN_PRIVILEGE - SE_MIN_WELL_KNOWN_PRIVILEGE + 1;
+
+    Token->TokenId.LowPart = SepAllocateTokenId();
+    Token->TokenId.HighPart = 0;
+    Token->AuthenticationId = SystemLuid;
+    Token->ModifiedId.LowPart = SepAllocateTokenId();
+    Token->ModifiedId.HighPart = 0;
+    Token->OriginatingLogonSession = SystemLuid;
+    Token->ExpirationTime.QuadPart = 0;
+
+    RtlCopyMemory(Token->Source.SourceName, "*SYSTEM*", TOKEN_SOURCE_LENGTH);
+    Token->Source.SourceIdentifier = SystemLuid;
+
+    RET_ERR(SepInitializeTokenSid(&Token->User, &NtAuthority,
+				  ARRAYSIZE(LocalSystemSubAuthority),
+				  LocalSystemSubAuthority));
+    Token->Owner = Token->User;
+    Token->PrimaryGroup = Token->User;
+
+    Token->Groups = ExAllocatePoolWithTag(2 * sizeof(*Token->Groups),
+					  SEP_TOKEN_TAG);
+    if (Token->Groups == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    Token->GroupCount = 2;
+    RET_ERR(SepInitializeTokenSid(&Token->Groups[0], &NtAuthority,
+				  ARRAYSIZE(AdministratorsSubAuthorities),
+				  AdministratorsSubAuthorities));
+    Token->Groups[0].Attributes = SE_GROUP_MANDATORY |
+	SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED;
+    RET_ERR(SepInitializeTokenSid(&Token->Groups[1], &WorldAuthority,
+				  ARRAYSIZE(EveryoneSubAuthority),
+				  EveryoneSubAuthority));
+    Token->Groups[1].Attributes = SE_GROUP_MANDATORY |
+	SE_GROUP_ENABLED_BY_DEFAULT | SE_GROUP_ENABLED;
+
+    Token->Privileges = ExAllocatePoolWithTag(PrivilegeCount * sizeof(*Token->Privileges),
+					      SEP_TOKEN_TAG);
+    if (Token->Privileges == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    Token->PrivilegeCount = PrivilegeCount;
+    for (ULONG i = 0; i < PrivilegeCount; i++) {
+	Token->Privileges[i].Luid.LowPart =
+	    SE_MIN_WELL_KNOWN_PRIVILEGE + i;
+	Token->Privileges[i].Luid.HighPart = 0;
+	Token->Privileges[i].Attributes = SE_PRIVILEGE_ENABLED;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepCopyTokenIdentity(IN OUT PTOKEN Token,
+				     IN PTOKEN Source)
+{
+    Token->TokenId.LowPart = SepAllocateTokenId();
+    Token->TokenId.HighPart = 0;
+    Token->AuthenticationId = Source->AuthenticationId;
+    Token->ModifiedId.LowPart = SepAllocateTokenId();
+    Token->ModifiedId.HighPart = 0;
+    Token->OriginatingLogonSession = Source->OriginatingLogonSession;
+    Token->ExpirationTime = Source->ExpirationTime;
+    Token->Source = Source->Source;
+    Token->SessionId = Source->SessionId;
+    Token->Flags = Source->Flags;
+    Token->DynamicCharged = Source->DynamicCharged;
+    Token->DynamicAvailable = Source->DynamicAvailable;
+    Token->User = Source->User;
+    Token->Owner = Source->Owner;
+    Token->PrimaryGroup = Source->PrimaryGroup;
+
+    RET_ERR(SepCopyTokenSidArray(&Token->Groups, &Token->GroupCount,
+				 Source->Groups, Source->GroupCount));
+    RET_ERR(SepCopyTokenSidArray(&Token->RestrictedSids,
+				 &Token->RestrictedSidCount,
+				 Source->RestrictedSids,
+				 Source->RestrictedSidCount));
+    if (Source->PrivilegeCount == 0) {
+	return STATUS_SUCCESS;
+    }
+    Token->Privileges = ExAllocatePoolWithTag(
+	Source->PrivilegeCount * sizeof(*Token->Privileges),
+	SEP_TOKEN_TAG);
+    if (Token->Privileges == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    Token->PrivilegeCount = Source->PrivilegeCount;
+    RtlCopyMemory(Token->Privileges, Source->Privileges,
+		  Source->PrivilegeCount * sizeof(*Token->Privileges));
+    return STATUS_SUCCESS;
+}
 
 static NTSTATUS SepTokenObjectCreateProc(IN POBJECT Object,
 					 IN PVOID CreaCtx)
@@ -31,13 +188,25 @@ static NTSTATUS SepTokenObjectCreateProc(IN POBJECT Object,
 	return STATUS_INVALID_PARAMETER;
     }
     Token->Type = Ctx->Type;
-    return STATUS_SUCCESS;
+    if (Ctx->SourceToken != NULL) {
+	return SepCopyTokenIdentity(Token, Ctx->SourceToken);
+    }
+    return SepInitializeSystemToken(Token);
 }
 
 static VOID SepTokenObjectDeleteProc(IN POBJECT Object)
 {
     assert(ObObjectIsType(Object, OBJECT_TYPE_TOKEN));
-    UNREFERENCED_PARAMETER(Object);
+    PTOKEN Token = (PTOKEN)Object;
+    if (Token->Groups != NULL) {
+	ExFreePoolWithTag(Token->Groups, SEP_TOKEN_TAG);
+    }
+    if (Token->RestrictedSids != NULL) {
+	ExFreePoolWithTag(Token->RestrictedSids, SEP_TOKEN_TAG);
+    }
+    if (Token->Privileges != NULL) {
+	ExFreePoolWithTag(Token->Privileges, SEP_TOKEN_TAG);
+    }
 }
 
 static NTSTATUS SepCreateTokenType()
@@ -83,7 +252,12 @@ NTSTATUS SeCreatePrimaryToken(IN OPTIONAL PTOKEN ParentToken,
 	.ImpersonationLevel = SecurityAnonymous,
 	.SourceToken = ParentToken ? ParentToken : SepSystemToken,
     };
-    return ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)Token, &Ctx);
+    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN,
+				     (POBJECT *)Token, &Ctx);
+    if (NT_SUCCESS(Status)) {
+	SepMakeTokenTemporary(*Token);
+    }
+    return Status;
 }
 
 NTSTATUS SeCreateImpersonationToken(IN SECURITY_IMPERSONATION_LEVEL Level,
@@ -91,11 +265,20 @@ NTSTATUS SeCreateImpersonationToken(IN SECURITY_IMPERSONATION_LEVEL Level,
 {
     assert(Token != NULL);
     *Token = NULL;
+    if (SepSystemToken == NULL) {
+	return STATUS_NTOS_BUG;
+    }
     TOKEN_CREATE_CONTEXT Ctx = {
 	.Type = TokenImpersonation,
 	.ImpersonationLevel = Level,
+	.SourceToken = SepSystemToken,
     };
-    return ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)Token, &Ctx);
+    NTSTATUS Status = ObCreateObject(OBJECT_TYPE_TOKEN,
+				     (POBJECT *)Token, &Ctx);
+    if (NT_SUCCESS(Status)) {
+	SepMakeTokenTemporary(*Token);
+    }
+    return Status;
 }
 
 static ACCESS_MASK SepMapGenericTokenAccess(IN ACCESS_MASK DesiredAccess)
@@ -189,10 +372,12 @@ static NTSTATUS SepOpenProcessToken(IN PTHREAD Caller,
     NTSTATUS Status = STATUS_NO_TOKEN;
     PTOKEN Token = Process->PrimaryToken;
     if (Token != NULL) {
-	Status = Token->Type == TokenPrimary ?
-	    SepOpenToken(Caller, Token, DesiredAccess, FALSE,
-			 HandleAttributes, TokenHandle) :
-	    STATUS_BAD_TOKEN_TYPE;
+	if (Token->Type == TokenPrimary) {
+	    Status = SepOpenToken(Caller, Token, DesiredAccess, FALSE,
+				  HandleAttributes, TokenHandle);
+	} else {
+	    Status = STATUS_BAD_TOKEN_TYPE;
+	}
     }
     ObDereferenceObject(Process);
     return Status;
@@ -284,6 +469,360 @@ NTSTATUS NtOpenThreadTokenEx(IN ASYNC_STATE AsyncState,
 			      HandleAttributes, TokenHandle);
 }
 
+static ULONG SepTokenSidArrayLength(IN PSEP_TOKEN_SID Sids,
+				    IN ULONG Count)
+{
+    ULONG Length = 0;
+    for (ULONG i = 0; i < Count; i++) {
+	Length += Sids[i].Length;
+    }
+    return Length;
+}
+
+static ULONG SepTokenGroupsRequiredLength(IN ULONG Count,
+					  IN PSEP_TOKEN_SID Groups)
+{
+    return FIELD_OFFSET(TOKEN_GROUPS, Groups) + Count * sizeof(SID_AND_ATTRIBUTES) +
+	SepTokenSidArrayLength(Groups, Count);
+}
+
+/*
+ * Write SID pointers as offsets from the start of the output buffer. The
+ * NTDLL client stub turns them back into pointers in the caller's buffer.
+ */
+static PUCHAR SepWriteTokenSidArray(OUT PSID_AND_ATTRIBUTES Dest,
+				    IN PSEP_TOKEN_SID Src,
+				    IN ULONG Count,
+				    IN PUCHAR SidArea,
+				    IN PVOID Buffer)
+{
+    for (ULONG i = 0; i < Count; i++) {
+	RtlCopyMemory(SidArea, Src[i].Sid, Src[i].Length);
+	Dest[i].Sid = (PSID)(ULONG_PTR)(SidArea - (PUCHAR)Buffer);
+	Dest[i].Attributes = Src[i].Attributes;
+	SidArea += Src[i].Length;
+    }
+    return SidArea;
+}
+
+static NTSTATUS SepGetTokenQueryAccess(IN TOKEN_INFORMATION_CLASS Class,
+				       OUT ACCESS_MASK *DesiredAccess)
+{
+    switch (Class) {
+    case TokenUser:
+    case TokenGroups:
+    case TokenPrivileges:
+    case TokenOwner:
+    case TokenPrimaryGroup:
+    case TokenDefaultDacl:
+    case TokenType:
+    case TokenImpersonationLevel:
+    case TokenStatistics:
+    case TokenRestrictedSids:
+    case TokenSessionId:
+    case TokenGroupsAndPrivileges:
+    case TokenSandBoxInert:
+    case TokenOrigin:
+	*DesiredAccess = TOKEN_QUERY;
+	return STATUS_SUCCESS;
+
+    case TokenSource:
+	*DesiredAccess = TOKEN_QUERY_SOURCE;
+	return STATUS_SUCCESS;
+
+    default:
+	return STATUS_INVALID_INFO_CLASS;
+    }
+}
+
+NTSTATUS SepQueryTokenInformation(IN PTOKEN Token,
+				  IN TOKEN_INFORMATION_CLASS TokenInformationClass,
+				  OUT OPTIONAL PVOID TokenInformationBuffer,
+				  IN ULONG TokenInformationLength,
+				  OUT OPTIONAL ULONG *ReturnLength)
+{
+    assert(Token != NULL);
+    ULONG RequiredLength;
+
+    switch (TokenInformationClass) {
+    case TokenUser:
+	RequiredLength = FIELD_OFFSET(TOKEN_USER, User) +
+	    sizeof(SID_AND_ATTRIBUTES) + Token->User.Length;
+	break;
+
+    case TokenGroups:
+	RequiredLength = SepTokenGroupsRequiredLength(Token->GroupCount,
+						      Token->Groups);
+	break;
+
+    case TokenPrivileges:
+	RequiredLength = FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
+	    Token->PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+	break;
+
+    case TokenOwner:
+	RequiredLength = sizeof(TOKEN_OWNER) + Token->Owner.Length;
+	break;
+
+    case TokenPrimaryGroup:
+	RequiredLength = sizeof(TOKEN_PRIMARY_GROUP) +
+	    Token->PrimaryGroup.Length;
+	break;
+
+    case TokenDefaultDacl:
+	RequiredLength = sizeof(TOKEN_DEFAULT_DACL);
+	if (Token->DefaultDacl != NULL) {
+	    RequiredLength += Token->DefaultDacl->AclSize;
+	}
+	break;
+
+    case TokenSource:
+	RequiredLength = sizeof(TOKEN_SOURCE);
+	break;
+
+    case TokenType:
+	RequiredLength = sizeof(TOKEN_TYPE);
+	break;
+
+    case TokenImpersonationLevel:
+	if (Token->Type != TokenImpersonation) {
+	    return STATUS_INVALID_INFO_CLASS;
+	}
+	RequiredLength = sizeof(SECURITY_IMPERSONATION_LEVEL);
+	break;
+
+    case TokenStatistics:
+	RequiredLength = sizeof(TOKEN_STATISTICS);
+	break;
+
+    case TokenRestrictedSids:
+	RequiredLength = SepTokenGroupsRequiredLength(Token->RestrictedSidCount,
+						      Token->RestrictedSids);
+	break;
+
+    case TokenSessionId:
+	RequiredLength = sizeof(ULONG);
+	break;
+
+    case TokenGroupsAndPrivileges:
+	RequiredLength = sizeof(TOKEN_GROUPS_AND_PRIVILEGES) +
+	    (Token->GroupCount + 1) * sizeof(SID_AND_ATTRIBUTES) +
+	    Token->User.Length +
+	    SepTokenSidArrayLength(Token->Groups, Token->GroupCount) +
+	    Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES) +
+	    SepTokenSidArrayLength(Token->RestrictedSids, Token->RestrictedSidCount) +
+	    Token->PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES);
+	break;
+
+    case TokenSandBoxInert:
+	RequiredLength = sizeof(ULONG);
+	break;
+
+    case TokenOrigin:
+	RequiredLength = sizeof(TOKEN_ORIGIN);
+	break;
+
+    default:
+	return STATUS_INVALID_INFO_CLASS;
+    }
+
+    if (ReturnLength != NULL) {
+	*ReturnLength = RequiredLength;
+    }
+    if (TokenInformationBuffer == NULL ||
+	TokenInformationLength < RequiredLength) {
+	return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    RtlZeroMemory(TokenInformationBuffer, RequiredLength);
+    switch (TokenInformationClass) {
+    case TokenUser:
+    {
+	PTOKEN_USER User = TokenInformationBuffer;
+	SepWriteTokenSidArray(&User->User, &Token->User, 1,
+			      (PUCHAR)TokenInformationBuffer + sizeof(TOKEN_USER),
+			      TokenInformationBuffer);
+	break;
+    }
+
+    case TokenGroups:
+    {
+	PTOKEN_GROUPS Groups = TokenInformationBuffer;
+	PUCHAR SidArea = (PUCHAR)TokenInformationBuffer +
+	    FIELD_OFFSET(TOKEN_GROUPS, Groups) +
+	    Token->GroupCount * sizeof(SID_AND_ATTRIBUTES);
+	Groups->GroupCount = Token->GroupCount;
+	SepWriteTokenSidArray(Groups->Groups, Token->Groups,
+			      Token->GroupCount, SidArea,
+			      TokenInformationBuffer);
+	break;
+    }
+
+    case TokenPrivileges:
+    {
+	PTOKEN_PRIVILEGES Privileges = TokenInformationBuffer;
+	Privileges->PrivilegeCount = Token->PrivilegeCount;
+	RtlCopyMemory(Privileges->Privileges, Token->Privileges,
+		      Token->PrivilegeCount * sizeof(LUID_AND_ATTRIBUTES));
+	break;
+    }
+
+    case TokenOwner:
+    {
+	PTOKEN_OWNER Owner = TokenInformationBuffer;
+	PUCHAR SidArea = (PUCHAR)TokenInformationBuffer + sizeof(TOKEN_OWNER);
+	RtlCopyMemory(SidArea, Token->Owner.Sid, Token->Owner.Length);
+	Owner->Owner = (PSID)(ULONG_PTR)
+	    (SidArea - (PUCHAR)TokenInformationBuffer);
+	break;
+    }
+
+    case TokenPrimaryGroup:
+    {
+	PTOKEN_PRIMARY_GROUP PrimaryGroup = TokenInformationBuffer;
+	PUCHAR SidArea = (PUCHAR)TokenInformationBuffer +
+	    sizeof(TOKEN_PRIMARY_GROUP);
+	RtlCopyMemory(SidArea, Token->PrimaryGroup.Sid,
+		      Token->PrimaryGroup.Length);
+	PrimaryGroup->PrimaryGroup = (PSID)(ULONG_PTR)
+	    (SidArea - (PUCHAR)TokenInformationBuffer);
+	break;
+    }
+
+    case TokenDefaultDacl:
+    {
+	PTOKEN_DEFAULT_DACL DefaultDacl = TokenInformationBuffer;
+	if (Token->DefaultDacl != NULL) {
+	    PUCHAR DaclArea = (PUCHAR)TokenInformationBuffer +
+		sizeof(TOKEN_DEFAULT_DACL);
+	    RtlCopyMemory(DaclArea, Token->DefaultDacl,
+			  Token->DefaultDacl->AclSize);
+	    DefaultDacl->DefaultDacl = (PACL)(ULONG_PTR)
+		(DaclArea - (PUCHAR)TokenInformationBuffer);
+	}
+	break;
+    }
+
+    case TokenSource:
+	RtlCopyMemory(TokenInformationBuffer, &Token->Source,
+		      sizeof(TOKEN_SOURCE));
+	break;
+
+    case TokenType:
+	*(PTOKEN_TYPE)TokenInformationBuffer = Token->Type;
+	break;
+
+    case TokenImpersonationLevel:
+	*(PSECURITY_IMPERSONATION_LEVEL)TokenInformationBuffer =
+	    Token->ImpersonationLevel;
+	break;
+
+    case TokenStatistics:
+    {
+	PTOKEN_STATISTICS Statistics = TokenInformationBuffer;
+	Statistics->TokenId = Token->TokenId;
+	Statistics->AuthenticationId = Token->AuthenticationId;
+	Statistics->ExpirationTime = Token->ExpirationTime;
+	Statistics->TokenType = Token->Type;
+	Statistics->ImpersonationLevel = Token->ImpersonationLevel;
+	Statistics->DynamicCharged = Token->DynamicCharged;
+	Statistics->DynamicAvailable = Token->DynamicAvailable;
+	Statistics->GroupCount = Token->GroupCount;
+	Statistics->PrivilegeCount = Token->PrivilegeCount;
+	Statistics->ModifiedId = Token->ModifiedId;
+	break;
+    }
+
+    case TokenRestrictedSids:
+    {
+	PTOKEN_GROUPS Groups = TokenInformationBuffer;
+	PUCHAR SidArea = (PUCHAR)TokenInformationBuffer +
+	    FIELD_OFFSET(TOKEN_GROUPS, Groups) +
+	    Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES);
+	Groups->GroupCount = Token->RestrictedSidCount;
+	SepWriteTokenSidArray(Groups->Groups, Token->RestrictedSids,
+			      Token->RestrictedSidCount, SidArea,
+			      TokenInformationBuffer);
+	break;
+    }
+
+    case TokenSessionId:
+	*(PULONG)TokenInformationBuffer = Token->SessionId;
+	break;
+
+    case TokenGroupsAndPrivileges:
+    {
+	PTOKEN_GROUPS_AND_PRIVILEGES Info = TokenInformationBuffer;
+	ULONG SidCount = Token->GroupCount + 1;
+	PSID_AND_ATTRIBUTES Sids = (PSID_AND_ATTRIBUTES)
+	    ((PUCHAR)TokenInformationBuffer +
+	     sizeof(TOKEN_GROUPS_AND_PRIVILEGES));
+	PUCHAR SidArea = (PUCHAR)&Sids[SidCount];
+
+	Info->SidCount = SidCount;
+	Info->Sids = (PSID_AND_ATTRIBUTES)(ULONG_PTR)
+	    sizeof(TOKEN_GROUPS_AND_PRIVILEGES);
+	SepWriteTokenSidArray(&Sids[0], &Token->User, 1, SidArea,
+			      TokenInformationBuffer);
+	SidArea += Token->User.Length;
+	SidArea = SepWriteTokenSidArray(&Sids[1], Token->Groups,
+					Token->GroupCount, SidArea,
+					TokenInformationBuffer);
+	Info->SidLength = (ULONG)(SidArea - (PUCHAR)Sids);
+
+	Info->RestrictedSidCount = Token->RestrictedSidCount;
+	if (Token->RestrictedSidCount != 0) {
+	    PSID_AND_ATTRIBUTES RestrictedSids = (PSID_AND_ATTRIBUTES)SidArea;
+	    PUCHAR RestrictedStart = SidArea;
+	    SidArea += Token->RestrictedSidCount *
+		sizeof(SID_AND_ATTRIBUTES);
+	    Info->RestrictedSids = (PSID_AND_ATTRIBUTES)(ULONG_PTR)
+		(RestrictedStart - (PUCHAR)TokenInformationBuffer);
+	    SidArea = SepWriteTokenSidArray(RestrictedSids,
+					    Token->RestrictedSids,
+					    Token->RestrictedSidCount,
+					    SidArea,
+					    TokenInformationBuffer);
+	    Info->RestrictedSidLength =
+		(ULONG)(SidArea - RestrictedStart);
+	}
+
+	Info->PrivilegeCount = Token->PrivilegeCount;
+	if (Token->PrivilegeCount != 0) {
+	    Info->Privileges = (PLUID_AND_ATTRIBUTES)(ULONG_PTR)
+		(SidArea - (PUCHAR)TokenInformationBuffer);
+	    Info->PrivilegeLength = Token->PrivilegeCount *
+		sizeof(LUID_AND_ATTRIBUTES);
+	    RtlCopyMemory(SidArea, Token->Privileges,
+			  Info->PrivilegeLength);
+	    SidArea += Info->PrivilegeLength;
+	}
+	Info->AuthenticationId = Token->AuthenticationId;
+	assert(SidArea == (PUCHAR)TokenInformationBuffer + RequiredLength);
+	break;
+    }
+
+    case TokenSandBoxInert:
+	*(PULONG)TokenInformationBuffer =
+	    (Token->Flags & SEP_TOKEN_FLAG_SANDBOX_INERT) ? 1 : 0;
+	break;
+
+    case TokenOrigin:
+	((PTOKEN_ORIGIN)TokenInformationBuffer)->OriginatingLogonSession =
+	    Token->OriginatingLogonSession;
+	break;
+
+    default:
+	assert(FALSE);
+	return STATUS_INVALID_INFO_CLASS;
+    }
+
+    if (ReturnLength != NULL) {
+	*ReturnLength = RequiredLength;
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NtQueryInformationToken(IN ASYNC_STATE AsyncState,
                                  IN HANDLE TokenHandle,
                                  IN TOKEN_INFORMATION_CLASS TokenInformationClass,
@@ -291,7 +830,20 @@ NTSTATUS NtQueryInformationToken(IN ASYNC_STATE AsyncState,
                                  IN ULONG TokenInformationLength,
                                  OUT OPTIONAL ULONG *ReturnLength)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+    ACCESS_MASK DesiredAccess;
+    RET_ERR(SepGetTokenQueryAccess(TokenInformationClass, &DesiredAccess));
+
+    PTOKEN Token = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, TokenHandle, DesiredAccess,
+				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token));
+    NTSTATUS Status = SepQueryTokenInformation(Token, TokenInformationClass,
+					       TokenInformationBuffer,
+					       TokenInformationLength,
+					       ReturnLength);
+    ObDereferenceObject(Token);
+    return Status;
 }
 
 NTSTATUS NtAdjustPrivilegesToken(IN ASYNC_STATE AsyncState,

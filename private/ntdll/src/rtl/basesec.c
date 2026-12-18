@@ -3,17 +3,6 @@
 /*
  * @implemented
  */
-NTAPI ULONG RtlLengthSid(IN PSID Ptr)
-{
-    PISID Sid = Ptr;
-
-    /* The offset to the last index + 1 (since it's a count) is the length */
-    return (ULONG) FIELD_OFFSET(SID, SubAuthority[Sid->SubAuthorityCount]);
-}
-
-/*
- * @implemented
- */
 NTAPI NTSTATUS RtlGetControlSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
 					       OUT PSECURITY_DESCRIPTOR_CONTROL Control,
 					       OUT PULONG Revision)

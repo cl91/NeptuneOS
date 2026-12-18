@@ -34,3 +34,4 @@ NTSTATUS TestBootModules(VOID);
 
 /* token.c */
 NTSTATUS TestTokenOpen(VOID);
+NTSTATUS TestTokenQuery(VOID);

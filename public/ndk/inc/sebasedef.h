@@ -194,6 +194,30 @@ typedef struct _SID_AND_ATTRIBUTES {
     ULONG Attributes;
 } SID_AND_ATTRIBUTES, *PSID_AND_ATTRIBUTES;
 
+/*
+ * User and group SID attributes
+ */
+#define SE_GROUP_MANDATORY                                  0x00000001
+#define SE_GROUP_ENABLED_BY_DEFAULT                         0x00000002
+#define SE_GROUP_ENABLED                                    0x00000004
+#define SE_GROUP_OWNER                                      0x00000008
+#define SE_GROUP_USE_FOR_DENY_ONLY                          0x00000010
+#define SE_GROUP_INTEGRITY                                  0x00000020
+#define SE_GROUP_INTEGRITY_ENABLED                          0x00000040
+#define SE_GROUP_RESOURCE                                   0x20000000
+#define SE_GROUP_LOGON_ID                                   0xC0000000
+
+#define SE_GROUP_VALID_ATTRIBUTES                           \
+    (SE_GROUP_MANDATORY                                 |   \
+     SE_GROUP_ENABLED_BY_DEFAULT                        |   \
+     SE_GROUP_ENABLED                                   |   \
+     SE_GROUP_OWNER                                     |   \
+     SE_GROUP_USE_FOR_DENY_ONLY                         |   \
+     SE_GROUP_INTEGRITY                                 |   \
+     SE_GROUP_INTEGRITY_ENABLED                         |   \
+     SE_GROUP_RESOURCE                                  |   \
+     SE_GROUP_LOGON_ID)
+
 typedef USHORT SECURITY_DESCRIPTOR_CONTROL, *PSECURITY_DESCRIPTOR_CONTROL;
 
 typedef enum _SID_NAME_USE {

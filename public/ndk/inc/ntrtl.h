@@ -559,9 +559,43 @@ NTAPI NTSYSAPI NTSTATUS RtlGetNextRange(IN OUT PRTL_RANGE_LIST_ITERATOR Iterator
 					OUT PRTL_RANGE *Range,
 					IN BOOLEAN MoveForwards);
 
-#ifndef _NTOSKRNL_
-
+/*
+ * Security identifier routines shared by NTOS and NTDLL
+ */
 NTAPI NTSYSAPI ULONG RtlLengthSid(IN PSID Sid);
+
+NTAPI NTSYSAPI ULONG RtlLengthRequiredSid(IN ULONG SubAuthorityCount);
+
+NTAPI NTSYSAPI NTSTATUS RtlInitializeSid(IN PSID Sid,
+					 IN PSID_IDENTIFIER_AUTHORITY IdentifierAuthority,
+					 IN UCHAR SubAuthorityCount);
+
+NTAPI NTSYSAPI PULONG RtlSubAuthoritySid(IN PSID Sid,
+					 IN ULONG SubAuthority);
+
+NTAPI NTSYSAPI PUCHAR RtlSubAuthorityCountSid(IN PSID Sid);
+
+NTAPI NTSYSAPI PSID_IDENTIFIER_AUTHORITY RtlIdentifierAuthoritySid(IN PSID Sid);
+
+NTAPI NTSYSAPI BOOLEAN RtlEqualSid(IN PSID Sid1,
+				   IN PSID Sid2);
+
+NTAPI NTSYSAPI NTSTATUS RtlCopySid(IN ULONG BufferLength,
+				   IN PSID Dest,
+				   IN PSID Src);
+
+NTAPI NTSYSAPI BOOLEAN RtlEqualPrefixSid(IN PSID Sid1,
+					 IN PSID Sid2);
+
+NTAPI NTSYSAPI NTSTATUS RtlCopySidAndAttributesArray(IN ULONG Count,
+						     IN PSID_AND_ATTRIBUTES Src,
+						     IN ULONG SidAreaSize,
+						     IN PSID_AND_ATTRIBUTES Dest,
+						     IN PSID SidArea,
+						     OUT PSID *RemainingSidArea,
+						     OUT PULONG RemainingSidAreaSize);
+
+#ifndef _NTOSKRNL_
 
 NTAPI NTSYSAPI ULONG RtlLengthSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor);
 

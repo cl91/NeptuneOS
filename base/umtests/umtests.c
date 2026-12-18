@@ -35,6 +35,10 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     VgaPrint("Token open test: %s\n",
 	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
 
+    Status = TestTokenQuery();
+    VgaPrint("Token query test: %s\n",
+	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
+
     TestBeepDriver(440, 1000);
     TestMemDriver();
     TestEthernetDriver();
