@@ -429,6 +429,16 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
 	SmPrint("Failed to reinitialize hardware. Error = 0x%x\n", Status);
     }
 
+    Status = SmInitSystemConfig();
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Failed to initialize system configuration. Error = 0x%x\n", Status);
+    } else {
+	Status = SmLoadSubsystems(0);
+	if (!NT_SUCCESS(Status)) {
+	    SmPrint("Failed to load subsystems. Error = 0x%x\n", Status);
+	}
+    }
+
 ntcmd:
     SmPrint("\n");
 

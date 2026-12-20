@@ -15,8 +15,8 @@
 #define PARAMETERS_KEY_NAME			"Parameters"
 
 #define DRIVERS_INI_PATH			L"\\??\\BootModules\\drivers.ini"
-#define SYSTEM_ROOT_DRIVERS_INI_PATH		L"\\SystemRoot\\drivers\\drivers.ini"
-#define DRIVERS_INI_MAX_SIZE			(64UL * 1024)
+#define SYSTEM_ROOT_DRIVERS_INI_PATH		L"\\SystemRoot\\config\\drivers.ini"
+#define CONFIG_INI_MAX_SIZE			(64UL * 1024)
 #define SYSTEM_ROOT_PATH			"\\SystemRoot"
 #define SYSTEM_ROOT_VARIABLE			"%SystemRoot%"
 #define SERVICE_SECTION_PREFIX			"Service."
@@ -397,7 +397,7 @@ static NTSTATUS SmParseRegistryValue(IN PCSTR Start, IN PCSTR End,
     return STATUS_INVALID_PARAMETER;
 }
 
-static NTSTATUS SmMapFile(IN PCWSTR Path, OUT PCSTR *pData, OUT PULONG pSize)
+NTSTATUS SmMapFile(IN PCWSTR Path, OUT PCSTR *pData, OUT PULONG pSize)
 {
     UNICODE_STRING FilePath;
     OBJECT_ATTRIBUTES ObjectAttributes;
@@ -427,7 +427,7 @@ static NTSTATUS SmMapFile(IN PCWSTR Path, OUT PCSTR *pData, OUT PULONG pSize)
 	Status = STATUS_INVALID_PARAMETER;
 	goto out;
     }
-    if (FileInformation.EndOfFile.QuadPart > DRIVERS_INI_MAX_SIZE) {
+    if (FileInformation.EndOfFile.QuadPart > CONFIG_INI_MAX_SIZE) {
 	Status = STATUS_FILE_TOO_LARGE;
 	goto out;
     }

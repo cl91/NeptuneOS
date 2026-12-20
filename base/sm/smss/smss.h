@@ -91,3 +91,8 @@ NTSTATUS SmSearchSystemRoot(IN PMOUNTMGR_MOUNT_POINTS MountPoints,
 NTSTATUS SmInitHardwareDatabase();
 NTSTATUS SmReinitHardware();
 NTSTATUS SmLoadDriver(IN PCSTR DriverToLoad);
+NTSTATUS SmMapFile(IN PCWSTR Path, OUT PCSTR *pData, OUT PULONG pSize);
+
+/* subsys.c */
+NTSTATUS SmInitSystemConfig(VOID);
+NTSTATUS SmLoadSubsystems(IN ULONG SessionId);

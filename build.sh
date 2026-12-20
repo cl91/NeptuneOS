@@ -674,7 +674,9 @@ done < <(find rootfs/NeptuneOS/firmware -type f -print0)
 
 cp -r $LNX_MODDIR/kernel rootfs/NeptuneOS/drivers/lnxdrv || build_failed
 
-cat <<'EOF' > rootfs/NeptuneOS/drivers/drivers.ini || build_failed
+mkdir -p rootfs/NeptuneOS/config || build_failed
+
+cat <<'EOF' > rootfs/NeptuneOS/config/drivers.ini || build_failed
 ; Driver configuration loaded by smss.exe from the system root
 ;
 ; [Service.<name>] declares a driver service whose image is
@@ -714,6 +716,20 @@ Match = PCI\VEN_10DE&CC_0300
 
 [Service.virtio_gpu]
 Match = PCI\VEN_1AF4&CC_0300
+EOF
+
+cat <<'EOF' > rootfs/NeptuneOS/config/system.ini || build_failed
+; System configuration loaded by smss.exe from the system root.
+;
+; [SubSystems] populates the Session Manager SubSystems registry key.
+;   Required  Comma-separated subsystem names started during boot.
+;   Optional  Comma-separated subsystem names that may be loaded later.
+;   <name>    Command template: executable followed by subsystem arguments.
+;             %SystemRoot% is expanded by SMSS.
+
+[SubSystems]
+Required = Windows
+Windows = %SystemRoot%\base\csrss.exe ObjectDirectory=\Windows SharedSection=1024,12288,512 ServerDll=basesrv,1
 EOF
 
 echo "Done."

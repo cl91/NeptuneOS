@@ -206,7 +206,6 @@ static NTSTATUS ObpDirectoryObjectInsertObject(IN POBJECT_DIRECTORY Directory,
     /* Object name must not contain the OBJ_NAME_PATH_SEPARATOR */
     for (ULONG i = 0; i < NameLength; i++) {
 	if (Name[i] == OBJ_NAME_PATH_SEPARATOR) {
-	    assert(FALSE);
 	    return STATUS_OBJECT_PATH_INVALID;
 	}
     }
