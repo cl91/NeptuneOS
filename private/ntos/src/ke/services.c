@@ -419,8 +419,8 @@ static inline BOOLEAN KiValidateSecurityDescriptor(IN MWORD IpcBufferServerAddr,
 }
 
 static inline BOOLEAN SepValidateTokenPrivileges(IN MWORD IpcBufferServerAddr,
-						  IN MWORD MsgWord,
-						  IN BOOLEAN Optional)
+						 IN MWORD MsgWord,
+						 IN BOOLEAN Optional)
 {
     if (MsgWord == 0) {
 	return Optional;
@@ -445,9 +445,8 @@ static inline BOOLEAN SepValidateTokenPrivileges(IN MWORD IpcBufferServerAddr,
     return Arg.BufferSize == Size;
 }
 
-static inline PTOKEN_PRIVILEGES SepUnmarshalTokenPrivileges(
-    IN MWORD IpcBufferServerAddr,
-    IN MWORD MsgWord)
+static inline PTOKEN_PRIVILEGES SepUnmarshalTokenPrivileges(IN MWORD IpcBufferServerAddr,
+							    IN MWORD MsgWord)
 {
     return (PTOKEN_PRIVILEGES)KiServiceGetArgument(IpcBufferServerAddr,
 						   MsgWord);
@@ -467,15 +466,29 @@ static inline BOOLEAN KiValidateObjectAttributes(IN MWORD IpcBufferServerAddr,
 	return FALSE;
     }
     /* Validate the buffer size */
-    if (Arg.BufferSize < (sizeof(HANDLE) + sizeof(ULONG))) {
+    if (Arg.BufferSize < sizeof(OB_OBJECT_ATTRIBUTES_HEADER)) {
 	return FALSE;
     }
+    OB_OBJECT_ATTRIBUTES_HEADER Header;
+    RtlCopyMemory(&Header, &SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferServerAddr,
+						     Arg.BufferStart, CHAR),
+		  sizeof(Header));
+    if (Header.Length != sizeof(OBJECT_ATTRIBUTES)) {
+	return FALSE;
+    }
+    if (Header.SecurityQualityOfService.Length != 0) {
+	SECURITY_QUALITY_OF_SERVICE *Qos = &Header.SecurityQualityOfService;
+	if (Qos->Length != sizeof(*Qos) ||
+	    !VALID_IMPERSONATION_LEVEL(Qos->ImpersonationLevel)) {
+	    return FALSE;
+	}
+    }
     /* Object name can be NULL. */
-    if (Arg.BufferSize == (sizeof(HANDLE) + sizeof(ULONG))) {
+    if (Arg.BufferSize == sizeof(OB_OBJECT_ATTRIBUTES_HEADER)) {
 	return TRUE;
     }
-    PCSTR String = (PCSTR) KiServiceGetArgument(IpcBufferServerAddr, MsgWord);
-    if (String[Arg.BufferSize-1] != '\0') {
+    PUCHAR Buffer = KiServiceGetArgument(IpcBufferServerAddr, MsgWord);
+    if (Buffer[Arg.BufferSize - 1] != '\0') {
 	return FALSE;
     }
     return TRUE;
@@ -493,19 +506,22 @@ static inline OB_OBJECT_ATTRIBUTES KiUnmarshalObjectAttributes(IN MWORD IpcBuffe
     ULONG MsgOffset = Arg.BufferStart;
     ULONG MsgSize = Arg.BufferSize;
     OB_OBJECT_ATTRIBUTES ObjAttr;
-    if (MsgWord == 0) {
-	memset(&ObjAttr, 0, sizeof(OB_OBJECT_ATTRIBUTES));
-    } else {
-	ObjAttr.RootDirectory = SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr, MsgOffset, HANDLE);
-	MsgOffset += sizeof(HANDLE);
-	ObjAttr.Attributes = SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr, MsgOffset, ULONG);
-	MsgOffset += sizeof(ULONG);
-	if (MsgSize == (sizeof(HANDLE) + sizeof(ULONG))) {
+    memset(&ObjAttr, 0, sizeof(OB_OBJECT_ATTRIBUTES));
+    if (MsgWord != 0) {
+	OB_OBJECT_ATTRIBUTES_HEADER Header;
+	RtlCopyMemory(&Header, &SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr, MsgOffset, CHAR),
+		      sizeof(Header));
+	ObjAttr.RootDirectory = Header.RootDirectory;
+	ObjAttr.Attributes = (Header.Attributes & ~OBJ_HAS_SECURITY_QOS) |
+	    (Header.SecurityQualityOfService.Length != 0 ? OBJ_HAS_SECURITY_QOS : 0);
+	ObjAttr.SecurityQualityOfService = Header.SecurityQualityOfService;
+	MsgOffset += sizeof(Header);
+	if (MsgSize == sizeof(OB_OBJECT_ATTRIBUTES_HEADER)) {
 	    ObjAttr.ObjectNameBuffer = NULL;
 	} else {
-	    ObjAttr.ObjectNameBuffer = &SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr, MsgOffset, CHAR);
+	    ObjAttr.ObjectNameBuffer = &SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr,
+								 MsgOffset, CHAR);
 	}
-	ObjAttr.ObjectNameBufferLength = MsgSize - sizeof(HANDLE) - sizeof(ULONG);
     }
     return ObjAttr;
 }
@@ -514,7 +530,7 @@ static inline OB_OBJECT_ATTRIBUTES KiUnmarshalObjectAttributes(IN MWORD IpcBuffe
  * Returns TRUE if the pointer falls in the service message buffer
  * of the given thread.
  */
-BOOLEAN KePtrInSvcMsgBuf(IN MWORD Ptr, IN struct _THREAD *Thread)
+BOOLEAN KePtrInSvcMsgBuf(IN MWORD Ptr, IN PTHREAD Thread)
 {
     return (Ptr >= Thread->IpcBufferClientAddr) &&
 	(Ptr < (Thread->IpcBufferClientAddr + IPC_BUFFER_COMMIT));

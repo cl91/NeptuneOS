@@ -456,7 +456,8 @@ NTSTATUS NtCreateDirectoryObject(IN ASYNC_STATE AsyncState,
     }
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
-					  0, OBJECT_TYPE_ANY, &RootDirectory));
+					  0, OBJECT_TYPE_ANY, &RootDirectory,
+					  NULL));
     }
     POBJECT_DIRECTORY DirObj = NULL;
     IF_ERR_GOTO(out, Status,
@@ -512,7 +513,7 @@ NTSTATUS NtQueryDirectoryObject(IN ASYNC_STATE AsyncState,
     POBJECT_DIRECTORY Directory = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, DirectoryHandle, DIRECTORY_QUERY,
 				      OBJECT_TYPE_DIRECTORY,
-				      (PVOID *)&Directory));
+				      (PVOID *)&Directory, NULL));
 
     /* We always need a '\0' even if there is no object under this directory. */
     NTSTATUS Status = STATUS_SUCCESS;

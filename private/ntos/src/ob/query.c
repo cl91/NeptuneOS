@@ -81,7 +81,7 @@ NTSTATUS NtQueryObject(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT Object = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle,
-				      0, OBJECT_TYPE_ANY, &Object));
+				      0, OBJECT_TYPE_ANY, &Object, NULL));
     NTSTATUS Status;
     switch (ObjectInformationClass) {
     case ObjectNameInformation:

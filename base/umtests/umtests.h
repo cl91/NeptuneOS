@@ -36,3 +36,4 @@ NTSTATUS TestBootModules(VOID);
 NTSTATUS TestTokenOpen(VOID);
 NTSTATUS TestTokenQuery(VOID);
 NTSTATUS TestTokenAdjustPrivileges(VOID);
+NTSTATUS TestTokenDuplicate(VOID);

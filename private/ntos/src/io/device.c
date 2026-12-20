@@ -768,7 +768,7 @@ NTSTATUS WdmGetTopDeviceObject(IN ASYNC_STATE AsyncState,
     assert(DriverObject != NULL);
     PIO_FILE_OBJECT FileObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, OpenFileHandle, 0, OBJECT_TYPE_FILE,
-				      (POBJECT *)&FileObject));
+				      (POBJECT *)&FileObject, NULL));
     assert(FileObject);
     NTSTATUS Status;
     if (FileObject->Zombie) {

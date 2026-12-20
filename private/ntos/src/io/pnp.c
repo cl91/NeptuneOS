@@ -627,7 +627,6 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
 	     ClassGuid);
     Locals->ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
     Locals->ObjectAttributes.ObjectNameBuffer = Locals->KeyPath;
-    Locals->ObjectAttributes.ObjectNameBufferLength = strlen(Locals->KeyPath) + 1;
     Locals->OpenContext.Header.Type = OPEN_CONTEXT_KEY_OPEN;
     Locals->OpenContext.Create = FALSE;
     AWAIT(Status, ObOpenObjectByName, State,
@@ -641,7 +640,7 @@ static NTSTATUS IopDeviceNodeLoadDrivers(IN ASYNC_STATE State,
     }
     Status = ObReferenceObjectByHandle(Thread, Locals->ClassKeyHandle,
 				       KEY_ENUMERATE_SUB_KEYS,
-				       OBJECT_TYPE_KEY, &Locals->ClassKey);
+				       OBJECT_TYPE_KEY, &Locals->ClassKey, NULL);
     assert(Locals->ClassKey);
     /* Like the case in IopLoadDriver, there is no async routine invocation between
      * ObOpenObjectByName and ObReferenceObjectByHandle, so this should always succeed.

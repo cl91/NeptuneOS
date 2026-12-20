@@ -4,6 +4,7 @@ VOID TestSeTokenObjectLifecycle(VOID);
 VOID TestSeTokenOpenHandle(VOID);
 VOID TestSeTokenQueryInfo(VOID);
 VOID TestSeTokenAdjustPrivileges(VOID);
+VOID TestSeTokenDuplicate(VOID);
 
 VOID SeRunTests(VOID)
 {
@@ -11,4 +12,5 @@ VOID SeRunTests(VOID)
     TestSeTokenOpenHandle();
     TestSeTokenQueryInfo();
     TestSeTokenAdjustPrivileges();
+    TestSeTokenDuplicate();
 }

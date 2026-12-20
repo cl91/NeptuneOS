@@ -4,6 +4,7 @@ typedef struct _TOKEN_CREATE_CONTEXT {
     TOKEN_TYPE Type;
     SECURITY_IMPERSONATION_LEVEL ImpersonationLevel;
     PTOKEN SourceToken;
+    BOOLEAN EffectiveOnly;
 } TOKEN_CREATE_CONTEXT, *PTOKEN_CREATE_CONTEXT;
 
 #define SEP_TOKEN_TAG	EX_POOL_TAG('n', 't', 's', 't')
@@ -46,20 +47,98 @@ static NTSTATUS SepInitializeTokenSid(IN OUT PSEP_TOKEN_SID TokenSid,
 static NTSTATUS SepCopyTokenSidArray(OUT PSEP_TOKEN_SID *Dest,
 				     OUT PULONG DestCount,
 				     IN PSEP_TOKEN_SID Src,
-				     IN ULONG Count)
+				     IN ULONG Count,
+				     IN BOOLEAN EffectiveOnly)
 {
     *Dest = NULL;
     *DestCount = 0;
-    if (Count == 0) {
+    ULONG CopyCount = 0;
+    if (EffectiveOnly) {
+	for (ULONG i = 0; i < Count; i++) {
+	    if (Src[i].Attributes & (SE_GROUP_ENABLED | SE_GROUP_INTEGRITY)) {
+		CopyCount++;
+	    }
+	}
+    } else {
+	CopyCount = Count;
+    }
+    if (CopyCount == 0) {
 	return STATUS_SUCCESS;
     }
-    PSEP_TOKEN_SID Copy = ExAllocatePoolWithTag(Count * sizeof(*Copy), SEP_TOKEN_TAG);
+    PSEP_TOKEN_SID Copy = ExAllocatePoolWithTag(CopyCount * sizeof(*Copy),
+						SEP_TOKEN_TAG);
     if (Copy == NULL) {
 	return STATUS_NO_MEMORY;
     }
-    RtlCopyMemory(Copy, Src, Count * sizeof(*Copy));
+    if (!EffectiveOnly) {
+	RtlCopyMemory(Copy, Src, CopyCount * sizeof(*Copy));
+    } else {
+	ULONG Destination = 0;
+	for (ULONG i = 0; i < Count; i++) {
+	    if (Src[i].Attributes & (SE_GROUP_ENABLED | SE_GROUP_INTEGRITY)) {
+		Copy[Destination++] = Src[i];
+	    }
+	}
+    }
     *Dest = Copy;
-    *DestCount = Count;
+    *DestCount = CopyCount;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepCopyTokenPrivileges(OUT PLUID_AND_ATTRIBUTES *Dest,
+				       OUT PULONG DestCount,
+				       IN PLUID_AND_ATTRIBUTES Src,
+				       IN ULONG Count,
+				       IN BOOLEAN EffectiveOnly)
+{
+    *Dest = NULL;
+    *DestCount = 0;
+    ULONG CopyCount = 0;
+    if (EffectiveOnly) {
+	for (ULONG i = 0; i < Count; i++) {
+	    if (Src[i].Attributes & SE_PRIVILEGE_ENABLED) {
+		CopyCount++;
+	    }
+	}
+    } else {
+	CopyCount = Count;
+    }
+    if (CopyCount == 0) {
+	return STATUS_SUCCESS;
+    }
+    PLUID_AND_ATTRIBUTES Copy = ExAllocatePoolWithTag(
+	CopyCount * sizeof(*Copy), SEP_TOKEN_TAG);
+    if (Copy == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    if (!EffectiveOnly) {
+	RtlCopyMemory(Copy, Src, CopyCount * sizeof(*Copy));
+    } else {
+	ULONG Destination = 0;
+	for (ULONG i = 0; i < Count; i++) {
+	    if (Src[i].Attributes & SE_PRIVILEGE_ENABLED) {
+		Copy[Destination++] = Src[i];
+	    }
+	}
+    }
+    *Dest = Copy;
+    *DestCount = CopyCount;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SepCopyTokenDefaultDacl(OUT PACL *Dest,
+					IN OPTIONAL PACL Src)
+{
+    *Dest = NULL;
+    if (Src == NULL) {
+	return STATUS_SUCCESS;
+    }
+    PACL Copy = ExAllocatePoolWithTag(Src->AclSize, SEP_TOKEN_TAG);
+    if (Copy == NULL) {
+	return STATUS_NO_MEMORY;
+    }
+    RtlCopyMemory(Copy, Src, Src->AclSize);
+    *Dest = Copy;
     return STATUS_SUCCESS;
 }
 
@@ -126,7 +205,8 @@ static NTSTATUS SepInitializeSystemToken(IN OUT PTOKEN Token)
 }
 
 static NTSTATUS SepCopyTokenIdentity(IN OUT PTOKEN Token,
-				     IN PTOKEN Source)
+				     IN PTOKEN Source,
+				     IN BOOLEAN EffectiveOnly)
 {
     Token->TokenId.LowPart = SepAllocateTokenId();
     Token->TokenId.HighPart = 0;
@@ -145,24 +225,18 @@ static NTSTATUS SepCopyTokenIdentity(IN OUT PTOKEN Token,
     Token->PrimaryGroup = Source->PrimaryGroup;
 
     RET_ERR(SepCopyTokenSidArray(&Token->Groups, &Token->GroupCount,
-				 Source->Groups, Source->GroupCount));
+				 Source->Groups, Source->GroupCount,
+				 EffectiveOnly));
     RET_ERR(SepCopyTokenSidArray(&Token->RestrictedSids,
 				 &Token->RestrictedSidCount,
 				 Source->RestrictedSids,
-				 Source->RestrictedSidCount));
-    if (Source->PrivilegeCount == 0) {
-	return STATUS_SUCCESS;
-    }
-    Token->Privileges = ExAllocatePoolWithTag(
-	Source->PrivilegeCount * sizeof(*Token->Privileges),
-	SEP_TOKEN_TAG);
-    if (Token->Privileges == NULL) {
-	return STATUS_NO_MEMORY;
-    }
-    Token->PrivilegeCount = Source->PrivilegeCount;
-    RtlCopyMemory(Token->Privileges, Source->Privileges,
-		  Source->PrivilegeCount * sizeof(*Token->Privileges));
-    return STATUS_SUCCESS;
+				 Source->RestrictedSidCount, FALSE));
+    RET_ERR(SepCopyTokenPrivileges(&Token->Privileges,
+				   &Token->PrivilegeCount,
+				   Source->Privileges,
+				   Source->PrivilegeCount,
+				   EffectiveOnly));
+    return SepCopyTokenDefaultDacl(&Token->DefaultDacl, Source->DefaultDacl);
 }
 
 static NTSTATUS SepTokenObjectCreateProc(IN POBJECT Object,
@@ -172,10 +246,6 @@ static NTSTATUS SepTokenObjectCreateProc(IN POBJECT Object,
     PTOKEN_CREATE_CONTEXT Ctx = (PTOKEN_CREATE_CONTEXT)CreaCtx;
     if (Ctx == NULL) {
 	return STATUS_INVALID_PARAMETER;
-    }
-    if (Ctx->Type == TokenPrimary && Ctx->SourceToken != NULL &&
-	Ctx->SourceToken->Type != TokenPrimary) {
-	return STATUS_BAD_TOKEN_TYPE;
     }
     if (Ctx->Type == TokenPrimary) {
 	Token->ImpersonationLevel = SecurityAnonymous;
@@ -189,7 +259,8 @@ static NTSTATUS SepTokenObjectCreateProc(IN POBJECT Object,
     }
     Token->Type = Ctx->Type;
     if (Ctx->SourceToken != NULL) {
-	return SepCopyTokenIdentity(Token, Ctx->SourceToken);
+	return SepCopyTokenIdentity(Token, Ctx->SourceToken,
+				    Ctx->EffectiveOnly);
     }
     return SepInitializeSystemToken(Token);
 }
@@ -206,6 +277,9 @@ static VOID SepTokenObjectDeleteProc(IN POBJECT Object)
     }
     if (Token->Privileges != NULL) {
 	ExFreePoolWithTag(Token->Privileges, SEP_TOKEN_TAG);
+    }
+    if (Token->DefaultDacl != NULL) {
+	ExFreePoolWithTag(Token->DefaultDacl, SEP_TOKEN_TAG);
     }
 }
 
@@ -364,7 +438,7 @@ static NTSTATUS SepOpenProcessToken(IN PTHREAD Caller,
 {
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Caller, ProcessHandle, PROCESS_QUERY_INFORMATION,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process, NULL));
     NTSTATUS Status = STATUS_NO_TOKEN;
     PTOKEN Token = Process->PrimaryToken;
     if (Token != NULL) {
@@ -409,7 +483,8 @@ static NTSTATUS SepOpenThreadToken(IN PTHREAD Caller,
 {
     PTHREAD TargetThread = NULL;
     RET_ERR(ObReferenceObjectByHandle(Caller, ThreadHandle, THREAD_QUERY_INFORMATION,
-				      OBJECT_TYPE_THREAD, (POBJECT *)&TargetThread));
+				      OBJECT_TYPE_THREAD, (POBJECT *)&TargetThread,
+				      NULL));
     NTSTATUS Status = SepOpenThreadTokenObject(Caller, TargetThread, DesiredAccess,
 					       OpenAsSelf, HandleAttributes,
 					       TokenHandle);
@@ -832,7 +907,7 @@ NTSTATUS NtQueryInformationToken(IN ASYNC_STATE AsyncState,
 
     PTOKEN Token = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, TokenHandle, DesiredAccess,
-				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token));
+				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token, NULL));
     NTSTATUS Status = SepQueryTokenInformation(Token, TokenInformationClass,
 					       TokenInformationBuffer,
 					       TokenInformationLength,
@@ -998,7 +1073,7 @@ NTSTATUS NtAdjustPrivilegesToken(IN ASYNC_STATE AsyncState,
     }
     PTOKEN Token = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, TokenHandle, DesiredAccess,
-				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token));
+				      OBJECT_TYPE_TOKEN, (POBJECT *)&Token, NULL));
     NTSTATUS Status = SepAdjustTokenPrivileges(Token, DisableAllPrivileges,
 					       NewState, BufferLength,
 					       PreviousState, ReturnLength);
@@ -1014,7 +1089,79 @@ NTSTATUS NtDuplicateToken(IN ASYNC_STATE AsyncState,
 			  IN TOKEN_TYPE TokenType,
 			  OUT HANDLE *NewTokenHandle)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+    if (TokenType != TokenPrimary && TokenType != TokenImpersonation) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+    if (ObjectAttributes.Attributes & OBJ_HAS_SECURITY_QOS) {
+	PSECURITY_QUALITY_OF_SERVICE Qos = &ObjectAttributes.SecurityQualityOfService;
+	if (Qos->Length != sizeof(*Qos) ||
+	    !VALID_IMPERSONATION_LEVEL(Qos->ImpersonationLevel)) {
+	    return STATUS_INVALID_PARAMETER;
+	}
+	Level = Qos->ImpersonationLevel;
+    }
+
+    PTOKEN Source = NULL;
+    ACCESS_MASK SourceGrantedAccess = 0;
+    RET_ERR(ObReferenceObjectByHandle(Thread, ExistingTokenHandle,
+				      TOKEN_DUPLICATE, OBJECT_TYPE_TOKEN,
+				      (POBJECT *)&Source,
+				      &SourceGrantedAccess));
+
+    NTSTATUS Status = STATUS_SUCCESS;
+    if (Source->Type == TokenImpersonation &&
+	(ObjectAttributes.Attributes & OBJ_HAS_SECURITY_QOS) &&
+	Level > Source->ImpersonationLevel) {
+	Status = STATUS_BAD_IMPERSONATION_LEVEL;
+	goto out;
+    }
+    if (Source->Type == TokenImpersonation &&
+	TokenType == TokenPrimary &&
+	Source->ImpersonationLevel < SecurityImpersonation) {
+	Status = STATUS_BAD_IMPERSONATION_LEVEL;
+	goto out;
+    }
+
+    ACCESS_MASK RequestedAccess = DesiredAccess ? DesiredAccess : SourceGrantedAccess;
+    ACCESS_MASK GrantedAccess = 0;
+    Status = SepCheckTokenAccess(Source,
+				 SepSelectSubjectToken(Thread, FALSE),
+				 RequestedAccess, &GrantedAccess);
+    if (!NT_SUCCESS(Status)) {
+	goto out;
+    }
+
+    TOKEN_CREATE_CONTEXT Ctx = {
+	.Type = TokenType,
+	.ImpersonationLevel = Level,
+	.SourceToken = Source,
+	.EffectiveOnly = EffectiveOnly,
+    };
+    PTOKEN NewToken = NULL;
+    Status = ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)&NewToken, &Ctx);
+    ObDereferenceObject(Source);
+    Source = NULL;
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
+    Status = ObCreateHandle(Thread->Process, NewToken, GrantedAccess,
+			    ObjectAttributes.Attributes & SE_VALID_TOKEN_HANDLE_ATTRIBUTES,
+			    FALSE, NewTokenHandle, NULL);
+    if (!NT_SUCCESS(Status)) {
+	ObDereferenceObject(NewToken);
+	return Status;
+    }
+    ObMakeTemporaryObject(NewToken);
+    return STATUS_SUCCESS;
+
+out:
+    ObDereferenceObject(Source);
+    return Status;
 }
 
 NTSTATUS NtImpersonateThread(IN ASYNC_STATE AsyncState,

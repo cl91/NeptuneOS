@@ -111,7 +111,8 @@ NTSTATUS NtCreateEvent(IN ASYNC_STATE State,
     POBJECT RootDirectory = NULL;
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
-					  0, OBJECT_TYPE_ANY, &RootDirectory));
+					  0, OBJECT_TYPE_ANY, &RootDirectory,
+					  NULL));
     }
 
     NTSTATUS Status = STATUS_NTOS_BUG;
@@ -159,7 +160,8 @@ NTSTATUS NtSetEvent(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     PEVENT_OBJECT EventObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
-				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject));
+				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject,
+				      NULL));
     assert(EventObject != NULL);
     if (PreviousState) {
 	*PreviousState = EventObject->Event.Header.SignalState;
@@ -177,7 +179,8 @@ NTSTATUS NtResetEvent(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     PEVENT_OBJECT EventObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
-				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject));
+				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject,
+				      NULL));
     assert(EventObject != NULL);
     if (PreviousState) {
 	*PreviousState = EventObject->Event.Header.SignalState;
@@ -195,7 +198,8 @@ NTSTATUS NtPulseEvent(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     PEVENT_OBJECT EventObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
-				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject));
+				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject,
+				      NULL));
     assert(EventObject != NULL);
     if (PreviousState) {
 	*PreviousState = EventObject->Event.Header.SignalState;
@@ -212,7 +216,8 @@ NTSTATUS NtClearEvent(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     PEVENT_OBJECT EventObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
-				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject));
+				      OBJECT_TYPE_EVENT, (POBJECT *)&EventObject,
+				      NULL));
     assert(EventObject != NULL);
     KeResetEvent(&EventObject->Event);
     ObDereferenceObject(EventObject);
@@ -262,7 +267,7 @@ NTSTATUS NtQueryEvent(IN ASYNC_STATE State,
     PEVENT_OBJECT Event = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, EventHandle,
 				      EVENT_QUERY_STATE, OBJECT_TYPE_EVENT,
-				      (POBJECT *)&Event));
+				      (POBJECT *)&Event, NULL));
 
     if (EventInformationClass == EventBasicInformation) {
 	PEVENT_BASIC_INFORMATION Info = EventInformation;
@@ -329,7 +334,7 @@ NTSTATUS NtWaitForSingleObject(IN ASYNC_STATE State,
 	});
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ObjectHandle,
 						   SYNCHRONIZE, OBJECT_TYPE_ANY,
-						   &Locals->Object));
+						   &Locals->Object, NULL));
     /* We cannot deference the object now because if we did, during the wait below
      * someone else might be able to delete the object. */
     Locals->DispatcherObject = EiObjectGetDispatcherHeader(Locals->Object);
@@ -376,7 +381,8 @@ NTSTATUS NtWaitForMultipleObjects(IN ASYNC_STATE State,
     Locals->ReferencedCount = 0;
     for (ULONG i = 0; i < Count; i++) {
 	Status = ObReferenceObjectByHandle(Thread, Handles[i], SYNCHRONIZE,
-					   OBJECT_TYPE_ANY, &Locals->Objects[i]);
+					   OBJECT_TYPE_ANY, &Locals->Objects[i],
+					   NULL);
 	if (!NT_SUCCESS(Status)) {
 	    goto out;
 	}

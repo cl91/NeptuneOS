@@ -158,22 +158,55 @@ static inline NTSTATUS KiMarshalSecurityDescriptor(OUT SERVICE_ARGUMENT *SvcArg,
  *
  * Layout:
  *
- * [HANDLE RootDirectory] [ULONG Attributes] [Serialized UNICODE_STRING ObjectName]
+ * [OB_OBJECT_ATTRIBUTES_HEADER] [Serialized UNICODE_STRING ObjectName]
  */
+static inline NTSTATUS
+KiMarshalObjectAttributesHeader(IN ULONG Length,
+				IN ULONG Attributes,
+				IN HANDLE RootDirectory,
+				IN OPTIONAL PSECURITY_QUALITY_OF_SERVICE SecurityQos,
+				OUT SERVICE_ARGUMENT *Arg,
+				IN OUT ULONG *MsgBufOffset)
+{
+    OB_OBJECT_ATTRIBUTES_HEADER Header;
+    memset(&Header, 0, sizeof(Header));
+    if (Length != sizeof(OBJECT_ATTRIBUTES)) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    Header.Length = Length;
+    Header.Attributes = Attributes;
+    Header.RootDirectory = RootDirectory;
+    if (SecurityQos != NULL) {
+	if (SecurityQos->Length != sizeof(*SecurityQos) ||
+	    !VALID_IMPERSONATION_LEVEL(SecurityQos->ImpersonationLevel)) {
+	    return STATUS_INVALID_PARAMETER;
+	}
+	Header.SecurityQualityOfService = *SecurityQos;
+    }
+    if (*MsgBufOffset > SVC_MSGBUF_SIZE ||
+	SVC_MSGBUF_SIZE - *MsgBufOffset < sizeof(Header)) {
+	return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Arg->BufferStart = *MsgBufOffset;
+    memcpy(&OFFSET_TO_ARG(*MsgBufOffset, CHAR), &Header, sizeof(Header));
+    *MsgBufOffset += sizeof(Header);
+    Arg->BufferSize = sizeof(Header);
+    return STATUS_SUCCESS;
+}
+
 static inline NTSTATUS KiMarshalObjectAttributes(OUT SERVICE_ARGUMENT *Arg,
 						 IN POBJECT_ATTRIBUTES ObjAttr,
 						 IN OUT ULONG *MsgBufOffset)
 {
-    Arg->BufferStart = *MsgBufOffset;
-    OFFSET_TO_ARG(*MsgBufOffset, HANDLE) = ObjAttr->RootDirectory;
-    *MsgBufOffset += sizeof(HANDLE);
-    OFFSET_TO_ARG(*MsgBufOffset, ULONG) = ObjAttr->Attributes;
-    *MsgBufOffset += sizeof(ULONG);
+    RET_ERR(KiMarshalObjectAttributesHeader(ObjAttr->Length, ObjAttr->Attributes,
+					    ObjAttr->RootDirectory,
+					    ObjAttr->SecurityQualityOfService,
+					    Arg, MsgBufOffset));
     SERVICE_ARGUMENT StringArg = { .Word = 0 };
     if (ObjAttr->ObjectName != NULL && ObjAttr->ObjectName->Buffer != NULL) {
 	RET_ERR(KiMarshalUnicodeString(&StringArg, ObjAttr->ObjectName, MsgBufOffset));
     }
-    Arg->BufferSize = sizeof(HANDLE) + sizeof(ULONG) + StringArg.BufferSize;
+    Arg->BufferSize = *MsgBufOffset - Arg->BufferStart;
     return STATUS_SUCCESS;
 }
 
@@ -182,22 +215,21 @@ static inline NTSTATUS KiMarshalObjectAttributes(OUT SERVICE_ARGUMENT *Arg,
  *
  * Layout:
  *
- * [HANDLE RootDirectory] [ULONG Attributes] [Serialized PCSTR ObjectName]
+ * [OB_OBJECT_ATTRIBUTES_HEADER] [Serialized PCSTR ObjectName]
  */
 static inline NTSTATUS KiMarshalObjectAttributesA(OUT SERVICE_ARGUMENT *Arg,
 						  IN POBJECT_ATTRIBUTES_ANSI ObjAttr,
 						  IN OUT ULONG *MsgBufOffset)
 {
-    Arg->BufferStart = *MsgBufOffset;
-    OFFSET_TO_ARG(*MsgBufOffset, HANDLE) = ObjAttr->RootDirectory;
-    *MsgBufOffset += sizeof(HANDLE);
-    OFFSET_TO_ARG(*MsgBufOffset, ULONG) = ObjAttr->Attributes;
-    *MsgBufOffset += sizeof(ULONG);
+    RET_ERR(KiMarshalObjectAttributesHeader(ObjAttr->Length, ObjAttr->Attributes,
+					    ObjAttr->RootDirectory,
+					    ObjAttr->SecurityQualityOfService,
+					    Arg, MsgBufOffset));
     SERVICE_ARGUMENT StringArg = { .Word = 0 };
     if (ObjAttr->ObjectName != NULL) {
 	RET_ERR(KiMarshalAnsiString(&StringArg, ObjAttr->ObjectName, MsgBufOffset));
     }
-    Arg->BufferSize = sizeof(HANDLE) + sizeof(ULONG) + StringArg.BufferSize;
+    Arg->BufferSize = *MsgBufOffset - Arg->BufferStart;
     return STATUS_SUCCESS;
 }
 

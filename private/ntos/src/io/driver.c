@@ -434,7 +434,6 @@ check:
     /* Open the driver image file */
     Locals->ObjectAttributes.Attributes = OBJ_CASE_INSENSITIVE;
     Locals->ObjectAttributes.ObjectNameBuffer = Locals->DriverImagePath;
-    Locals->ObjectAttributes.ObjectNameBufferLength = strlen(Locals->DriverImagePath) + 1;
     Locals->OpenContext.Header.Type = OPEN_CONTEXT_DEVICE_OPEN;
     Locals->OpenContext.OpenPacket.CreateFileType = CreateFileTypeNone;
     Locals->OpenContext.OpenPacket.CreateOptions = FILE_SYNCHRONOUS_IO_NONALERT
@@ -451,7 +450,7 @@ check:
     }
     Status = ObReferenceObjectByHandle(Thread, Locals->DriverImageHandle,
 				       FILE_EXECUTE, OBJECT_TYPE_FILE,
-				       (PVOID *)&Locals->DriverImageFile);
+				       (PVOID *)&Locals->DriverImageFile, NULL);
     /* Since there is no async routine invocation between ObOpenObjectByName and
      * ObReferenceObjectByHandle, this handle cannot be closed by another thread.
      * Therefore ObReferenceObjectByHandle should always succeed. If it did not,
@@ -940,7 +939,7 @@ NTSTATUS WdmDisconnectInterrupt(IN ASYNC_STATE State,
     }
     Status = ObReferenceObjectByHandle(Thread, Locals->Svc->ThreadHandle,
 				       THREAD_TERMINATE, OBJECT_TYPE_THREAD,
-				       (POBJECT *)&Locals->IsrThread);
+				       (POBJECT *)&Locals->IsrThread, NULL);
     if (!NT_SUCCESS(Status)) {
 	assert(FALSE);
 	ASYNC_RETURN(State, Status);

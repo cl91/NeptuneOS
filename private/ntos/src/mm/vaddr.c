@@ -1636,7 +1636,8 @@ NTSTATUS NtAllocateVirtualMemory(IN ASYNC_STATE State,
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
 				      PROCESS_VM_OPERATION,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process,
+				      NULL));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE VSpace = &Process->VSpace;
     MmDbg("Process %s VSpace cap 0x%zx base address %p highzerobits 0x%zx "
@@ -1798,7 +1799,8 @@ NTSTATUS NtFreeVirtualMemory(IN ASYNC_STATE State,
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
 				      PROCESS_VM_OPERATION,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process,
+				      NULL));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE VSpace = &Process->VSpace;
     MmDbg("Process %s VSpace cap 0x%zx base address %p region size 0x%zx free type 0x%x\n",
@@ -1877,7 +1879,8 @@ NTSTATUS NtWriteVirtualMemory(IN ASYNC_STATE State,
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
 				      PROCESS_VM_WRITE,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process,
+				      NULL));
     assert(Process != NULL);
     PVIRT_ADDR_SPACE TargetVSpace = &Process->VSpace;
     MmDbg("Target process %s (VSpace cap 0x%zx) base address %p buffer %p length 0x%zx\n",

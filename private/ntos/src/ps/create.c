@@ -933,7 +933,8 @@ NTSTATUS NtCreateThread(IN ASYNC_STATE State,
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
 				      PROCESS_CREATE_THREAD,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process,
+				      NULL));
     assert(Process != NULL);
     ObDereferenceObject(Process);
 
@@ -994,7 +995,8 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
     PSECTION Section = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, SectionHandle,
 				      SECTION_MAP_EXECUTE,
-				      OBJECT_TYPE_SECTION, (POBJECT *)&Section));
+				      OBJECT_TYPE_SECTION, (POBJECT *)&Section,
+				      NULL));
     assert(Section != NULL);
     ObDereferenceObject(Section);
     if (!Section->Flags.Image) {
@@ -1004,7 +1006,8 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
     PPROCESS Parent = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ParentProcess,
 				      PROCESS_CREATE_PROCESS,
-				      OBJECT_TYPE_PROCESS, (POBJECT *)&Parent));
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Parent,
+				      NULL));
     if (Parent->PrimaryToken == NULL) {
 	ObDereferenceObject(Parent);
 	return STATUS_NO_TOKEN;

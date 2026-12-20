@@ -172,7 +172,8 @@ NTSTATUS ObOpenObjectByName(IN ASYNC_STATE AsyncState,
 							    ObjectAttributes.RootDirectory,
 							    0,
 							    OBJECT_TYPE_ANY,
-							    &Locals->UserRootDirectory));
+							    &Locals->UserRootDirectory,
+							    NULL));
 	assert(Locals->UserRootDirectory != NULL);
 	/* ObReferenceObjectByHandle increased the refcount of UserRootDirectory, so it
 	 * won't be deleted during the open. We need to remember to dereference it later. */

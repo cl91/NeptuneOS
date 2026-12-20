@@ -796,7 +796,7 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 		ObReferenceObjectByHandle(Thread, FileHandle,
 					  Write ? FILE_WRITE_DATA : FILE_READ_DATA,
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
@@ -826,7 +826,7 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
 					      OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals->EventObject));
+					      (POBJECT *)&Locals->EventObject, NULL));
 	assert(Locals->EventObject != NULL);
     }
 
@@ -1065,7 +1065,7 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, FileAccess,
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (!Locals->FileObject->DeviceObject) {
 	Status = STATUS_INVALID_DEVICE_REQUEST;
@@ -1077,7 +1077,7 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
 					      OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals->EventObject));
+					      (POBJECT *)&Locals->EventObject, NULL));
 	assert(Locals->EventObject != NULL);
     }
 
@@ -1217,7 +1217,7 @@ NTSTATUS NtQueryDirectoryFile(IN ASYNC_STATE State,
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, FILE_LIST_DIRECTORY,
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     /* Deviceless files cannot be queried. */
     if (!Locals->FileObject->DeviceObject) {
@@ -1231,7 +1231,7 @@ NTSTATUS NtQueryDirectoryFile(IN ASYNC_STATE State,
 	IF_ERR_GOTO(out, Status,
 		    ObReferenceObjectByHandle(Thread, EventHandle, EVENT_MODIFY_STATE,
 					      OBJECT_TYPE_EVENT,
-					      (POBJECT *)&Locals->EventObject));
+					      (POBJECT *)&Locals->EventObject, NULL));
 	assert(Locals->EventObject != NULL);
     }
 
@@ -1356,7 +1356,7 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, Locals->FileHandle,
 					  FILE_READ_ATTRIBUTES, OBJECT_TYPE_FILE,
-					  (PVOID *)&Locals->FileObject));
+					  (PVOID *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
@@ -1503,7 +1503,7 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
 		ObReferenceObjectByHandle(Thread, FileHandle,
 					  IopGetAccessMaskForQueryInformation(FileInfoClass),
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
@@ -1639,7 +1639,6 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
     Locals->ObjAttr.Attributes = FileObject->Flags & FO_OPENED_CASE_SENSITIVE ?
 	0 : OBJ_CASE_INSENSITIVE;
     Locals->ObjAttr.ObjectNameBuffer = Locals->FileName;
-    Locals->ObjAttr.ObjectNameBufferLength = FileNameLength + 1;
     Locals->ObjAttr.RootDirectory = RenameInfo->RootDirectory;
     assert(FileObject->Fcb);
     AWAIT(Status, IopCreateFile, State, TargetDirectoryHandle,
@@ -1657,7 +1656,8 @@ static NTSTATUS IopOpenTargetDirectory(IN ASYNC_STATE State,
 
     Status = ObReferenceObjectByHandle(Thread, *TargetDirectoryHandle,
 				       0,
-				       OBJECT_TYPE_FILE, (PVOID *)TargetDirectory);
+				       OBJECT_TYPE_FILE, (PVOID *)TargetDirectory,
+				       NULL);
     if (!NT_SUCCESS(Status)) {
 	/* This should not happen. */
 	assert(FALSE);
@@ -1733,7 +1733,7 @@ NTSTATUS NtSetInformationFile(IN ASYNC_STATE State,
 		ObReferenceObjectByHandle(Thread, FileHandle,
 					  IopGetAccessMaskForSetInformation(FileInfoClass),
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
@@ -1893,7 +1893,7 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
 					  FsInformationClass == FileFsControlInformation ?
 					  FILE_READ_DATA : 0,
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject != NULL);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;
@@ -2005,7 +2005,7 @@ NTSTATUS NtFlushBuffersFile(IN ASYNC_STATE State,
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, FileHandle, FILE_WRITE_DATA,
 					  OBJECT_TYPE_FILE,
-					  (POBJECT *)&Locals->FileObject));
+					  (POBJECT *)&Locals->FileObject, NULL));
     assert(Locals->FileObject);
     if (Locals->FileObject->Zombie) {
 	Status = STATUS_FILE_FORCED_CLOSED;

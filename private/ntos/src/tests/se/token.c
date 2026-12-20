@@ -71,12 +71,13 @@ VOID TestSeTokenOpenHandle()
 
     POBJECT Lookup = NULL;
     assert(NT_SUCCESS(ObReferenceObjectByHandle(&CallerThread, Handle, TOKEN_QUERY,
-						OBJECT_TYPE_TOKEN, &Lookup)));
+						OBJECT_TYPE_TOKEN, &Lookup, NULL)));
     assert(Lookup == Token);
     ObDereferenceObject(Lookup);
 
     assert(ObReferenceObjectByHandle(&CallerThread, Handle, TOKEN_DUPLICATE,
-				     OBJECT_TYPE_TOKEN, &Lookup) == STATUS_ACCESS_DENIED);
+				     OBJECT_TYPE_TOKEN, &Lookup,
+				     NULL) == STATUS_ACCESS_DENIED);
     assert(Lookup == NULL);
     ObRemoveHandle(Entry);
 
@@ -279,8 +280,7 @@ VOID TestSeTokenAdjustPrivileges()
     ULONG ExpectedPrivilegeCount = SE_MAX_WELL_KNOWN_PRIVILEGE -
 	SE_MIN_WELL_KNOWN_PRIVILEGE + 1;
     assert(Token->PrivilegeCount == ExpectedPrivilegeCount);
-    PLUID_AND_ATTRIBUTES Entry = SepTestFindPrivilege(
-	Token, SE_IMPERSONATE_PRIVILEGE);
+    PLUID_AND_ATTRIBUTES Entry = SepTestFindPrivilege(Token, SE_IMPERSONATE_PRIVILEGE);
     assert(Entry != NULL && (Entry->Attributes & SE_PRIVILEGE_ENABLED));
 
     LUID ModifiedId = Token->ModifiedId;
@@ -292,9 +292,9 @@ VOID TestSeTokenAdjustPrivileges()
     NewState.Privileges[0].Attributes = 0;
     TOKEN_PRIVILEGES PreviousState = {};
     ULONG ReturnLength = 0;
-    NTSTATUS Status = SepAdjustTokenPrivileges(
-	Token, FALSE, &NewState, sizeof(PreviousState), &PreviousState,
-	&ReturnLength);
+    NTSTATUS Status = SepAdjustTokenPrivileges(Token, FALSE, &NewState,
+					       sizeof(PreviousState), &PreviousState,
+					       &ReturnLength);
     assert(NT_SUCCESS(Status));
     assert(ReturnLength == sizeof(PreviousState));
     assert(PreviousState.PrivilegeCount == 1);
@@ -318,8 +318,7 @@ VOID TestSeTokenAdjustPrivileges()
     assert(Entry != NULL && !(Entry->Attributes & SE_PRIVILEGE_ENABLED));
 
     ReturnLength = 0x12345678;
-    assert(NT_SUCCESS(SepAdjustTokenPrivileges(
-	Token, TRUE, NULL, 0, NULL, &ReturnLength)));
+    assert(NT_SUCCESS(SepAdjustTokenPrivileges(Token, TRUE, NULL, 0, NULL, &ReturnLength)));
     assert(ReturnLength == FIELD_OFFSET(TOKEN_PRIVILEGES, Privileges) +
 	   (ExpectedPrivilegeCount - 1) * sizeof(LUID_AND_ATTRIBUTES));
     for (ULONG i = 0; i < Token->PrivilegeCount; i++) {
@@ -335,20 +334,18 @@ VOID TestSeTokenAdjustPrivileges()
     TwoEntries[0] = NewState.Privileges[0];
     TwoEntries[1].Luid.LowPart = 0xdead;
     TwoEntries[1].Attributes = SE_PRIVILEGE_ENABLED;
-    assert(SepAdjustTokenPrivileges(
-	Token, FALSE, TwoPrivileges, 0, NULL, NULL) ==
-	STATUS_NOT_ALL_ASSIGNED);
+    assert(SepAdjustTokenPrivileges(Token, FALSE, TwoPrivileges, 0, NULL, NULL) ==
+	   STATUS_NOT_ALL_ASSIGNED);
     Entry = SepTestFindPrivilege(Token, SE_IMPERSONATE_PRIVILEGE);
     assert(Entry != NULL && (Entry->Attributes & SE_PRIVILEGE_ENABLED));
 
-    NewState.Privileges[0].Luid =
-	RtlConvertUlongToLuid(SE_DEBUG_PRIVILEGE);
+    NewState.Privileges[0].Luid = RtlConvertUlongToLuid(SE_DEBUG_PRIVILEGE);
     NewState.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
     memset(&PreviousState, 0, sizeof(PreviousState));
     ReturnLength = 0;
-    assert(NT_SUCCESS(SepAdjustTokenPrivileges(
-	Token, FALSE, &NewState, sizeof(PreviousState), &PreviousState,
-	&ReturnLength)));
+    assert(NT_SUCCESS(SepAdjustTokenPrivileges(Token, FALSE, &NewState,
+					       sizeof(PreviousState), &PreviousState,
+					       &ReturnLength)));
     assert(ReturnLength == sizeof(PreviousState));
     assert(PreviousState.PrivilegeCount == 1);
     assert(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
@@ -356,4 +353,186 @@ VOID TestSeTokenAdjustPrivileges()
     assert(Token->PrivilegeCount == ExpectedPrivilegeCount - 1);
 
     ObDereferenceObject(Token);
+}
+
+VOID TestSeTokenDuplicate()
+{
+    PTOKEN Source = NULL;
+    assert(NT_SUCCESS(SeCreatePrimaryToken(NULL, &Source)));
+
+    Source->Groups[1].Attributes &= ~SE_GROUP_ENABLED;
+    ULONG DisabledPrivilege = Source->Privileges[0].Luid.LowPart;
+    Source->Privileges[0].Attributes = 0;
+
+    PACL SourceDacl = ExAllocatePoolWithTag(sizeof(*SourceDacl),
+					   EX_POOL_TAG('n', 't', 's', 't'));
+    assert(SourceDacl != NULL);
+    SourceDacl->AclRevision = ACL_REVISION;
+    SourceDacl->AclSize = sizeof(*SourceDacl);
+    Source->DefaultDacl = SourceDacl;
+
+    ULONG SourceGroupCount = Source->GroupCount;
+    ULONG SourcePrivilegeCount = Source->PrivilegeCount;
+
+    PROCESS CallerProcess = {};
+    ObInitializeHandleTable(&CallerProcess.HandleTable);
+    CallerProcess.PrimaryToken = Source;
+    THREAD CallerThread = {
+	.Process = &CallerProcess,
+    };
+
+    ACCESS_MASK SourceAccess = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES;
+    HANDLE SourceHandle = NULL;
+    assert(NT_SUCCESS(SepOpenToken(&CallerThread, Source, SourceAccess,
+				    FALSE, 0, &SourceHandle)));
+    PHANDLE_TABLE_ENTRY SourceEntry = SepTestFindHandle(&CallerProcess, SourceHandle);
+
+    ASYNC_CONTEXT AsyncContext = {
+	.Thread = &CallerThread,
+    };
+    ASYNC_STATE AsyncState = {
+	.AsyncContext = &AsyncContext,
+    };
+
+    OB_OBJECT_ATTRIBUTES Attributes = {
+	.Attributes = OBJ_INHERIT,
+    };
+    HANDLE DuplicateHandle = NULL;
+    assert(NT_SUCCESS(NtDuplicateToken(AsyncState, SourceHandle, 0,
+					Attributes, FALSE, TokenPrimary,
+					&DuplicateHandle)));
+    PHANDLE_TABLE_ENTRY DuplicateEntry = SepTestFindHandle(&CallerProcess, DuplicateHandle);
+    assert(DuplicateEntry->GrantedAccess == SourceEntry->GrantedAccess);
+    assert(DuplicateEntry->HandleAttributes == OBJ_INHERIT);
+
+    PTOKEN Duplicate = NULL;
+    assert(NT_SUCCESS(ObReferenceObjectByHandle(&CallerThread, DuplicateHandle,
+						TOKEN_QUERY, OBJECT_TYPE_TOKEN,
+						(POBJECT *)&Duplicate, NULL)));
+    assert(Duplicate != NULL);
+    assert(Duplicate->Type == TokenPrimary);
+    assert(Duplicate->ImpersonationLevel == SecurityAnonymous);
+    assert(!RtlEqualLuid(&Duplicate->TokenId, &Source->TokenId));
+    assert(RtlEqualLuid(&Duplicate->AuthenticationId, &Source->AuthenticationId));
+    assert(Duplicate->SessionId == Source->SessionId);
+    assert(memcmp(Duplicate->Source.SourceName, Source->Source.SourceName,
+		  TOKEN_SOURCE_LENGTH) == 0);
+    assert(Duplicate->GroupCount == SourceGroupCount);
+    assert(Duplicate->Groups != Source->Groups);
+    assert(!(Duplicate->Groups[1].Attributes & SE_GROUP_ENABLED));
+    assert(Duplicate->PrivilegeCount == SourcePrivilegeCount);
+    assert(Duplicate->Privileges != Source->Privileges);
+    PLUID_AND_ATTRIBUTES Disabled = SepTestFindPrivilege(Duplicate, DisabledPrivilege);
+    assert(Disabled != NULL && !(Disabled->Attributes & SE_PRIVILEGE_ENABLED));
+    assert(Duplicate->DefaultDacl != Source->DefaultDacl);
+    assert(Duplicate->DefaultDacl != NULL);
+    assert(memcmp(Duplicate->DefaultDacl, Source->DefaultDacl,
+		  Source->DefaultDacl->AclSize) == 0);
+
+    Duplicate->Groups[0].Attributes &= ~SE_GROUP_ENABLED;
+    assert(Source->Groups[0].Attributes & SE_GROUP_ENABLED);
+    ObDereferenceObject(Duplicate);
+    ObRemoveHandle(DuplicateEntry);
+
+    OB_OBJECT_ATTRIBUTES NoAttributes = {};
+    HANDLE EffectiveHandle = NULL;
+    assert(NT_SUCCESS(NtDuplicateToken(AsyncState, SourceHandle,
+				       TOKEN_QUERY, NoAttributes, TRUE,
+				       TokenPrimary, &EffectiveHandle)));
+    PHANDLE_TABLE_ENTRY EffectiveEntry = SepTestFindHandle(&CallerProcess, EffectiveHandle);
+    assert(EffectiveEntry->GrantedAccess == TOKEN_QUERY);
+
+    PTOKEN Effective = NULL;
+    assert(NT_SUCCESS(ObReferenceObjectByHandle(&CallerThread, EffectiveHandle,
+						TOKEN_QUERY, OBJECT_TYPE_TOKEN,
+						(POBJECT *)&Effective, NULL)));
+    assert(Effective->GroupCount == SourceGroupCount - 1);
+    for (ULONG i = 0; i < Effective->GroupCount; i++) {
+	assert(Effective->Groups[i].Attributes & SE_GROUP_ENABLED);
+    }
+    assert(Effective->PrivilegeCount == SourcePrivilegeCount - 1);
+    assert(SepTestFindPrivilege(Effective, DisabledPrivilege) == NULL);
+    assert(Effective->DefaultDacl != Source->DefaultDacl);
+    assert(Effective->DefaultDacl != NULL);
+    assert(Source->GroupCount == SourceGroupCount);
+    assert(!(Source->Groups[1].Attributes & SE_GROUP_ENABLED));
+    assert(Source->PrivilegeCount == SourcePrivilegeCount);
+    Disabled = SepTestFindPrivilege(Source, DisabledPrivilege);
+    assert(Disabled != NULL && !(Disabled->Attributes & SE_PRIVILEGE_ENABLED));
+    ObDereferenceObject(Effective);
+    ObRemoveHandle(EffectiveEntry);
+
+    OB_OBJECT_ATTRIBUTES ImpersonationAttributes = {
+	.Attributes = OBJ_HAS_SECURITY_QOS,
+	.SecurityQualityOfService = {
+	    .Length = sizeof(SECURITY_QUALITY_OF_SERVICE),
+	    .ImpersonationLevel = SecurityIdentification,
+	},
+    };
+    HANDLE ImpersonationHandle = NULL;
+    assert(NT_SUCCESS(NtDuplicateToken(AsyncState, SourceHandle, 0,
+				       ImpersonationAttributes, FALSE,
+				       TokenImpersonation,
+				       &ImpersonationHandle)));
+
+    PTOKEN Impersonation = NULL;
+    assert(NT_SUCCESS(ObReferenceObjectByHandle(&CallerThread, ImpersonationHandle,
+						TOKEN_QUERY, OBJECT_TYPE_TOKEN,
+						(POBJECT *)&Impersonation, NULL)));
+    assert(Impersonation->Type == TokenImpersonation);
+    assert(Impersonation->ImpersonationLevel == SecurityIdentification);
+    ObDereferenceObject(Impersonation);
+
+    HANDLE Unchanged = (HANDLE)(ULONG_PTR)0xdeadbeef;
+    OB_OBJECT_ATTRIBUTES RaisingAttributes = ImpersonationAttributes;
+    RaisingAttributes.SecurityQualityOfService.ImpersonationLevel = SecurityImpersonation;
+    assert(NtDuplicateToken(AsyncState, ImpersonationHandle, 0,
+			    RaisingAttributes, FALSE, TokenImpersonation,
+			    &Unchanged) == STATUS_BAD_IMPERSONATION_LEVEL);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    assert(NtDuplicateToken(AsyncState, ImpersonationHandle, 0,
+			    NoAttributes, FALSE, TokenPrimary,
+			    &Unchanged) == STATUS_BAD_IMPERSONATION_LEVEL);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    assert(NtDuplicateToken(AsyncState, SourceHandle, 0, NoAttributes,
+			    FALSE, (TOKEN_TYPE)0,
+			    &Unchanged) == STATUS_INVALID_PARAMETER);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    OB_OBJECT_ATTRIBUTES InvalidAttributes = ImpersonationAttributes;
+    InvalidAttributes.SecurityQualityOfService.Length -= 1;
+    assert(NtDuplicateToken(AsyncState, SourceHandle, 0,
+			    InvalidAttributes, FALSE, TokenImpersonation,
+			    &Unchanged) == STATUS_INVALID_PARAMETER);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    InvalidAttributes = ImpersonationAttributes;
+    InvalidAttributes.SecurityQualityOfService.ImpersonationLevel =
+	(SECURITY_IMPERSONATION_LEVEL)4;
+    assert(NtDuplicateToken(AsyncState, SourceHandle, 0,
+			    InvalidAttributes, FALSE, TokenImpersonation,
+			    &Unchanged) == STATUS_INVALID_PARAMETER);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    assert(NtDuplicateToken(AsyncState, SourceHandle, SYNCHRONIZE,
+			    NoAttributes, FALSE, TokenPrimary,
+			    &Unchanged) == STATUS_ACCESS_DENIED);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    HANDLE QueryOnlySource = NULL;
+    assert(NT_SUCCESS(SepOpenToken(&CallerThread, Source, TOKEN_QUERY,
+				   FALSE, 0, &QueryOnlySource)));
+    assert(NtDuplicateToken(AsyncState, QueryOnlySource, 0,
+			    NoAttributes, FALSE, TokenPrimary,
+			    &Unchanged) == STATUS_ACCESS_DENIED);
+    assert(Unchanged == (HANDLE)(ULONG_PTR)0xdeadbeef);
+    ObRemoveHandle(SepTestFindHandle(&CallerProcess, QueryOnlySource));
+
+    ObRemoveHandle(SepTestFindHandle(&CallerProcess, ImpersonationHandle));
+    ObRemoveHandle(SourceEntry);
+    CallerProcess.PrimaryToken = NULL;
+    ObDereferenceObject(Source);
+    assert(!CallerProcess.HandleTable.Tree.BalancedRoot);
 }

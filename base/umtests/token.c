@@ -592,3 +592,187 @@ out:
     }
     return Status;
 }
+
+NTSTATUS TestTokenDuplicate(VOID)
+{
+    NTSTATUS Status;
+    HANDLE Token = NULL;
+    HANDLE Duplicate = NULL;
+    HANDLE EffectiveToken = NULL;
+    HANDLE ImpersonationToken = NULL;
+    HANDLE QueryOnlyToken = NULL;
+    PVOID Buffer = NULL;
+    ULONG Length = 0;
+    BOOLEAN Present = FALSE;
+    ULONG Attributes = 0;
+    LUID PrivilegeLuid = RtlConvertUlongToLuid(SE_IMPERSONATE_PRIVILEGE);
+    TOKEN_PRIVILEGES NewState;
+
+    RtlZeroMemory(&NewState, sizeof(NewState));
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Luid = PrivilegeLuid;
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+
+    Status = NtOpenProcessToken(NtCurrentProcess(),
+				TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_PRIVILEGES,
+				&Token);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState, 0, NULL, NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    NewState.Privileges[0].Attributes = 0;
+    Status = NtAdjustPrivilegesToken(Token, FALSE, &NewState, 0, NULL, NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Status = QueryTokenInformation(Token, TokenStatistics, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_STATISTICS SourceStatistics = Buffer;
+    LUID SourceTokenId = SourceStatistics->TokenId;
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = NtDuplicateToken(Token, 0, NULL, FALSE, TokenPrimary, &Duplicate);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Duplicate != NULL);
+
+    Status = QueryTokenInformation(Duplicate, TokenStatistics, &Buffer, &Length);
+    TEST_CHECK(NT_SUCCESS(Status));
+    PTOKEN_STATISTICS DuplicateStatistics = Buffer;
+    TEST_CHECK(DuplicateStatistics->TokenType == TokenPrimary);
+    TEST_CHECK(!RtlEqualLuid(&DuplicateStatistics->TokenId, &SourceTokenId));
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    Buffer = NULL;
+
+    Status = QueryTokenPrivilege(Duplicate, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    Status = NtAdjustPrivilegesToken(Duplicate, FALSE, &NewState,
+				     0, NULL, NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    Status = NtClose(Duplicate);
+    Duplicate = NULL;
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Status = NtDuplicateToken(Token, TOKEN_QUERY, NULL, TRUE,
+			      TokenPrimary, &EffectiveToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = QueryTokenPrivilege(EffectiveToken, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(!Present);
+    Status = QueryTokenPrivilege(Token, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Present && !(Attributes & SE_PRIVILEGE_ENABLED));
+
+    SECURITY_QUALITY_OF_SERVICE Qos = {
+	.Length = sizeof(Qos),
+	.ImpersonationLevel = SecurityIdentification,
+	.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING,
+	.EffectiveOnly = FALSE,
+    };
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_INHERIT,
+			       NULL, NULL);
+    ObjectAttributes.SecurityQualityOfService = &Qos;
+    Status = NtDuplicateToken(Token, TOKEN_QUERY | TOKEN_DUPLICATE,
+			      &ObjectAttributes, FALSE, TokenImpersonation,
+			      &ImpersonationToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+    Status = NtQueryInformationToken(ImpersonationToken,
+				     TokenImpersonationLevel, &Level,
+				     sizeof(Level), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Level == SecurityIdentification);
+    TOKEN_TYPE Type = 0;
+    Status = NtQueryInformationToken(ImpersonationToken, TokenType,
+				     &Type, sizeof(Type), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Type == TokenImpersonation);
+
+    HANDLE FailedHandle = (HANDLE)(ULONG_PTR)0xdeadbeef;
+    Qos.ImpersonationLevel = SecurityImpersonation;
+    Status = NtDuplicateToken(ImpersonationToken, 0, &ObjectAttributes,
+			      FALSE, TokenImpersonation, &FailedHandle);
+    TEST_CHECK(Status == STATUS_BAD_IMPERSONATION_LEVEL);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Status = NtDuplicateToken(ImpersonationToken, 0, NULL, FALSE,
+			      TokenPrimary, &FailedHandle);
+    TEST_CHECK(Status == STATUS_BAD_IMPERSONATION_LEVEL);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Status = NtDuplicateToken(Token, TOKEN_QUERY, NULL, FALSE,
+			      (TOKEN_TYPE)0, &FailedHandle);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Qos.ImpersonationLevel = SecurityIdentification;
+    Qos.Length -= 1;
+    Status = NtDuplicateToken(Token, TOKEN_QUERY, &ObjectAttributes,
+			      FALSE, TokenImpersonation, &FailedHandle);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Qos.Length += 1;
+    Qos.ImpersonationLevel = (SECURITY_IMPERSONATION_LEVEL)4;
+    Status = NtDuplicateToken(Token, TOKEN_QUERY, &ObjectAttributes,
+			      FALSE, TokenImpersonation, &FailedHandle);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Qos.ImpersonationLevel = SecurityIdentification;
+    ObjectAttributes.Length = 0;
+    Status = NtDuplicateToken(Token, TOKEN_QUERY, &ObjectAttributes,
+			      FALSE, TokenImpersonation, &FailedHandle);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+    ObjectAttributes.Length = sizeof(ObjectAttributes);
+
+    Status = NtDuplicateToken(Token, SYNCHRONIZE, NULL, FALSE,
+			      TokenPrimary, &FailedHandle);
+    TEST_CHECK(Status == STATUS_ACCESS_DENIED);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Status = NtOpenProcessToken(NtCurrentProcess(), TOKEN_QUERY,
+				&QueryOnlyToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtDuplicateToken(QueryOnlyToken, 0, NULL, FALSE,
+			      TokenPrimary, &FailedHandle);
+    TEST_CHECK(Status == STATUS_ACCESS_DENIED);
+    TEST_CHECK(FailedHandle == (HANDLE)(ULONG_PTR)0xdeadbeef);
+
+    Status = STATUS_SUCCESS;
+out:
+    if (Buffer != NULL) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+    }
+    if (QueryOnlyToken != NULL) {
+	NtClose(QueryOnlyToken);
+    }
+    if (ImpersonationToken != NULL) {
+	NtClose(ImpersonationToken);
+    }
+    if (EffectiveToken != NULL) {
+	NtClose(EffectiveToken);
+    }
+    if (Duplicate != NULL) {
+	NtClose(Duplicate);
+    }
+    if (Token != NULL) {
+	NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+	NtAdjustPrivilegesToken(Token, FALSE, &NewState, 0, NULL, NULL);
+	NtClose(Token);
+    }
+    return Status;
+}

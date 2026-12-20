@@ -435,7 +435,7 @@ NTSTATUS WdmHalDmaStartTransfer(IN ASYNC_STATE AsyncState,
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
-				      (POBJECT *)&AdapterObject));
+				      (POBJECT *)&AdapterObject, NULL));
     assert(AdapterObject != NULL);
 
     UCHAR Channel = AdapterObject->ChannelNumber;
@@ -458,7 +458,7 @@ NTSTATUS WdmHalDmaDisableChannel(IN ASYNC_STATE AsyncState,
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
-				      (POBJECT *)&AdapterObject));
+				      (POBJECT *)&AdapterObject, NULL));
     assert(AdapterObject != NULL);
 
     /* Mask the DMA channel */
@@ -485,7 +485,7 @@ NTSTATUS WdmHalDmaReadProgressCounter(IN ASYNC_STATE AsyncState,
     PHAL_SYSTEM_ADAPTER AdapterObject = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, AdapterHandle, 0,
 				      OBJECT_TYPE_SYSTEM_ADAPTER,
-				      (POBJECT *)&AdapterObject));
+				      (POBJECT *)&AdapterObject, NULL));
     assert(AdapterObject != NULL);
 
     /* Send the request to the specific controller. */

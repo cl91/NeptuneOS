@@ -1355,7 +1355,8 @@ NTSTATUS NtCreateSection(IN ASYNC_STATE State,
 	ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, FileHandle,
 						       FILE_READ_DATA,
 						       OBJECT_TYPE_FILE,
-						       (POBJECT *)&Locals->FileObject));
+						       (POBJECT *)&Locals->FileObject,
+						       NULL));
 	assert(Locals->FileObject);
 	if (Locals->FileObject->Zombie) {
 	    Status = STATUS_FILE_FORCED_CLOSED;
@@ -1459,11 +1460,11 @@ NTSTATUS NtMapViewOfSection(IN ASYNC_STATE AsyncState,
     /* MmMapViewOfSection validates the requested protection against the section. */
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, SectionHandle, 0,
 						       OBJECT_TYPE_SECTION,
-						       (POBJECT *)&Section));
+						       (POBJECT *)&Section, NULL));
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, ProcessHandle,
 						       PROCESS_VM_OPERATION,
 						       OBJECT_TYPE_PROCESS,
-						       (POBJECT *)&Process));
+						       (POBJECT *)&Process, NULL));
     Status = MmMapViewOfSection(&Process->VSpace, Section, (MWORD *)BaseAddress,
 				(ULONG64 *)SectionOffset, (MWORD *)ViewSize,
 				CommitSize, HighZeroBits, InheritDisposition,
@@ -1491,7 +1492,7 @@ NTSTATUS NtUnmapViewOfSection(IN ASYNC_STATE AsyncState,
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, ProcessHandle,
 						       PROCESS_VM_OPERATION,
 						       OBJECT_TYPE_PROCESS,
-						       (POBJECT *)&Process));
+						       (POBJECT *)&Process, NULL));
 
     Status = MmUnmapViewOfSection(&Process->VSpace, BaseAddress);
 
@@ -1533,7 +1534,7 @@ NTSTATUS NtQuerySection(IN ASYNC_STATE State,
     PSECTION Section = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, SectionHandle,
 				      SECTION_QUERY, OBJECT_TYPE_SECTION,
-				      (POBJECT *)&Section));
+				      (POBJECT *)&Section, NULL));
 
     NTSTATUS Status = STATUS_SUCCESS;
     if (SectionInformationClass == SectionBasicInformation) {

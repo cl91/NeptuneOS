@@ -133,7 +133,8 @@ NTSTATUS NtCreateSymbolicLinkObject(IN ASYNC_STATE AsyncState,
     }
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory,
-					  0, OBJECT_TYPE_ANY, &RootDirectory));
+					  0, OBJECT_TYPE_ANY, &RootDirectory,
+					  NULL));
     }
     /* The reparse path in the symbolic link object created by this routine is
      * always absolute, ie. with respect to the global root directory. */

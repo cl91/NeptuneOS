@@ -359,10 +359,14 @@ NTSTATUS ObReferenceObjectByHandle(IN PTHREAD Thread,
 				   IN HANDLE Handle,
 				   IN ACCESS_MASK DesiredAccess,
 				   IN OBJECT_TYPE_ENUM Type,
-				   OUT POBJECT *pObject)
+				   OUT POBJECT *pObject,
+				   OUT OPTIONAL PACCESS_MASK GrantedAccess)
 {
     assert(Thread != NULL);
     assert(pObject != NULL);
+    if (GrantedAccess != NULL) {
+	*GrantedAccess = 0;
+    }
     if (Handle == NULL) {
 	return STATUS_INVALID_HANDLE;
     }
@@ -378,6 +382,9 @@ NTSTATUS ObReferenceObjectByHandle(IN PTHREAD Thread,
 	if (!ObpHandleGrantsAccess(Entry, DesiredAccess)) {
 	    *pObject = NULL;
 	    return STATUS_ACCESS_DENIED;
+	}
+	if (GrantedAccess != NULL) {
+	    *GrantedAccess = Entry->GrantedAccess;
 	}
     }
     ObReferenceObjectByPointer(*pObject);
@@ -507,7 +514,7 @@ NTSTATUS NtMakeTemporaryObject(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT Object = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle,
-				      DELETE, OBJECT_TYPE_ANY, &Object));
+				      DELETE, OBJECT_TYPE_ANY, &Object, NULL));
     assert(Object);
     ObMakeTemporaryObject(Object);
     ObDereferenceObject(Object);
@@ -521,7 +528,7 @@ NTSTATUS NtMakePermanentObject(IN ASYNC_STATE AsyncState,
     assert(Thread != NULL);
     POBJECT Object = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle,
-				      0, OBJECT_TYPE_ANY, &Object));
+				      0, OBJECT_TYPE_ANY, &Object, NULL));
     assert(Object);
     ObMakePermanentObject(Object);
     ObDereferenceObject(Object);

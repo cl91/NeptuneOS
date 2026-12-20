@@ -253,7 +253,8 @@ NTSTATUS NtTerminateThread(IN ASYNC_STATE State,
     assert(Thread != NULL);
     PTHREAD ThreadToTerminate = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_TERMINATE,
-				      OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToTerminate));
+				      OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToTerminate,
+				      NULL));
     ObDereferenceObject(ThreadToTerminate);
     assert(ThreadToTerminate != NULL);
     PsTerminateThread(ThreadToTerminate, ExitStatus, State.AsyncContext);
@@ -341,7 +342,8 @@ NTSTATUS NtTerminateProcess(IN ASYNC_STATE State,
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ProcessHandle,
 						   PROCESS_TERMINATE,
 						   OBJECT_TYPE_PROCESS,
-						   (POBJECT *)&Locals->Process));
+						   (POBJECT *)&Locals->Process,
+						   NULL));
     /* Before we terminate the give process we need to increase the refcount of the
      * calling thread to make sure it is not deleted prematurely. Otherwise the whole
      * async routine mechanism breaks down (we use the THREAD object to store the async
@@ -368,7 +370,8 @@ NTSTATUS NtResumeThread(IN ASYNC_STATE AsyncState,
 	return STATUS_INVALID_PARAMETER_1;
     } else {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_SUSPEND_RESUME,
-					  OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToResume));
+					  OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToResume,
+					  NULL));
 	ObDereferenceObject(ThreadToResume);
     }
     assert(ThreadToResume != NULL);

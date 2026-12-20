@@ -591,7 +591,7 @@ NTSTATUS NtSetTimer(IN ASYNC_STATE State,
     assert(Thread->Process != NULL);
     PTIMER Timer = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, TimerHandle, TIMER_MODIFY_STATE,
-				      OBJECT_TYPE_TIMER, (POBJECT *)&Timer));
+				      OBJECT_TYPE_TIMER, (POBJECT *)&Timer, NULL));
     assert(Timer != NULL);
     BOOLEAN PreviousState = KeSetTimer(Timer,
 				       (SYSTEM_TIME) { .SystemTime = DueTime->QuadPart },

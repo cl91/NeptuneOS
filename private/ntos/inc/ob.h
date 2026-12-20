@@ -16,8 +16,10 @@
  * for public flags. See ntos/src/ob/create.c for details.
  */
 #define OBJ_NO_PARSE		0x1000UL
+#define OBJ_HAS_SECURITY_QOS	0x2000UL
 
 C_ASSERT((OBJ_VALID_ATTRIBUTES & OBJ_NO_PARSE) == 0);
+C_ASSERT((OBJ_VALID_ATTRIBUTES & OBJ_HAS_SECURITY_QOS) == 0);
 
 /* Unlike in Windows, the ObjectType itself is not a type.
  *
@@ -190,16 +192,17 @@ static inline MWORD ObpPtrToGlobalHandle(IN MWORD Ptr)
 /*
  * Equivalent of NT's OBJECT_ATTRIBUTES, except we make it easier to
  * pass around, ie. we replace the PUNICODE_STRING ObjectName member
- * with a pointer to the UTF-8 string buffer as well as its size, so
- * that we don't need to allocate a UNICODE_STRING struct when creating
- * this struct. This makes it easier to allocate it on the stack which
+ * with a pointer to the NUL-terminated UTF-8 string buffer, so that we
+ * don't need to allocate a UNICODE_STRING struct when creating this
+ * struct. This makes it easier to allocate it on the stack which
  * simplifies the system service argument marshaling.
  */
 typedef struct _OB_OBJECT_ATTRIBUTES {
     HANDLE RootDirectory;
-    ULONG Attributes;
     PCSTR ObjectNameBuffer;
-    ULONG ObjectNameBufferLength; /* including the terminating '\0' */
+    ULONG Attributes; /* We set OBJ_HAS_SECURITY_QOS if the
+		       * SecurityQualityOfService below is valid. */
+    SECURITY_QUALITY_OF_SERVICE SecurityQualityOfService;
 } OB_OBJECT_ATTRIBUTES, *POB_OBJECT_ATTRIBUTES;
 
 /*
@@ -560,7 +563,8 @@ NTSTATUS ObReferenceObjectByHandle(IN struct _THREAD *Thread,
 				   IN HANDLE Handle,
 				   IN ACCESS_MASK DesiredAccess,
 				   IN OBJECT_TYPE_ENUM Type,
-				   OUT POBJECT *pObject);
+				   OUT POBJECT *pObject,
+				   OUT OPTIONAL PACCESS_MASK GrantedAccess);
 NTSTATUS ObCreateHandle(IN struct _PROCESS *Process,
 			IN POBJECT Object,
 			IN ACCESS_MASK DesiredAccess,

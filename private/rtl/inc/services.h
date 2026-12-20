@@ -240,6 +240,18 @@ typedef VOID (*PWDM_DLL_ENTRYPOINT)(IN seL4_CPtr WdmServiceCap,
 #define SVC_MSGBUF_ALIGN	(16)
 
 /*
+ * Fixed header at the start of a serialized OBJECT_ATTRIBUTES argument. If an
+ * object name is present, its NUL-terminated string immediately follows this
+ * header.
+ */
+typedef struct _OB_OBJECT_ATTRIBUTES_HEADER {
+    ULONG Length;
+    ULONG Attributes;
+    HANDLE RootDirectory;
+    SECURITY_QUALITY_OF_SERVICE SecurityQualityOfService;
+} OB_OBJECT_ATTRIBUTES_HEADER, *POB_OBJECT_ATTRIBUTES_HEADER;
+
+/*
  * Points to a buffer (within the service message buffer) which stores
  * an argument to the service. The client stub copies the client data
  * into the buffer and passes the pointer to the server.

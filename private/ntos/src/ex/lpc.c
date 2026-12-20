@@ -249,7 +249,7 @@ NTSTATUS NtCreatePort(IN ASYNC_STATE AsyncState,
     POBJECT RootDirectory = NULL;
     if (ObjectAttributes.RootDirectory) {
 	RET_ERR(ObReferenceObjectByHandle(Thread, ObjectAttributes.RootDirectory, 0,
-					  OBJECT_TYPE_ANY, &RootDirectory));
+					  OBJECT_TYPE_ANY, &RootDirectory, NULL));
     }
 
     NTSTATUS Status = STATUS_NTOS_BUG;
@@ -323,7 +323,7 @@ NTSTATUS NtListenPort(IN ASYNC_STATE State,
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 					  OBJECT_TYPE_LPC_PORT,
-					  (POBJECT *)&Locals->PortObject));
+					  (POBJECT *)&Locals->PortObject, NULL));
 
 wait:
     AWAIT(Status, KeWaitForSingleObject, State,
@@ -417,14 +417,15 @@ NTSTATUS NtAcceptPort(IN ASYNC_STATE AsyncState,
     PLPC_PORT_OBJECT Port = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 				      OBJECT_TYPE_LPC_PORT,
-				      (POBJECT *)&Port));
+				      (POBJECT *)&Port, NULL));
     NTSTATUS Status = STATUS_NTOS_BUG;
     PSECTION SectionObject = NULL;
     if (ServerView && ServerView->SectionHandle) {
 	IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread,
 							   ServerView->SectionHandle,
 							   0, OBJECT_TYPE_SECTION,
-							   (POBJECT *)&SectionObject));
+							   (POBJECT *)&SectionObject,
+							   NULL));
     }
     PAVL_NODE Node = AvlTreeFindNode(&Port->Connections, (ULONG_PTR)ClientId->UniqueThread);
     if (!Node) {
@@ -501,7 +502,7 @@ NTSTATUS NtReserveReplyPort(IN ASYNC_STATE AsyncState,
     PLPC_PORT_OBJECT Port = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 				      OBJECT_TYPE_LPC_PORT,
-				      (POBJECT *)&Port));
+				      (POBJECT *)&Port, NULL));
 
     NTSTATUS Status = STATUS_NTOS_BUG;
     PAVL_NODE Node = AvlTreeFindNode(&Port->Connections, (ULONG_PTR)ClientId->UniqueThread);
@@ -572,7 +573,8 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     }
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 						       OBJECT_TYPE_LPC_PORT,
-						       (POBJECT *)&Locals->PortObject));
+						       (POBJECT *)&Locals->PortObject,
+						       NULL));
 
     /* Check if we already have established a connection. In this case we deny the
      * new connection request. */
