@@ -83,6 +83,7 @@ typedef struct DECLSPEC_ALIGN(EX_POOL_SMALLEST_BLOCK) _OBJECT_HEADER {
     POBJECT ParentObject; /* Parent object under which this object is inserted */
     PVOID ParentLink;	  /* Pointer that the parent object can freely use to
 			   * point to bookkeeping information. */
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
     LONGLONG RefCount;
 } OBJECT_HEADER, *POBJECT_HEADER;
 
@@ -255,6 +256,7 @@ typedef NTSTATUS (*OBJECT_CREATE_METHOD)(IN POBJECT Self,
  * the object.
  */
 #define OB_PARSE_TAG	(EX_POOL_TAG('P', 'A', 'R', 'S'))
+#define OB_SECURITY_TAG	(EX_POOL_TAG('o', 'b', 's', 'd'))
 typedef NTSTATUS (*OBJECT_PARSE_METHOD)(IN POBJECT Self,
 					IN PCSTR Path,
 					IN BOOLEAN CaseInsensitive,

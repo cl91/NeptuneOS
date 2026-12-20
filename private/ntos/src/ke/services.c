@@ -411,8 +411,8 @@ static inline BOOLEAN KiValidateSecurityDescriptor(IN MWORD IpcBufferServerAddr,
     }
     PISECURITY_DESCRIPTOR_RELATIVE Sd = KiServiceGetArgument(IpcBufferServerAddr,
 							     MsgWord);
-    if (!(Sd->Control & SE_SELF_RELATIVE)) {
-	DbgTrace("Security descriptor is not self-relative\n");
+    if (!RtlValidRelativeSecurityDescriptor(Sd, Arg.BufferSize, 0)) {
+	DbgTrace("Security descriptor is invalid\n");
 	return FALSE;
     }
     return TRUE;

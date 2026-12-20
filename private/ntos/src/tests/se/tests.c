@@ -5,6 +5,7 @@ VOID TestSeTokenOpenHandle(VOID);
 VOID TestSeTokenQueryInfo(VOID);
 VOID TestSeTokenAdjustPrivileges(VOID);
 VOID TestSeTokenDuplicate(VOID);
+VOID TestSeSecurityObject(VOID);
 
 VOID SeRunTests(VOID)
 {
@@ -13,4 +14,5 @@ VOID SeRunTests(VOID)
     TestSeTokenQueryInfo();
     TestSeTokenAdjustPrivileges();
     TestSeTokenDuplicate();
+    TestSeSecurityObject();
 }

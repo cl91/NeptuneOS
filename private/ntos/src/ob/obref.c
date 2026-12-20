@@ -426,6 +426,9 @@ static VOID ObpDeleteObject(IN POBJECT_HEADER ObjectHeader)
     if (ObjectHeader->Type->TypeInfo.DeleteProc != NULL) {
 	ObjectHeader->Type->TypeInfo.DeleteProc(Object);
     }
+    if (ObjectHeader->SecurityDescriptor != NULL) {
+	ExFreePoolWithTag(ObjectHeader->SecurityDescriptor, OB_SECURITY_TAG);
+    }
     RemoveEntryList(&ObjectHeader->ObjectLink);
     ObpFreePool(ObjectHeader);
 }

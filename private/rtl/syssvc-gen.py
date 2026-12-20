@@ -652,7 +652,8 @@ class SingleObjectMarshaller(SingleParameterMarshaller):
         self.tmpl_server_marshaling = """if (!{{validate_func}}(Thread->IpcBufferServerAddr, seL4_GetMR({{idx}}), {% if optional %}TRUE{% else %}FALSE{% endif %})) {
     DbgTrace("{{svc_name}}: Invalid argument at position {{idx+1}}. Argument is 0x%zx.\\n",
              seL4_GetMR({{idx}}));
-    break;
+    Status = {% if idx >= 11 %}STATUS_INVALID_PARAMETER{% else %}STATUS_INVALID_PARAMETER_{{idx+1}}{% endif %};
+    goto ServerPostMarshaling_{{svc_name}};
 }
 {{server_type}} {{name}} = {{unmarshal_func}}(Thread->IpcBufferServerAddr, seL4_GetMR({{idx}}));
 """
@@ -1024,6 +1025,13 @@ class Service:
                              client_marshal_func = "KiServiceMarshalBuffer",
                              client_post_marshal_func = "",
                              client_unmarshal_func = "KiServiceUnmarshalBuffer",
+                             server_marshal_func = "KiServiceMapBuffer",
+                             server_post_marshal_func = "KiServiceUnmapBuffer"),
+            BufferMarshaller(server_name, buffer_type = "SecurityDescriptor",
+                             server_type = "PVOID", client_type = "PVOID",
+                             client_marshal_func = "KiServiceMarshalBuffer",
+                             client_post_marshal_func = "",
+                             client_unmarshal_func = "KiServiceUnmarshalSecurityDescriptor",
                              server_marshal_func = "KiServiceMapBuffer",
                              server_post_marshal_func = "KiServiceUnmapBuffer"),
             BufferMarshaller(server_name, buffer_type = "Void64",

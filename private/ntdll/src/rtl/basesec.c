@@ -1,58 +1,5 @@
 #include "sd.h"
 
-/*
- * @implemented
- */
-NTAPI NTSTATUS RtlGetControlSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
-					       OUT PSECURITY_DESCRIPTOR_CONTROL Control,
-					       OUT PULONG Revision)
-{
-    PISECURITY_DESCRIPTOR Sd = (PISECURITY_DESCRIPTOR)SecurityDescriptor;
-
-    /* Read current revision, even if invalid */
-    *Revision = Sd->Revision;
-
-    /* Fail on invalid revision */
-    if (Sd->Revision != SECURITY_DESCRIPTOR_REVISION)
-	return STATUS_UNKNOWN_REVISION;
-
-    /* Read current control */
-    *Control = Sd->Control;
-
-    /* All good */
-    return STATUS_SUCCESS;
-}
-
-/*
- * @implemented
- */
-NTAPI NTSTATUS
-RtlSetControlSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
-				IN SECURITY_DESCRIPTOR_CONTROL ControlBitsOfInterest,
-				IN SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet)
-{
-    PISECURITY_DESCRIPTOR Sd = (PISECURITY_DESCRIPTOR)SecurityDescriptor;
-
-    /* Check for invalid bits */
-    if ((ControlBitsOfInterest &
-	 ~(SE_DACL_UNTRUSTED | SE_SERVER_SECURITY | SE_DACL_AUTO_INHERIT_REQ |
-	   SE_SACL_AUTO_INHERIT_REQ | SE_DACL_AUTO_INHERITED | SE_SACL_AUTO_INHERITED |
-	   SE_DACL_PROTECTED | SE_SACL_PROTECTED)) ||
-	(ControlBitsToSet & ~ControlBitsOfInterest)) {
-	/* Fail */
-	return STATUS_INVALID_PARAMETER;
-    }
-
-    /* Zero the 'bits of interest' */
-    Sd->Control &= ~ControlBitsOfInterest;
-
-    /* Set the 'bits to set' */
-    Sd->Control |= (ControlBitsToSet & ControlBitsOfInterest);
-
-    /* All good */
-    return STATUS_SUCCESS;
-}
-
 VOID RtlpQuerySecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
 				 OUT PSID *Owner,
 				 OUT PULONG OwnerSize,
@@ -459,40 +406,4 @@ NTAPI NTSTATUS RtlSelfRelativeToAbsoluteSD2(IN OUT PSECURITY_DESCRIPTOR SelfRela
 
     /* All good */
     return STATUS_SUCCESS;
-}
-
-/*
- * @implemented
- */
-NTAPI ULONG RtlLengthSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor)
-{
-    PISECURITY_DESCRIPTOR Sd;
-    PSID Owner, Group;
-    PACL Sacl, Dacl;
-    ULONG Length;
-
-    /* Start with the initial length of the SD itself */
-    Sd = (PISECURITY_DESCRIPTOR)SecurityDescriptor;
-    if (Sd->Control & SE_SELF_RELATIVE) {
-	Length = sizeof(SECURITY_DESCRIPTOR_RELATIVE);
-    } else {
-	Length = sizeof(SECURITY_DESCRIPTOR);
-    }
-
-    /* Add the length of the individual subcomponents */
-    Owner = SepGetOwnerFromDescriptor(Sd);
-    if (Owner)
-	Length += ROUND_UP(RtlLengthSid(Owner), sizeof(ULONG));
-    Group = SepGetGroupFromDescriptor(Sd);
-    if (Group)
-	Length += ROUND_UP(RtlLengthSid(Group), sizeof(ULONG));
-    Dacl = SepGetDaclFromDescriptor(Sd);
-    if (Dacl)
-	Length += ROUND_UP(Dacl->AclSize, sizeof(ULONG));
-    Sacl = SepGetSaclFromDescriptor(Sd);
-    if (Sacl)
-	Length += ROUND_UP(Sacl->AclSize, sizeof(ULONG));
-
-    /* Return the final length */
-    return Length;
 }

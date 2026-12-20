@@ -595,7 +595,57 @@ NTAPI NTSYSAPI NTSTATUS RtlCopySidAndAttributesArray(IN ULONG Count,
 						     OUT PSID *RemainingSidArea,
 						     OUT PULONG RemainingSidAreaSize);
 
-#ifndef _NTOSKRNL_
+/*
+ * Security descriptor routines shared by NTOS and NTDLL
+ */
+NTAPI NTSYSAPI NTSTATUS RtlCreateSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+						    IN ULONG Revision);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlCreateSecurityDescriptorRelative(IN PISECURITY_DESCRIPTOR_RELATIVE SecurityDescriptor,
+				    IN ULONG Revision);
+
+NTAPI NTSYSAPI NTSTATUS RtlGetDaclSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+						     OUT PBOOLEAN DaclPresent,
+						     OUT PACL *Dacl,
+						     OUT PBOOLEAN DaclDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS RtlGetSaclSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+						     OUT PBOOLEAN SaclPresent,
+						     OUT PACL *Sacl,
+						     OUT PBOOLEAN SaclDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlGetOwnerSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+			      OUT PSID *Owner,
+			      OUT PBOOLEAN OwnerDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlGetGroupSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
+			      OUT PSID *Group,
+			      OUT PBOOLEAN GroupDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlSetDaclSecurityDescriptor(IN OUT PSECURITY_DESCRIPTOR SecurityDescriptor,
+			     IN BOOLEAN DaclPresent,
+			     IN PACL Dacl,
+			     IN BOOLEAN DaclDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlSetSaclSecurityDescriptor(IN OUT PSECURITY_DESCRIPTOR SecurityDescriptor,
+			     IN BOOLEAN SaclPresent,
+			     IN PACL Sacl,
+			     IN BOOLEAN SaclDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlSetOwnerSecurityDescriptor(IN OUT PSECURITY_DESCRIPTOR SecurityDescriptor,
+			      IN PSID Owner,
+			      IN BOOLEAN OwnerDefaulted);
+
+NTAPI NTSYSAPI NTSTATUS
+RtlSetGroupSecurityDescriptor(IN OUT PSECURITY_DESCRIPTOR SecurityDescriptor,
+			      IN PSID Group,
+			      IN BOOLEAN GroupDefaulted);
 
 NTAPI NTSYSAPI ULONG RtlLengthSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor);
 
@@ -610,6 +660,12 @@ RtlSetControlSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptor,
 				IN SECURITY_DESCRIPTOR_CONTROL ControlBitsOfInterest,
 				IN SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet);
 
+NTAPI NTSYSAPI BOOLEAN
+RtlValidRelativeSecurityDescriptor(IN PSECURITY_DESCRIPTOR SecurityDescriptorInput,
+				   IN ULONG SecurityDescriptorLength,
+				   IN SECURITY_INFORMATION RequiredInformation);
+
+#ifndef _NTOSKRNL_
 
 NTAPI NTSYSAPI NTSTATUS
 RtlAbsoluteToSelfRelativeSD(IN PSECURITY_DESCRIPTOR AbsoluteSecurityDescriptor,

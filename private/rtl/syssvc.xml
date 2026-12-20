@@ -598,7 +598,7 @@
   <svc name="NtQuerySecurityObject">
     <parameter annotation="in" type="HANDLE" name="ObjectHandle" />
     <parameter annotation="in" type="SECURITY_INFORMATION" name="SecurityInformationClass" />
-    <parameter annotation="out" type="buf::Void" name="DescriptorBuffer" />
+    <parameter annotation="out opt" type="buf::SecurityDescriptor" name="DescriptorBuffer" />
     <parameter annotation="in" type="bufsize::ULONG" name="DescriptorBufferLength" />
     <parameter annotation="out" type="bufsize::ULONG" name="RequiredLength" />
   </svc>

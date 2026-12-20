@@ -167,6 +167,7 @@
 @ stdcall NtDuplicateObject(ptr ptr ptr ptr long long long)
 @ stdcall NtQueryObject(long long long long long)
 @ stdcall NtSetInformationObject(ptr long ptr long)
+@ stdcall NtQuerySecurityObject(ptr long ptr long ptr)
 @ stdcall NtSetSecurityObject(long long ptr)
 @ stdcall NtPlugPlayControl(ptr ptr long)
 @ stdcall NtGetPlugPlayEvent(long ptr long)

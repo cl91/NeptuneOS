@@ -134,6 +134,9 @@ static inline NTSTATUS KiMarshalSecurityDescriptor(OUT SERVICE_ARGUMENT *SvcArg,
 	if (SVC_MSGBUF_SIZE - *MsgBufOffset < Size) {
 	    return STATUS_INSUFFICIENT_RESOURCES;
 	}
+	if (!RtlValidRelativeSecurityDescriptor(SecurityDescriptor, Size, 0)) {
+	    return STATUS_INVALID_SECURITY_DESCR;
+	}
 	memcpy(&OFFSET_TO_ARG(*MsgBufOffset, CHAR), SecurityDescriptor, Size);
     } else {
 	Size = 0;
@@ -146,6 +149,10 @@ static inline NTSTATUS KiMarshalSecurityDescriptor(OUT SERVICE_ARGUMENT *SvcArg,
 	}
 	RET_ERR(RtlMakeSelfRelativeSD(SecurityDescriptor,
 				      &OFFSET_TO_ARG(*MsgBufOffset, CHAR), &Size));
+	if (!RtlValidRelativeSecurityDescriptor(&OFFSET_TO_ARG(*MsgBufOffset, CHAR),
+						Size, 0)) {
+	    return STATUS_INVALID_SECURITY_DESCR;
+	}
     }
     SvcArg->BufferStart = *MsgBufOffset;
     SvcArg->BufferSize = Size;
@@ -297,6 +304,25 @@ static inline NTSTATUS KiServiceUnmarshalBuffer64(IN PVOID ClientBuffer,
 	assert(BufferArg.Word < (MWORD)&OFFSET_TO_ARG(SVC_MSGBUF_SIZE, CHAR));
 	assert(BufferArg.Word + SizeToCopy < (MWORD)&OFFSET_TO_ARG(SVC_MSGBUF_SIZE, CHAR));
 	memcpy(ClientBuffer, (PVOID)BufferArg.Word, SizeToCopy);
+    }
+    return Status;
+}
+
+static inline NTSTATUS KiServiceUnmarshalSecurityDescriptor(IN PVOID ClientBuffer,
+							    IN SERVICE_ARGUMENT BufferArg,
+							    IN NTSTATUS Status,
+							    IN MWORD BufferLength,
+							    IN OUT ULONG *ResultLength)
+{
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    assert(ClientBuffer != NULL);
+    if (ClientBuffer == NULL || *ResultLength > BufferLength) {
+	return STATUS_INTERNAL_ERROR;
+    }
+    if (KiPtrInSvcMsgBuf((PVOID)BufferArg.Word)) {
+	memcpy(ClientBuffer, (PVOID)BufferArg.Word, *ResultLength);
     }
     return Status;
 }

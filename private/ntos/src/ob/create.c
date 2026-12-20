@@ -141,6 +141,7 @@ NTSTATUS ObCreateObject(IN OBJECT_TYPE_ENUM Type,
     MWORD TotalSize = sizeof(OBJECT_HEADER) + ObjectType->ObjectBodySize;
     ObpAllocatePoolEx(ObjectHeader, OBJECT_HEADER, TotalSize, {});
     ObjectHeader->Type = ObjectType;
+    ObjectHeader->SecurityDescriptor = NULL;
     InitializeListHead(&ObjectHeader->ObjectLink);
     InitializeListHead(&ObjectHeader->HandleEntryList);
     POBJECT Object = OBJECT_HEADER_TO_OBJECT(ObjectHeader);

@@ -173,6 +173,12 @@ NTAPI NTSYSAPI NTSTATUS NtSetInformationObject(IN HANDLE ObjectHandle,
 					       IN PVOID ObjectInformation,
 					       IN ULONG Length);
 
+NTAPI NTSYSAPI NTSTATUS NtQuerySecurityObject(IN HANDLE ObjectHandle,
+					      IN SECURITY_INFORMATION SecurityInformation,
+					      OUT PSECURITY_DESCRIPTOR DescriptorBuffer,
+					      IN ULONG DescriptorBufferLength,
+					      OUT PULONG RequiredLength);
+
 NTAPI NTSYSAPI NTSTATUS NtSetSecurityObject(IN HANDLE ObjectHandle,
 					    IN SECURITY_INFORMATION SecurityInformation,
 					    IN PSECURITY_DESCRIPTOR SecurityDescriptor);
