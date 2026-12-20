@@ -1169,5 +1169,76 @@ NTSTATUS NtImpersonateThread(IN ASYNC_STATE AsyncState,
 			     IN HANDLE ThreadToImpersonate,
 			     IN PSECURITY_QUALITY_OF_SERVICE SecurityQualityOfService)
 {
-    UNIMPLEMENTED;
+    PTHREAD Caller = AsyncState.AsyncContext->Thread;
+    assert(Caller != NULL);
+    if (SecurityQualityOfService == NULL ||
+	SecurityQualityOfService->Length != sizeof(*SecurityQualityOfService) ||
+	!VALID_IMPERSONATION_LEVEL(SecurityQualityOfService->ImpersonationLevel)) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    PTHREAD Thread = NULL;
+    PTHREAD ThreadToImpersonateObject = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Caller, ThreadHandle,
+				      THREAD_DIRECT_IMPERSONATION, OBJECT_TYPE_THREAD,
+				      (POBJECT *)&Thread, NULL));
+    NTSTATUS Status = ObReferenceObjectByHandle(Caller, ThreadToImpersonate,
+						THREAD_IMPERSONATE, OBJECT_TYPE_THREAD,
+						(POBJECT *)&ThreadToImpersonateObject, NULL);
+    if (!NT_SUCCESS(Status)) {
+	ObDereferenceObject(Thread);
+	return Status;
+    }
+
+    PTOKEN SourceToken = ThreadToImpersonateObject->ImpersonationToken;
+    if (SourceToken == NULL) {
+	SourceToken = ThreadToImpersonateObject->Process->PrimaryToken;
+    }
+    if (SourceToken == NULL) {
+	Status = STATUS_NO_TOKEN;
+	goto out;
+    }
+    ObReferenceObjectByPointer(SourceToken);
+
+    if (SourceToken->Type == TokenImpersonation &&
+	(SourceToken->ImpersonationLevel < SecurityImpersonation ||
+	 SecurityQualityOfService->ImpersonationLevel > SourceToken->ImpersonationLevel)) {
+	Status = STATUS_BAD_IMPERSONATION_LEVEL;
+	goto out_source;
+    }
+    if (SourceToken->Type != TokenPrimary &&
+	SourceToken->Type != TokenImpersonation) {
+	Status = STATUS_BAD_TOKEN_TYPE;
+	goto out_source;
+    }
+
+    /*
+     * Our token model stores only the resulting impersonation token, so
+     * dynamic and static context tracking both produce a snapshot.
+     */
+    TOKEN_CREATE_CONTEXT Ctx = {
+	.Type = TokenImpersonation,
+	.ImpersonationLevel = SecurityQualityOfService->ImpersonationLevel,
+	.SourceToken = SourceToken,
+	.EffectiveOnly = SecurityQualityOfService->EffectiveOnly,
+    };
+    PTOKEN NewToken = NULL;
+    Status = ObCreateObject(OBJECT_TYPE_TOKEN, (POBJECT *)&NewToken, &Ctx);
+    if (!NT_SUCCESS(Status)) {
+	goto out_source;
+    }
+    SepMakeTokenTemporary(NewToken);
+
+    PTOKEN OldToken = Thread->ImpersonationToken;
+    Thread->ImpersonationToken = NewToken;
+    if (OldToken != NULL) {
+	ObDereferenceObject(OldToken);
+    }
+
+out_source:
+    ObDereferenceObject(SourceToken);
+out:
+    ObDereferenceObject(ThreadToImpersonateObject);
+    ObDereferenceObject(Thread);
+    return Status;
 }

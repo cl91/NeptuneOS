@@ -47,6 +47,10 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     VgaPrint("Token duplicate test: %s\n",
 	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
 
+    Status = TestTokenImpersonateThread();
+    VgaPrint("Token impersonate thread test: %s\n",
+	     NT_SUCCESS(Status) ? "PASS" : "FAIL");
+
     TestBeepDriver(440, 1000);
     TestMemDriver();
     TestEthernetDriver();

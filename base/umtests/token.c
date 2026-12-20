@@ -776,3 +776,107 @@ out:
     }
     return Status;
 }
+
+NTSTATUS TestTokenImpersonateThread(VOID)
+{
+    NTSTATUS Status;
+    HANDLE ThreadToken = NULL;
+    BOOLEAN Present = FALSE;
+    ULONG Attributes = 0;
+    LUID PrivilegeLuid = RtlConvertUlongToLuid(SE_IMPERSONATE_PRIVILEGE);
+    TOKEN_PRIVILEGES NewState;
+    SECURITY_QUALITY_OF_SERVICE Qos = {
+	.Length = sizeof(Qos),
+	.ImpersonationLevel = SecurityImpersonation,
+	.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING,
+	.EffectiveOnly = FALSE,
+    };
+
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Status = NtOpenThreadToken(NtCurrentThread(),
+			       TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+			       FALSE, &ThreadToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    TOKEN_TYPE Type = 0;
+    Status = NtQueryInformationToken(ThreadToken, TokenType,
+				     &Type, sizeof(Type), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Type == TokenImpersonation);
+
+    SECURITY_IMPERSONATION_LEVEL Level = SecurityAnonymous;
+    Status = NtQueryInformationToken(ThreadToken, TokenImpersonationLevel,
+				     &Level, sizeof(Level), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Level == SecurityImpersonation);
+
+    RtlZeroMemory(&NewState, sizeof(NewState));
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Luid = PrivilegeLuid;
+    Status = NtAdjustPrivilegesToken(ThreadToken, FALSE, &NewState,
+				     0, NULL, NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtClose(ThreadToken);
+    ThreadToken = NULL;
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Qos.EffectiveOnly = TRUE;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY,
+			       FALSE, &ThreadToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = QueryTokenPrivilege(ThreadToken, SE_IMPERSONATE_PRIVILEGE,
+				 &Present, &Attributes);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(!Present);
+    Status = NtQueryInformationToken(ThreadToken, TokenImpersonationLevel,
+				     &Level, sizeof(Level), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Level == SecurityImpersonation);
+    Status = NtClose(ThreadToken);
+    ThreadToken = NULL;
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Qos.EffectiveOnly = FALSE;
+    Qos.ImpersonationLevel = SecurityDelegation;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(Status == STATUS_BAD_IMPERSONATION_LEVEL);
+
+    Qos.ImpersonationLevel = SecurityImpersonation;
+    Qos.Length -= 1;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+    Qos.Length += 1;
+
+    Qos.ImpersonationLevel = (SECURITY_IMPERSONATION_LEVEL)4;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(Status == STATUS_INVALID_PARAMETER);
+
+    Qos.ImpersonationLevel = SecurityIdentification;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtOpenThreadToken(NtCurrentThread(), TOKEN_QUERY,
+			       FALSE, &ThreadToken);
+    TEST_CHECK(NT_SUCCESS(Status));
+    Status = NtQueryInformationToken(ThreadToken, TokenImpersonationLevel,
+				     &Level, sizeof(Level), NULL);
+    TEST_CHECK(NT_SUCCESS(Status));
+    TEST_CHECK(Level == SecurityIdentification);
+    Status = NtClose(ThreadToken);
+    ThreadToken = NULL;
+    TEST_CHECK(NT_SUCCESS(Status));
+
+    Qos.ImpersonationLevel = SecurityImpersonation;
+    Status = NtImpersonateThread(NtCurrentThread(), NtCurrentThread(), &Qos);
+    TEST_CHECK(Status == STATUS_BAD_IMPERSONATION_LEVEL);
+
+    Status = STATUS_SUCCESS;
+out:
+    if (ThreadToken != NULL) {
+	NtClose(ThreadToken);
+    }
+    return Status;
+}
