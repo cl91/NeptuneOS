@@ -1631,6 +1631,11 @@ NTAPI HANDLE RtlCreateHeap(ULONG Flags,
 {
     PHEAP Heap = NULL;
     ULONG HeapSegmentFlags = 0;
+    RTL_HEAP_PARAMETERS DummyParameters = {};
+
+    if (Parameters == NULL) {
+	Parameters = &DummyParameters;
+    }
 
     /* Check whether we want a page heap */
     if (RtlpPageHeapEnabled && (Addr != NULL) && (Lock != NULL)) {
@@ -1641,7 +1646,7 @@ NTAPI HANDLE RtlCreateHeap(ULONG Flags,
 
 	/* Reset a special Parameters == -1 hack */
 	if ((ULONG_PTR)Parameters == (ULONG_PTR)-1) {
-	    Parameters = NULL;
+	    Parameters = &DummyParameters;
 	} else {
 	    DPRINT1("Enabling page heap failed\n");
 	}
