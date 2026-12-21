@@ -406,8 +406,26 @@ static NTSTATUS SmBuildSubsystemCommandLine(IN PCWSTR Arguments, IN ULONG Sessio
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS SmCreateSubsystemEnvironment(OUT PWSTR *pEnvironment)
+{
+    PWSTR Environment = NULL;
+    RET_ERR(RtlCreateEnvironment(FALSE, &Environment));
+
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"SystemRoot");
+    UNICODE_STRING Value;
+    RtlInitUnicodeString(&Value, SharedUserData->NtSystemRoot);
+    NTSTATUS Status = RtlSetEnvironmentVariable(&Environment, &Name, &Value);
+    if (!NT_SUCCESS(Status)) {
+	RtlDestroyEnvironment(Environment);
+	return Status;
+    }
+
+    *pEnvironment = Environment;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS SmLaunchSubsystem(IN PCUNICODE_STRING Name, IN PCWSTR CommandTemplate,
-				  IN ULONG SessionId)
+				  IN ULONG SessionId, IN PWSTR Environment)
 {
     SmPrint("Starting %wZ subsystem... ", Name);
 
@@ -438,7 +456,8 @@ static NTSTATUS SmLaunchSubsystem(IN PCUNICODE_STRING Name, IN PCWSTR CommandTem
     }
     DbgTrace("Launching subsystem %wZ: %wZ\n", &NtImage, &CommandLine);
     Status = RtlCreateProcessParameters(&ProcessParameters, &NtImage, NULL, NULL,
-					&CommandLine, NULL, NULL, NULL, NULL, NULL);
+					&CommandLine, Environment, NULL, NULL, NULL,
+					NULL);
     if (!NT_SUCCESS(Status)) {
 	goto out;
     }
@@ -502,6 +521,14 @@ NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
 	return Status;
     }
 
+    PWSTR Environment = NULL;
+    Status = SmCreateSubsystemEnvironment(&Environment);
+    if (!NT_SUCCESS(Status)) {
+	SmFreePool(RequiredList);
+	NtClose(Key);
+	return Status;
+    }
+
     PWSTR Cursor = RequiredList;
     PWSTR End = RequiredList + RequiredChars;
     while (Cursor < End && *Cursor) {
@@ -525,7 +552,7 @@ NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
 		    &Name, Status);
 	    break;
 	}
-	Status = SmLaunchSubsystem(&Name, Command, SessionId);
+	Status = SmLaunchSubsystem(&Name, Command, SessionId, Environment);
 	SmFreePool(Command);
 	if (!NT_SUCCESS(Status)) {
 	    break;
@@ -533,6 +560,7 @@ NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
 	Cursor = NameEnd + 1;
     }
 
+    RtlDestroyEnvironment(Environment);
     SmFreePool(RequiredList);
     NtClose(Key);
     return Status;
