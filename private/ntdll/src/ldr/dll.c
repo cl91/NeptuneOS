@@ -517,8 +517,14 @@ static NTSTATUS LdrpResolveDllName(IN PCSTR ImportName,
 	goto done;
     }
 
-    /* For NULL DllPath we get the search path from the process parameters. */
-    RtlInitUnicodeString(&PathString, DllPath ? DllPath : LdrpDefaultPath.Buffer);
+    /* For NULL DllPath we get the current search path from the process parameters.
+     * If PEB does not provide a search path, then use the NTDLL default. */
+    PWSTR ProcessDllPath = LdrpDefaultPath.Buffer;
+    PPEB Peb = NtCurrentPeb();
+    if (Peb->ProcessParameters && Peb->ProcessParameters->DllPath.Buffer) {
+	ProcessDllPath = Peb->ProcessParameters->DllPath.Buffer;
+    }
+    RtlInitUnicodeString(&PathString, DllPath ? DllPath : ProcessDllPath);
     if (!PathString.Buffer) {
 	/* An empty list intentionally makes relative module names fail. */
 	RtlInitUnicodeString(&PathString, L"");
@@ -582,8 +588,10 @@ NTSTATUS LdrpLoadImportModule(IN OPTIONAL PCWSTR DllPath,
     PPEB Peb = RtlGetCurrentPeb();
 
     DPRINT("LdrpLoadImportModule('%ws' '%s' %p %p)\n",
-	   DllPath ? DllPath : LdrpDefaultPath.Buffer, ImportName,
-	   DataTableEntry, Existing);
+	   DllPath ? DllPath : (
+	       (Peb->ProcessParameters && Peb->ProcessParameters->DllPath.Buffer) ?
+	       Peb->ProcessParameters->DllPath.Buffer : LdrpDefaultPath.Buffer),
+	   ImportName, DataTableEntry, Existing);
 
     IF_ERR_GOTO(done, Status,
 		LdrpGetImportBaseNameUtf8(ImportName, &BaseDllNameA));
