@@ -425,8 +425,10 @@ static NTSTATUS SmCreateSubsystemEnvironment(OUT PWSTR *pEnvironment)
 }
 
 static NTSTATUS SmLaunchSubsystem(IN PCUNICODE_STRING Name, IN PCWSTR CommandTemplate,
-				  IN ULONG SessionId, IN PWSTR Environment)
+				  IN ULONG SessionId, IN PWSTR Environment,
+				  OUT PHANDLE ProcessHandle)
 {
+    *ProcessHandle = NULL;
     SmPrint("Starting %wZ subsystem... ", Name);
 
     PWSTR Expanded = NULL;
@@ -474,7 +476,11 @@ static NTSTATUS SmLaunchSubsystem(IN PCUNICODE_STRING Name, IN PCWSTR CommandTem
 	NtTerminateProcess(ProcessInfo.ProcessHandle, Status);
     }
     NtClose(ProcessInfo.ThreadHandle);
-    NtClose(ProcessInfo.ProcessHandle);
+    if (NT_SUCCESS(Status)) {
+	*ProcessHandle = ProcessInfo.ProcessHandle;
+    } else {
+	NtClose(ProcessInfo.ProcessHandle);
+    }
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -528,8 +534,9 @@ static NTSTATUS SmCreateSessionObjectDirectory(IN ULONG SessionId)
     return Status;
 }
 
-NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
+NTSTATUS SmLoadSubsystems(IN ULONG SessionId, OUT PHANDLE ProcessHandle)
 {
+    *ProcessHandle = NULL;
     RET_ERR(SmCreateSessionObjectDirectory(SessionId));
 
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(SUBSYSTEM_KEY_PATH_W);
@@ -588,10 +595,17 @@ NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
 		    &Name, Status);
 	    break;
 	}
-	Status = SmLaunchSubsystem(&Name, Command, SessionId, Environment);
+	HANDLE LaunchedProcess = NULL;
+	Status = SmLaunchSubsystem(&Name, Command, SessionId, Environment,
+				   &LaunchedProcess);
 	SmFreePool(Command);
 	if (!NT_SUCCESS(Status)) {
 	    break;
+	}
+	if (*ProcessHandle) {
+	    NtClose(LaunchedProcess);
+	} else {
+	    *ProcessHandle = LaunchedProcess;
 	}
 	Cursor = NameEnd + 1;
     }
@@ -599,5 +613,9 @@ NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
     RtlDestroyEnvironment(Environment);
     SmFreePool(RequiredList);
     NtClose(Key);
+    if (!NT_SUCCESS(Status) && *ProcessHandle) {
+	NtClose(*ProcessHandle);
+	*ProcessHandle = NULL;
+    }
     return Status;
 }

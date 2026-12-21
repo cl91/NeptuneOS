@@ -427,17 +427,45 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     Status = SmReinitHardware();
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to reinitialize hardware. Error = 0x%x\n", Status);
+	goto ntcmd;
     }
 
     Status = SmInitSystemConfig();
     if (!NT_SUCCESS(Status)) {
 	SmPrint("Failed to initialize system configuration. Error = 0x%x\n", Status);
-    } else {
-	Status = SmLoadSubsystems(0);
-	if (!NT_SUCCESS(Status)) {
-	    SmPrint("Failed to load subsystems. Error = 0x%x\n", Status);
-	}
+	goto ntcmd;
     }
+
+    HANDLE SubsystemProcess = NULL;
+    Status = SmLoadSubsystems(0, &SubsystemProcess);
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Failed to load subsystems. Error = 0x%x\n", Status);
+	goto ntcmd;
+    }
+
+    Status = NtWaitForSingleObject(SubsystemProcess, FALSE, NULL);
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Failed to wait for subsystem process termination. Error = 0x%x\n", Status);
+	goto ntcmd;
+    }
+
+    PROCESS_BASIC_INFORMATION BasicInfo;
+    ULONG ReturnLength;
+    Status = NtQueryInformationProcess(SubsystemProcess,
+				       ProcessBasicInformation,
+				       &BasicInfo,
+				       sizeof(BasicInfo),
+				       &ReturnLength);
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Subsystem process terminated, but failed to query exit "
+		"status (status 0x%08x).\n",
+		Status);
+    } else {
+	SmPrint("Subsystem process terminated with exit status 0x%08x.\n",
+		BasicInfo.ExitStatus);
+    }
+    NtClose(SubsystemProcess);
+    goto ntcmd;
 
 ntcmd:
     SmPrint("\n");

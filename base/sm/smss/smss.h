@@ -95,4 +95,4 @@ NTSTATUS SmMapFile(IN PCWSTR Path, OUT PCSTR *pData, OUT PULONG pSize);
 
 /* subsys.c */
 NTSTATUS SmInitSystemConfig(VOID);
-NTSTATUS SmLoadSubsystems(IN ULONG SessionId);
+NTSTATUS SmLoadSubsystems(IN ULONG SessionId, OUT PHANDLE ProcessHandle);
