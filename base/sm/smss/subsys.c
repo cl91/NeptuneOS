@@ -494,8 +494,44 @@ out:
     return Status;
 }
 
+static NTSTATUS SmCreateSessionObjectDirectory(IN ULONG SessionId)
+{
+    UNICODE_STRING SessionsName = RTL_CONSTANT_STRING(L"\\Sessions");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    InitializeObjectAttributes(&ObjectAttributes, &SessionsName,
+			       OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+
+    HANDLE SessionsHandle = NULL;
+    RET_ERR(NtCreateDirectoryObject(&SessionsHandle, DIRECTORY_ALL_ACCESS,
+				    &ObjectAttributes));
+
+    WCHAR SessionNameBuffer[16];
+    INT SessionNameLength = _snwprintf(SessionNameBuffer, ARRAYSIZE(SessionNameBuffer),
+				       L"%lu", SessionId);
+    if (SessionNameLength < 0 || SessionNameLength >= ARRAYSIZE(SessionNameBuffer)) {
+	NtClose(SessionsHandle);
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    UNICODE_STRING SessionName;
+    RtlInitUnicodeString(&SessionName, SessionNameBuffer);
+    InitializeObjectAttributes(&ObjectAttributes, &SessionName,
+			       OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, SessionsHandle,
+			       NULL);
+    HANDLE SessionHandle = NULL;
+    NTSTATUS Status = NtCreateDirectoryObject(&SessionHandle, DIRECTORY_ALL_ACCESS,
+					      &ObjectAttributes);
+    if (SessionHandle) {
+	NtClose(SessionHandle);
+    }
+    NtClose(SessionsHandle);
+    return Status;
+}
+
 NTSTATUS SmLoadSubsystems(IN ULONG SessionId)
 {
+    RET_ERR(SmCreateSessionObjectDirectory(SessionId));
+
     UNICODE_STRING KeyName = RTL_CONSTANT_STRING(SUBSYSTEM_KEY_PATH_W);
     OBJECT_ATTRIBUTES ObjectAttributes;
     InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL,
