@@ -377,7 +377,7 @@ single:
 					 (POBJECT *)&DriverObjDir);
 	if (!NT_SUCCESS(Status)) {
 	    Status = ObCreateDirectoryEx(Locals->DriverObjectDirectory,
-					 Locals->DriverName,
+					 Locals->DriverName, 0,
 					 &DriverObjDir);
 	    if (Status == STATUS_OBJECT_NAME_COLLISION) {
 		Status = ObReferenceObjectByName(Locals->DriverName,
@@ -485,7 +485,7 @@ check:
 		     sizeof(Locals->DriverInstanceIdString), "%d",
 		     Locals->DriverInstanceId);
 	    Status = ObCreateDirectoryEx(Locals->DriverObjectDirectory,
-					 Locals->DriverInstanceIdString,
+					 Locals->DriverInstanceIdString, 0,
 					 &Locals->PlaceholderObject);
 	    if (NT_SUCCESS(Status)) {
 		break;

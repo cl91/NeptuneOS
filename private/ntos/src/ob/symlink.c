@@ -141,7 +141,8 @@ NTSTATUS NtCreateSymbolicLinkObject(IN ASYNC_STATE AsyncState,
     IF_ERR_GOTO(out, Status,
 		ObCreateSymbolicLink(LinkTarget, NULL, &Symlink));
     IF_ERR_GOTO(out, Status, ObInsertObject(RootDirectory, Symlink,
-					    ObjectAttributes.ObjectNameBuffer, 0));
+					    ObjectAttributes.ObjectNameBuffer,
+					    ObjectAttributes.Attributes & OBJ_CASE_INSENSITIVE));
     /* Note here ObCreateHandle increases the refcount to two (ObInsertObject does
      * NOT increase refcount of the object), making the object permanent as per
      * NT API semantics. */

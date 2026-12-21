@@ -534,6 +534,7 @@ NTSTATUS ObInsertObject(IN OPTIONAL POBJECT DirectoryObject,
 /* dirobj.c */
 NTSTATUS ObCreateDirectoryEx(IN OPTIONAL POBJECT Parent,
 			     IN PCSTR DirectoryPath,
+			     IN ULONG Flags,
                              OUT OPTIONAL POBJECT_DIRECTORY *DirObj);
 NTSTATUS ObDirectoryObjectInsertPath(IN POBJECT_DIRECTORY Directory,
 				     IN POBJECT Object,
@@ -551,7 +552,7 @@ VOID ObDirectoryObjectVisitObject(IN POBJECT_DIRECTORY DirObj,
 				  IN OPTIONAL PVOID Context);
 FORCEINLINE NTSTATUS ObCreateDirectory(IN PCSTR DirectoryPath)
 {
-    return ObCreateDirectoryEx(NULL, DirectoryPath, NULL);
+    return ObCreateDirectoryEx(NULL, DirectoryPath, 0, NULL);
 }
 
 /* obref.c */

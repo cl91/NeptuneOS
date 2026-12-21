@@ -399,12 +399,13 @@ NTSTATUS ObpInitDirectoryObjectType()
 
 NTSTATUS ObCreateDirectoryEx(IN OPTIONAL POBJECT Parent,
 			     IN PCSTR DirectoryPath,
+			     IN ULONG Flags,
 			     OUT OPTIONAL POBJECT_DIRECTORY *DirObj)
 {
     POBJECT_DIRECTORY Directory = NULL;
     RET_ERR(ObCreateObject(OBJECT_TYPE_DIRECTORY, (POBJECT *)&Directory, NULL));
     assert(Directory != NULL);
-    RET_ERR_EX(ObInsertObject(Parent, Directory, DirectoryPath, 0),
+    RET_ERR_EX(ObInsertObject(Parent, Directory, DirectoryPath, Flags),
 	       ObDereferenceObject(Directory));
     if (DirObj) {
 	*DirObj = Directory;
@@ -462,7 +463,9 @@ NTSTATUS NtCreateDirectoryObject(IN ASYNC_STATE AsyncState,
     POBJECT_DIRECTORY DirObj = NULL;
     IF_ERR_GOTO(out, Status,
 		ObCreateDirectoryEx(RootDirectory,
-				    ObjectAttributes.ObjectNameBuffer, &DirObj));
+				    ObjectAttributes.ObjectNameBuffer,
+				    ObjectAttributes.Attributes & OBJ_CASE_INSENSITIVE,
+				    &DirObj));
     assert(DirObj);
     /* Note here ObCreateHandle increases the refcount to two (ObInsertObject does
      * NOT increase refcount of the object), making the object permanent as per
