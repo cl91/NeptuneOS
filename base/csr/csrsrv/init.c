@@ -157,6 +157,7 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
     UNICODE_STRING SharedSectionName = RTL_CONSTANT_STRING(L"SharedSection");
     UNICODE_STRING ObjectDirectoryName = RTL_CONSTANT_STRING(L"ObjectDirectory");
     UNICODE_STRING ServerDllName = RTL_CONSTANT_STRING(L"ServerDll");
+    UNICODE_STRING SearchPathName = RTL_CONSTANT_STRING(L"SearchPath");
     BOOLEAN InQuotes;
     WCHAR Character;
 
@@ -342,6 +343,21 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 	    snprintf(CsrSrv->ServerDllEntryPoints[DllIndex],
 		     sizeof(CsrSrv->ServerDllEntryPoints[DllIndex]),
 		     "%wZ", &DllEntryPointString);
+	} else if (RtlEqualUnicodeString(&ParameterNameString, &SearchPathName, TRUE)) {
+	    if (ParameterValueString.Length == 0) {
+		Status = STATUS_INVALID_PARAMETER;
+		goto Cleanup;
+	    }
+	    if (CsrSrv->SearchPath.Buffer) {
+		RtlFreeUnicodeString(&CsrSrv->SearchPath);
+	    }
+	    CsrSrv->SearchPath = (UNICODE_STRING){};
+	    Status = RtlDuplicateUnicodeString(RTL_DUPLICATE_UNICODE_STRING_NULL_TERMINATE,
+					       &ParameterValueString,
+					       &CsrSrv->SearchPath);
+	    if (!NT_SUCCESS(Status)) {
+		goto Cleanup;
+	    }
 	} else {
 	    /* Invalid parameter on the command line */
 	    Status = STATUS_INVALID_PARAMETER;

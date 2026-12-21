@@ -52,6 +52,7 @@ typedef struct _CSR_THREAD_PRIVATE {
 typedef struct _CSR_SERVER {
     ULONG SessionId;
     ULONG DebugFlags;
+    UNICODE_STRING SearchPath;
     WCHAR ObjectDirectoryName[64];
     LOCAL_HANDLE SmApiCommPort;
     HANDLE SbEventHandle; /* Event that the SMSS will signal to send us messages */

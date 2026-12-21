@@ -147,6 +147,46 @@ Cleanup:
     return Status;
 }
 
+static NTSTATUS CsrpAddSearchPathToDllPath(VOID)
+{
+    if (CsrSrv->SearchPath.Length == 0) {
+	return STATUS_SUCCESS;
+    }
+
+    PUNICODE_STRING DllPath = &NtCurrentPeb()->ProcessParameters->DllPath;
+    ULONG DllPathChars = DllPath->Length / sizeof(WCHAR);
+    ULONG SearchPathChars = CsrSrv->SearchPath.Length / sizeof(WCHAR);
+    BOOLEAN NeedSeparator = DllPathChars != 0 &&
+			    DllPath->Buffer[DllPathChars - 1] != L';';
+    ULONG TotalChars = DllPathChars + SearchPathChars + (NeedSeparator ? 1 : 0);
+    if (TotalChars < DllPathChars || TotalChars >= UNICODE_STRING_MAX_CHARS) {
+	return STATUS_NAME_TOO_LONG;
+    }
+
+    ULONG BufferSize = (TotalChars + 1) * sizeof(WCHAR);
+    PWSTR Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufferSize);
+    if (!Buffer) {
+	return STATUS_NO_MEMORY;
+    }
+
+    UNICODE_STRING NewDllPath;
+    RtlInitEmptyUnicodeString(&NewDllPath, Buffer, (USHORT)BufferSize);
+    NTSTATUS Status = RtlAppendUnicodeStringToString(&NewDllPath, DllPath);
+    if (NT_SUCCESS(Status) && NeedSeparator) {
+	Status = RtlAppendUnicodeToString(&NewDllPath, L";");
+    }
+    if (NT_SUCCESS(Status)) {
+	Status = RtlAppendUnicodeStringToString(&NewDllPath, &CsrSrv->SearchPath);
+    }
+    if (!NT_SUCCESS(Status)) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+	return Status;
+    }
+
+    *DllPath = NewDllPath;
+    return STATUS_SUCCESS;
+}
+
 /*++
  * @name CsrpLoadServerDlls
  *
@@ -159,9 +199,13 @@ Cleanup:
  *--*/
 NTSTATUS CsrpLoadServerDlls(VOID)
 {
+    NTSTATUS Status = CsrpAddSearchPathToDllPath();
+    if (!NT_SUCCESS(Status))
+	return Status;
+
     /* Load us first */
     UNICODE_STRING CsrSrvName = RTL_CONSTANT_STRING(L"CSRSRV");
-    NTSTATUS Status = CsrpLoadServerDll(&CsrSrvName, NULL, CSRSRV_SERVERDLL_INDEX);
+    Status = CsrpLoadServerDll(&CsrSrvName, NULL, CSRSRV_SERVERDLL_INDEX);
     if (!NT_SUCCESS(Status))
 	return Status;
 
