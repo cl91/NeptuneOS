@@ -281,6 +281,7 @@ NTSTATUS PsTerminateProcess(IN ASYNC_STATE State,
     }
     DbgTrace("Terminating process %p (%s) with status 0x%08x\n",
 	     Process, KEDBG_PROCESS_TO_FILENAME(Process), ExitStatus);
+    Process->ExitStatus = ExitStatus;
     Process->Terminated = TRUE;
 
     /* Make sure the calling thread is not deleted prematurely. */
