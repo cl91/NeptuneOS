@@ -148,8 +148,8 @@ NTSTATUS FatCloseFile(PDEVICE_EXTENSION DeviceExt, PFILE_OBJECT FileObject)
 	    }
 	}
 
-	FatReleaseFcb(DeviceExt, Fcb);
 	Fcb->Flags |= FCB_CLOSED;
+	FatReleaseFcb(DeviceExt, Fcb);
 
     }
 
