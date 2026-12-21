@@ -1914,7 +1914,83 @@ NTSTATUS NtQueryVirtualMemory(IN ASYNC_STATE State,
                               IN SIZE_T MemoryInformationLength,
                               OUT OPTIONAL PSIZE_T ReturnLength)
 {
-    UNIMPLEMENTED;
+    if (MemoryInformationClass != MemoryBasicInformation ||
+	MemoryInformationBuffer == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    if (MemoryInformationLength < sizeof(MEMORY_BASIC_INFORMATION)) {
+	if (ReturnLength) {
+	    *ReturnLength = sizeof(MEMORY_BASIC_INFORMATION);
+	}
+	return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    PTHREAD Thread = State.AsyncContext->Thread;
+    assert(Thread != NULL);
+    PPROCESS Process = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_QUERY_INFORMATION, OBJECT_TYPE_PROCESS,
+				      (POBJECT *)&Process, NULL));
+    assert(Process != NULL);
+
+    PMEMORY_BASIC_INFORMATION Info = MemoryInformationBuffer;
+    RtlZeroMemory(Info, sizeof(*Info));
+    MWORD VirtualAddress = (MWORD)BaseAddress;
+    if (VirtualAddress > HIGHEST_USER_ADDRESS) {
+	ObDereferenceObject(Process);
+	return STATUS_INVALID_PARAMETER_2;
+    }
+    VirtualAddress = PAGE_ALIGN(VirtualAddress);
+    Info->BaseAddress = (PVOID)VirtualAddress;
+
+    PMMVAD Vad = MiVSpaceFindVadNode(&Process->VSpace, VirtualAddress);
+    if (Vad == NULL) {
+	Info->RegionSize = PAGE_SIZE;
+	Info->State = MEM_FREE;
+	Info->Protect = PAGE_NOACCESS;
+    } else {
+	Info->AllocationBase = (PVOID)Vad->AvlNode.Key;
+	Info->RegionSize = Vad->AvlNode.Key + Vad->WindowSize - VirtualAddress;
+
+	/* Section views without SEC_RESERVE are logically committed even if
+	 * their pages have not been faulted in yet. */
+	if ((Vad->Flags.FileMap && Vad->Section &&
+	     !(Vad->Section->Attributes & SEC_RESERVE)) ||
+	    Vad->Flags.ImageMap || Vad->Flags.PhysicalMapping) {
+	    Info->State = MEM_COMMIT;
+	} else if (MmQueryPageEx(&Process->VSpace, VirtualAddress, FALSE) != NULL) {
+	    Info->State = MEM_COMMIT;
+	} else {
+	    Info->State = MEM_RESERVE;
+	}
+
+	ULONG Protect = PAGE_NOACCESS;
+	if (!Vad->Flags.NoAccess) {
+	    if (Vad->Flags.ReadOnly) {
+		Protect = PAGE_READONLY;
+	    } else if (Vad->Section) {
+		Protect = Vad->Section->PageProtection;
+	    } else {
+		Protect = PAGE_READWRITE;
+	    }
+	}
+	Info->AllocationProtect = Protect;
+	Info->Protect = Protect;
+
+	if (Vad->Flags.ImageMap) {
+	    Info->Type = MEM_IMAGE;
+	} else if (Vad->Flags.FileMap || Vad->Flags.PhysicalMapping) {
+	    Info->Type = MEM_MAPPED;
+	} else if (Vad->Flags.OwnedMemory || Vad->Flags.MirroredMemory) {
+	    Info->Type = MEM_PRIVATE;
+	}
+    }
+
+    if (ReturnLength) {
+	*ReturnLength = sizeof(*Info);
+    }
+    ObDereferenceObject(Process);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS NtProtectVirtualMemory(IN ASYNC_STATE State,
