@@ -217,7 +217,7 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 	} else {
 	    ParameterValue = NULL;
 	}
-	DPRINT("Name=%ls, Value=%ls\n", ParameterName,
+	DPRINT("Name=%ws, Value=%ws\n", ParameterName,
 	       ParameterValue ? ParameterValue : L"(null)");
 
 	if (!ParameterValue) {
@@ -301,7 +301,7 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 
 	    /* Did we find something to load? */
 	    if (!*ServerString) {
-		DPRINT1("CSRSS: *** Invalid syntax for ServerDll=%ls (Status == %X)\n",
+		DPRINT1("CSRSS: *** Invalid syntax for ServerDll=%ws (Status == %X)\n",
 			ParameterValue, Status);
 		goto Cleanup;
 	    }
