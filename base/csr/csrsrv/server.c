@@ -98,7 +98,7 @@ static NTSTATUS CsrpLoadServerDll(IN PCUNICODE_STRING DllName,
     ANSI_STRING EntryPointString = { 0 };
     if (hServerDll) {
 	RtlInitAnsiString(&EntryPointString,
-			  EntryPoint ? EntryPoint : "ServerDllInitialization");
+			  EntryPoint && *EntryPoint ? EntryPoint : "ServerDllInitialization");
 	Status = LdrGetProcedureAddress(hServerDll, &EntryPointString, 0,
 					(PVOID)&ServerDllInitProcedure);
     } else {
