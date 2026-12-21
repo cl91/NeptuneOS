@@ -660,6 +660,11 @@ NTSTATUS NtQueryInformationProcess(IN ASYNC_STATE State,
 	*(PULONG) Info = Process->Cookie;
 	break;
 
+    case ProcessLUIDDeviceMapsEnabled:
+	/* LUID device maps are not enabled yet. */
+	*(PULONG)Info = FALSE;
+	break;
+
 #if 0
     case ProcessImageInformation:
 	MmGetImageInformation((PSECTION_IMAGE_INFORMATION)ProcessInformation);
@@ -678,11 +683,6 @@ NTSTATUS NtQueryInformationProcess(IN ASYNC_STATE State,
 		ProcessInformationClass);
 	UNIMPLEMENTED_ROUTINE;
 	Status = STATUS_NOT_IMPLEMENTED;
-	break;
-
-    case ProcessLUIDDeviceMapsEnabled:
-	/* Query Ob */
-	*(PULONG) ProcessInformation = ObIsLUIDDeviceMapsEnabled();
 	break;
 
     case ProcessWx86Information:
