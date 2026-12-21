@@ -937,6 +937,8 @@ NTSTATUS MmMapViewOfSection(IN PVIRT_ADDR_SPACE VSpace,
 			    IN SECTION_INHERIT InheritDisposition,
 			    IN ULONG ReserveFlags,
 			    IN ULONG AccessProtection);
+NTSTATUS MmUnmapViewOfSection(IN PVIRT_ADDR_SPACE VSpace,
+			      IN PVOID BaseAddress);
 
 /* vaddr.c */
 NTSTATUS MmCreateVSpace(IN PVIRT_ADDR_SPACE Self);

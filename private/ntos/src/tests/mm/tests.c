@@ -1,5 +1,7 @@
 #include "../tests.h"
 
+extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
+
 VOID MmRunAvlTreeTests();
 VOID MmRunUntypedTests();
 
@@ -134,9 +136,50 @@ NTSTATUS MmRunPagingTests()
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS TestMmCommitReservedPageFileView(VOID)
+{
+    PSECTION Section = NULL;
+    NTSTATUS Status = MmCreateSection(NULL, 2 * PAGE_SIZE, PAGE_READWRITE, SEC_RESERVE,
+				      &Section);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmCreateSection failed: 0x%x\n", Status);
+	return Status;
+    }
+    assert(Section);
+
+    MWORD BaseAddress = 0;
+    MWORD ViewSize = 2 * PAGE_SIZE;
+    Status = MmMapViewOfSection(&MiNtosVaddrSpace, Section, &BaseAddress, NULL, &ViewSize,
+				0, 0, ViewUnmap, 0, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmMapViewOfSection failed: 0x%x\n", Status);
+	goto out;
+    }
+
+    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmCommitVirtualMemoryEx failed: 0x%x\n", Status);
+	goto out;
+    }
+
+    volatile UCHAR *View = (volatile UCHAR *)BaseAddress;
+    assert(View[0] == 0);
+    assert(View[ViewSize - 1] == 0);
+    View[0] = 0x5a;
+    assert(View[0] == 0x5a);
+
+out:
+    if (BaseAddress) {
+	MmUnmapViewOfSection(&MiNtosVaddrSpace, (PVOID)BaseAddress);
+    }
+    ObDereferenceObject(Section);
+    return Status;
+}
+
 VOID MmRunTests()
 {
 //    MmRunAvlTreeTests();
 //    MmRunUntypedTests();
+    BUGCHECK_IF_ERR(TestMmCommitReservedPageFileView());
     BUGCHECK_IF_ERR(MmRunPagingTests());
 }

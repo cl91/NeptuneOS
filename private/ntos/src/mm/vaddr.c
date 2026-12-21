@@ -613,6 +613,16 @@ static NTSTATUS MiMapFileVad(IN PMMVAD Vad,
     return STATUS_SUCCESS;
 }
 
+static VOID MiPageFilePinDataCallback(IN PIO_FILE_CONTROL_BLOCK Fcb,
+				      IN ULONG64 FileOffset,
+				      IN ULONG64 Length,
+				      IN NTSTATUS Status,
+				      IN OUT PVOID Context)
+{
+    PNTSTATUS pStatus = Context;
+    *pStatus = Status;
+}
+
 FORCEINLINE PAGING_ATTRIBUTES MiGetPagingAttributesFromCacheType(MEMORY_CACHING_TYPE CacheType)
 {
     PAGING_ATTRIBUTES Attributes = MM_ATTRIBUTES_DEFAULT;
@@ -677,6 +687,18 @@ NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 	if (StartAddr + WindowSize > Vad->AvlNode.Key + Vad->WindowSize) {
 	    return STATUS_INVALID_PARAMETER;
 	}
+	/* Pagefile sections are backed by deviceless files, so CcPinDataEx populates
+	 * the requested range with zeroed pages and invokes the callback synchronously. */
+	PDATA_SECTION_OBJECT DataSection = Section->DataSectionObject;
+	assert(DataSection);
+	PIO_FILE_CONTROL_BLOCK Fcb = DataSection->Fcb;
+	assert(Fcb);
+	assert(!Fcb->Vcb);
+	ULONG64 FileOffset = StartAddr - Vad->AvlNode.Key + Vad->DataSectionView.SectionOffset;
+	NTSTATUS PinStatus = STATUS_NTOS_BUG;
+	CcPinDataEx(Fcb, FileOffset, WindowSize, FALSE,
+		    MiPageFilePinDataCallback, &PinStatus);
+	RET_ERR(PinStatus);
 	return MiMapFileVad(Vad, StartAddr, WindowSize);
     }
 
