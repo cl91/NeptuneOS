@@ -108,5 +108,29 @@ NTSTATUS NtSetInformationObject(IN ASYNC_STATE AsyncState,
 				IN OBJECT_INFORMATION_CLASS ObjectInformationClass,
 				IN PVOID ObjectInformation, IN ULONG Length)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+
+    if (ObjectInformationClass >= MaxObjectInfoClass) {
+	return STATUS_INVALID_INFO_CLASS;
+    }
+
+    POBJECT Object = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, ObjectHandle, 0, OBJECT_TYPE_ANY,
+				      &Object, NULL));
+
+    NTSTATUS Status;
+    switch (ObjectInformationClass) {
+    case ObjectSessionInformation:
+	/* The object manager does not yet track per-object session IDs. */
+	Status = Length == 0 ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;
+	break;
+
+    default:
+	Status = STATUS_NOT_SUPPORTED;
+	break;
+    }
+
+    ObDereferenceObject(Object);
+    return Status;
 }
