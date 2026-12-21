@@ -825,29 +825,30 @@ NTAPI VOID BaseInitializeStaticServerData(IN PCSR_SERVER_DLL LoadedServerDll)
 	    NtClose(SymHandle);
     }
 
-    /* Create this session's DOS Devices directory. */
-    Status = GetpDosDevicesProtection(&DosDevicesSd);
-    ASSERT(NT_SUCCESS(Status));
+    /* Set up this session's DOS Devices object. */
     _swprintf(DosDevicesBuffer, SM_SESSIONS_OBJDIR L"\\%lu\\DosDevices", SessionId);
     RtlInitUnicodeString(&DosDevicesString, DosDevicesBuffer);
-    InitializeObjectAttributes(&ObjectAttributes, &DosDevicesString,
-			       OBJ_OPENIF | OBJ_CASE_INSENSITIVE, NULL, &DosDevicesSd);
-    Status = NtCreateDirectoryObject(&BaseSrvDosDevicesDirectory, DIRECTORY_ALL_ACCESS,
-				     &ObjectAttributes);
-    ASSERT(NT_SUCCESS(Status));
 
     if (SessionId == 0) {
+	/* Session zero shares the global DOS Devices namespace. */
 	RtlInitUnicodeString(&SymlinkName, L"\\DosDevices");
-	InitializeObjectAttributes(&ObjectAttributes, &SymlinkName,
-				   OBJ_OPENIF | OBJ_CASE_INSENSITIVE, NULL,
-				   &DosDevicesSd);
+	InitializeObjectAttributes(&ObjectAttributes, &DosDevicesString,
+				   OBJ_PERMANENT | OBJ_CASE_INSENSITIVE, NULL, NULL);
 	Status = NtCreateSymbolicLinkObject(&SymHandle, SYMBOLIC_LINK_ALL_ACCESS,
-					    &ObjectAttributes, &DosDevicesString);
+					    &ObjectAttributes, &SymlinkName);
 	ASSERT(NT_SUCCESS(Status));
 	if (NT_SUCCESS(Status))
 	    NtClose(SymHandle);
+    } else {
+	Status = GetpDosDevicesProtection(&DosDevicesSd);
+	ASSERT(NT_SUCCESS(Status));
+	InitializeObjectAttributes(&ObjectAttributes, &DosDevicesString,
+				   OBJ_CASE_INSENSITIVE, NULL, &DosDevicesSd);
+	Status = NtCreateDirectoryObject(&BaseSrvDosDevicesDirectory, DIRECTORY_ALL_ACCESS,
+					 &ObjectAttributes);
+	ASSERT(NT_SUCCESS(Status));
+	CsrpFreeDosDevicesProtection(&DosDevicesSd);
     }
-    CsrpFreeDosDevicesProtection(&DosDevicesSd);
 
     /* Check if LUID device maps are enabled */
     Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessLUIDDeviceMapsEnabled,
