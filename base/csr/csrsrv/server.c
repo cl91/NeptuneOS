@@ -211,6 +211,9 @@ NTSTATUS CsrpLoadServerDlls(VOID)
 
     /* Load all other server dlls */
     for (ULONG i = CSRSRV_SERVERDLL_INDEX + 1; i < CSR_SERVER_DLL_MAX; i++) {
+	if (CsrSrv->ServerDllNames[i][0] == UNICODE_NULL) {
+	    continue;
+	}
 	if (CsrSrv->DebugFlags & 1)
 	    DPRINT1("CSRSS: Loading ServerDll=%ws:%s\n",
 		    CsrSrv->ServerDllNames[i], CsrSrv->ServerDllEntryPoints[i]);
