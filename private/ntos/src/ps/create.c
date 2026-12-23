@@ -1046,7 +1046,45 @@ NTSTATUS NtOpenProcess(IN ASYNC_STATE AsyncState,
 		       IN OB_OBJECT_ATTRIBUTES ObjectAttributes,
 		       IN OPTIONAL PCLIENT_ID ClientId)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+    assert(Thread->Process != NULL);
+    *ProcessHandle = NULL;
+
+    if (ObjectAttributes.ObjectNameBuffer != NULL) {
+	if (ClientId != NULL) {
+	    return STATUS_INVALID_PARAMETER_MIX;
+	}
+	return ObOpenObjectByName(AsyncState, ObjectAttributes,
+				  OBJECT_TYPE_PROCESS, DesiredAccess,
+				  NULL, ProcessHandle);
+    }
+
+    if (ClientId == NULL) {
+	return STATUS_INVALID_PARAMETER_MIX;
+    }
+
+    if (ClientId->UniqueProcess == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    PPROCESS Process = NULL;
+    LoopOverList(Candidate, &PspProcessList, PROCESS, ProcessListEntry) {
+	if ((HANDLE)PsGetProcessId(Candidate) == ClientId->UniqueProcess) {
+	    if (Candidate->Terminated) {
+		return STATUS_PROCESS_IS_TERMINATING;
+	    }
+	    Process = Candidate;
+	    break;
+	}
+    }
+    if (Process == NULL) {
+	return STATUS_INVALID_CID;
+    }
+
+    return ObCreateHandle(Thread->Process, Process, DesiredAccess,
+			  ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			  FALSE, ProcessHandle, NULL);
 }
 
 NTSTATUS NtOpenThread(IN ASYNC_STATE AsyncState,
