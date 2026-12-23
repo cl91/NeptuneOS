@@ -13,6 +13,9 @@
 
 #define MAX_STATIC_CS_DEBUG_OBJECTS 64
 #define RTLP_DEFAULT_CRITICAL_SECTION_SPIN_COUNT 2000
+#define CRITSECT_HAS_DEBUG_INFO(CriticalSection)			\
+    (((CriticalSection)->DebugInfo != NULL) &&				\
+     ((CriticalSection)->DebugInfo != LongToPtr(-1)))
 
 /* Protects the list of critical sections owned by the process */
 static RTL_CRITICAL_SECTION RtlpCriticalSectionLock;
@@ -61,7 +64,7 @@ static NTSTATUS RtlpWaitForCriticalSection(PRTL_CRITICAL_SECTION CriticalSection
     DPRINT("Waiting on Critical Section Event: %p %p\n",
 	   CriticalSection, CriticalSection->LockSemaphore);
 
-    if (CriticalSection->DebugInfo) {
+    if (CRITSECT_HAS_DEBUG_INFO(CriticalSection)) {
 	CriticalSection->DebugInfo->EntryCount++;
     }
 
@@ -77,7 +80,7 @@ static NTSTATUS RtlpWaitForCriticalSection(PRTL_CRITICAL_SECTION CriticalSection
 
     for (;;) {
 	/* Increase the number of times we've had contention */
-	if (CriticalSection->DebugInfo) {
+	if (CRITSECT_HAS_DEBUG_INFO(CriticalSection)) {
 	    CriticalSection->DebugInfo->ContentionCount++;
 	}
 
@@ -258,7 +261,7 @@ NTAPI NTSTATUS RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     /* Protect List */
     RtlEnterCriticalSection(&RtlpCriticalSectionLock);
 
-    if (CriticalSection->DebugInfo) {
+    if (CRITSECT_HAS_DEBUG_INFO(CriticalSection)) {
 	/* Remove it from the list */
 	RemoveEntryList(&CriticalSection->DebugInfo->ProcessLocksList);
 	/* We cannot zero the DebugInfo struct here since we need to
@@ -268,7 +271,7 @@ NTAPI NTSTATUS RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
     /* Unprotect */
     RtlLeaveCriticalSection(&RtlpCriticalSectionLock);
 
-    if (CriticalSection->DebugInfo) {
+    if (CRITSECT_HAS_DEBUG_INFO(CriticalSection)) {
 	/* Free it */
 	RtlpFreeDebugInfo(CriticalSection->DebugInfo);
     }
