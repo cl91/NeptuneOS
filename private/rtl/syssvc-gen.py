@@ -147,19 +147,21 @@ NTSTATUS {{svc.server_name}}({%- if svc.noasync %}IN PTHREAD Thread{% else %}IN 
 SVC_PARAMS_GEN_H_TEMPLATE = """typedef union _SAVED_SERVICE_PARAMETERS {
 {%- for svc in svc_list %}
     struct {
+        struct {
 {%- for param in svc.params %}
-        {{param.server_decl}};
+            {{param.server_decl}};
 {%- endfor %}
-    } {{svc.server_name}}Params;
+        } Params;
 {%- if svc.has_marshaler_state %}
-    struct {
+        struct {
 {%- for param in svc.params %}
 {%- if param.marshaler_state_decl %}
-        {{param.marshaler_state_decl}};
+            {{param.marshaler_state_decl}};
 {%- endif %}
 {%- endfor %}
-    } {{svc.server_name}}MarshalerState;
+        } MarshalerState;
 {%- endif %}
+    } {{svc.server_name}};
 {%- endfor %}
 } SAVED_SERVICE_PARAMETERS, *PSAVED_SERVICE_PARAMETERS;
 """
@@ -251,7 +253,7 @@ static inline NTSTATUS {{handler_func}}(IN ULONG SvcNum,
             AsyncCtx->SvcNum = SvcNum;
             AsyncCtx->WdmSvc = {% if wdmsvc %}TRUE{% else %}FALSE{% endif%};
 {%- for param in svc.params %}
-            AsyncCtx->SavedParams.{{svc.server_name}}Params.{{param.name}} = {{param.name}};
+            AsyncCtx->SavedParams.{{svc.server_name}}.Params.{{param.name}} = {{param.name}};
 {%- endfor %}
         } else {
 {%- endif %}
@@ -298,7 +300,7 @@ static inline NTSTATUS {{resume_func}}(IN PASYNC_CONTEXT AsyncCtx)
 {%- if not svc.noasync %}    case {{svc.enum_tag}}:
     {
 {%- for param in svc.params %}
-        {{param.server_decl}} = AsyncCtx->SavedParams.{{svc.server_name}}Params.{{param.name}};
+        {{param.server_decl}} = AsyncCtx->SavedParams.{{svc.server_name}}.Params.{{param.name}};
 {%- endfor %}
         UNUSED PSAVED_SERVICE_PARAMETERS pSavedParams = &AsyncCtx->SavedParams;
         DbgTrace("Resuming thread %p (async obj id %d). Calling {{svc.server_name}} with saved "
@@ -835,9 +837,9 @@ if (!NT_SUCCESS(Status)) {
         p.marshaler_state_decl = self.format(pp, "BOOLEAN {{p.name}}Mapped")
         p.server_pre_marshaling = self.format(pp, """SERVICE_ARGUMENT {{p.name}}Arg = { .Word = seL4_GetMR({{p.idx}}) };
 {{server_type}} {{p.name}} = NULL;""")
-        p.server_marshaling = self.format(pp, """{%- if server_marshal_func %}pSavedParams->{{svc_name}}MarshalerState.{{p.name}}Mapped = FALSE;
+        p.server_marshaling = self.format(pp, """{%- if server_marshal_func %}pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped = FALSE;
 if ({{p.name}}Arg.Word) {
-    Status = {{server_marshal_func}}(Thread, &pSavedParams->{{svc_name}}MarshalerState.{{p.name}}Mapped, &{{p.name}}, {{p.name}}Arg.Word, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
+    Status = {{server_marshal_func}}(Thread, &pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, &{{p.name}}, {{p.name}}Arg.Word, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
     if (!NT_SUCCESS(Status)) {
         DbgTrace("{{svc_name}}: Unable to marshal parameter at position {{p.idx+1}}. Error status is 0x%x\\n", Status);
         goto ServerPostMarshaling_{{svc_name}};
@@ -853,7 +855,7 @@ if ({{p.name}} == NULL) {
 }
 {%- endif %}""")
         p.server_post_marshaling = self.format(pp, """{%- if server_post_marshal_func %}if ({{p.name}} != NULL) {
-    {{server_post_marshal_func}}(pSavedParams->{{svc_name}}MarshalerState.{{p.name}}Mapped, {{p.name}}, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
+    {{server_post_marshal_func}}(pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, {{p.name}}, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
 }
 {%- endif %}""")
         p.marshaled = True
