@@ -908,7 +908,9 @@ static VOID CiFileRegionMappingCallback(IN PIO_FILE_CONTROL_BLOCK VolumeFcb,
 		MWORD MappedAddress = View->MappedAddress + ViewOffset + MappedLength;
 		ULONG WindowSize = 0;
 		PVOID Buffer = NULL;
-		IF_ERR_GOTO(out, Status, CcMapData(VolumeFcb, VolumeFileOffset + MappedLength,
+		IF_ERR_GOTO(out, Status, CcMapData(VolumeFcb,
+						   VolumeFileOffset + MappedLength +
+						   CurrentOffset - FileOffset,
 						   LengthToMap - MappedLength,
 						   &WindowSize, &Buffer));
 		assert(WindowSize);
