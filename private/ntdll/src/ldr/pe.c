@@ -470,9 +470,19 @@ static NTSTATUS LdrpSnapThunk(IN PVOID ExportBase,
 		goto FailurePath;
 	    }
 
-	    /* Load the forwarder */
+	    /* Load the forwarder DLL. The module name is the portion of the
+	     * forwarder string before the first dot. */
+	    SIZE_T ForwarderDllNameLength = DotPosition - ImportName;
+	    PCHAR ForwarderDllName = RtlAllocateHeap(RtlGetProcessHeap(), 0,
+						     ForwarderDllNameLength + sizeof(CHAR));
+	    if (!ForwarderDllName) {
+		goto FailurePath;
+	    }
+	    RtlCopyMemory(ForwarderDllName, ImportName, ForwarderDllNameLength);
+	    ForwarderDllName[ForwarderDllNameLength] = ANSI_NULL;
 	    PVOID ForwarderHandle;
-	    NTSTATUS Status = LdrpLoadDll(DllPath, ImportName, &ForwarderHandle);
+	    NTSTATUS Status = LdrpLoadDll(DllPath, ForwarderDllName, &ForwarderHandle);
+	    RtlFreeHeap(RtlGetProcessHeap(), 0, ForwarderDllName);
 	    /* If the load failed, use the failure path */
 	    if (!NT_SUCCESS(Status))
 		goto FailurePath;
