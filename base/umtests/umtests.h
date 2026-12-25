@@ -39,5 +39,8 @@ NTSTATUS TestTokenAdjustPrivileges(VOID);
 NTSTATUS TestTokenDuplicate(VOID);
 NTSTATUS TestTokenImpersonateThread(VOID);
 
+/* thread.c */
+NTSTATUS TestThreadTimes(VOID);
+
 /* security.c */
 NTSTATUS TestSecurityObject(VOID);

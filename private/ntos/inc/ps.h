@@ -76,6 +76,7 @@ typedef struct _THREAD {
     PVOID EntryPoint;
     MWORD IpcBufferClientAddr;
     MWORD IpcBufferServerAddr;
+    LARGE_INTEGER CreateTime;	/* System time at which the thread was created */
     NTSTATUS ExitStatus;	/* Exit status of thread */
     THREAD_PRIORITY CurrentPriority;
     NTDLL_THREAD_INIT_INFO InitInfo;

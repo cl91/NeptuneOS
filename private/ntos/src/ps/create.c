@@ -519,6 +519,9 @@ NTSTATUS PspThreadObjectCreateProc(IN POBJECT Object,
     Params[0] = Thread->IpcBufferClientAddr + NT_TIB_OFFSET;
     MmUnmapServerRegion((MWORD)Params);
 
+    /* Record the creation time before making the thread runnable so that it
+     * cannot observe an uninitialized timestamp. */
+    Thread->CreateTime.QuadPart = KeQuerySystemTime().SystemTime;
     if (!Ctx->CreateSuspended) {
 	RET_ERR(PspResumeThread(Thread->TreeNode.Cap));
     }
