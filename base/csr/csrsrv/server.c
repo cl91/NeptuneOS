@@ -330,7 +330,7 @@ NTSTATUS CsrpCreateSharedSection(VOID)
  * @remarks None.
  *
  *--*/
-NTSTATUS CsrpAttachSharedSection(IN PCSR_PROCESS CsrProcess OPTIONAL,
+NTSTATUS CsrpAttachSharedSection(IN OPTIONAL PCSR_PROCESS CsrProcess,
 				 OUT PCSR_API_CONNECTINFO ConnectInfo)
 {
     NTSTATUS Status;
