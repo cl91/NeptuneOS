@@ -233,6 +233,7 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 	    if (!NT_SUCCESS(Status)) {
 		goto Cleanup;
 	    }
+	    NtCurrentPeb()->SessionId = CsrSrv->SessionId;
 	} else if (RtlEqualUnicodeString(&ParameterNameString, &ObjectDirectoryName, TRUE)) {
 	    ULONG NumChars = ParameterValueString.Length / sizeof(WCHAR);
 	    if (NumChars >= sizeof(CsrSrv->ObjectDirectoryName)) {
