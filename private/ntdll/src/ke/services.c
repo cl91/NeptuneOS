@@ -398,6 +398,7 @@ static NTSTATUS IopMarshalObjectInformation(IN PVOID Buffer,
 
     switch (InfoClass) {
     case ObjectNameInformation:
+    case ObjectHandleFlagInformation:
 	DestBuffer = KiAllocateHeap(BufferLength);
 	if (DestBuffer == NULL) {
 	    return STATUS_NO_MEMORY;
@@ -448,6 +449,19 @@ static NTSTATUS IopUnmarshalObjectInformation(IN PVOID ClientBuffer,
 	Data->Name.MaximumLength = *BufferSize - sizeof(OBJECT_NAME_INFORMATION);
 	break;
     }
+
+    case ObjectHandleFlagInformation:
+	if (!NT_SUCCESS(Status)) {
+	    return Status;
+	}
+	if (ClientBufferLength < sizeof(OBJECT_HANDLE_FLAG_INFORMATION)) {
+	    *BufferSize = sizeof(OBJECT_HANDLE_FLAG_INFORMATION);
+	    return STATUS_INFO_LENGTH_MISMATCH;
+	}
+	RtlCopyMemory(ClientBuffer, (PVOID)BufferArg.Word,
+		      sizeof(OBJECT_HANDLE_FLAG_INFORMATION));
+	*BufferSize = sizeof(OBJECT_HANDLE_FLAG_INFORMATION);
+	break;
 
     default:
 	/* Unimplemented object information class */

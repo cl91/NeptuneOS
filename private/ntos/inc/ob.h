@@ -462,6 +462,9 @@ typedef struct _HANDLE_TABLE_ENTRY {
     ULONG HandleAttributes;
     BOOLEAN InvokeClose; /* TRUE if the handle was created as part of an open and
 			  * we should invoke the close routine when closing it. */
+    BOOLEAN ProtectFromClose; /* TRUE if the handle is marked protected, which
+			       * will prevent it from being closed unless the
+			       * process itself is terminating. */
 } HANDLE_TABLE_ENTRY, *PHANDLE_TABLE_ENTRY;
 
 FORCEINLINE ULONG64 ObGetObjectHandleCount(IN POBJECT Object)
@@ -577,6 +580,10 @@ NTSTATUS ObCreateHandle(IN struct _PROCESS *Process,
 			OUT OPTIONAL PHANDLE_TABLE_ENTRY *pEntry);
 VOID ObRemoveHandle(IN PHANDLE_TABLE_ENTRY Entry);
 ULONG ObGetProcessHandleCount(IN struct _PROCESS *Process);
+NTSTATUS ObCloseHandle(IN ASYNC_STATE State,
+		       IN struct _PROCESS *Process,
+		       IN HANDLE Handle,
+		       IN BOOLEAN ProcessTerminating);
 VOID ObRemoveObject(IN POBJECT Object);
 VOID ObDereferenceObject(IN POBJECT Object);
 VOID ObDbgDumpObjectHandles(IN POBJECT Object,

@@ -319,7 +319,7 @@ close:
 	}
 	Locals->HandleToClose = (HANDLE)(ULONG_PTR)Node->Key;
     }
-    AWAIT(Status, NtClose, State, Locals->HandleToClose);
+    AWAIT(Status, ObCloseHandle, State, Process, Locals->HandleToClose, TRUE);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     } else {
