@@ -436,6 +436,13 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
 	goto ntcmd;
     }
 
+    Status = SmApiPortInitialize();
+    if (!NT_SUCCESS(Status)) {
+	SmPrint("Failed to initialize Session Manager API port. Error = 0x%x\n",
+		Status);
+	goto ntcmd;
+    }
+
     HANDLE SubsystemProcess = NULL;
     Status = SmLoadSubsystems(0, &SubsystemProcess);
     if (!NT_SUCCESS(Status)) {
