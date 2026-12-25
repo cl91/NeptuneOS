@@ -782,10 +782,14 @@ NTSTATUS NtQueryInformationThread(IN ASYNC_STATE State,
     RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_QUERY_INFORMATION,
 				      OBJECT_TYPE_THREAD, (POBJECT *)&QueryThread, NULL));
     assert(QueryThread != NULL);
-    ObDereferenceObject(QueryThread);
     /* Check the information class */
     NTSTATUS Status = STATUS_SUCCESS;
     switch (ThreadInformationClass) {
+    case ThreadTimes:
+	RtlZeroMemory(Info, Length);
+	((PKERNEL_USER_TIMES)Info)->CreateTime = QueryThread->CreateTime;
+	break;
+
     case ThreadIsTerminated:
 	*(PULONG)Info = QueryThread->Terminated;
 	break;
@@ -794,6 +798,7 @@ NTSTATUS NtQueryInformationThread(IN ASYNC_STATE State,
 	UNIMPLEMENTED_ROUTINE;
 	Status = STATUS_NOT_IMPLEMENTED;
     }
+    ObDereferenceObject(QueryThread);
 
     if (ReturnLength && Length) {
 	*ReturnLength = Length;
