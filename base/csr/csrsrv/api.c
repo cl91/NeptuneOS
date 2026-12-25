@@ -151,7 +151,7 @@ static VOID CsrpInitializeFiberContext(IN PFIBER Fiber)
 #endif
 }
 
-static NTSTATUS CsrpAllocateFiberForThread(IN PCSR_THREAD CsrThread)
+NTSTATUS CsrpAllocateFiberForThread(IN PCSR_THREAD CsrThread)
 {
     assert(!CsrThread->CsrPrivate);
     PCSR_THREAD_PRIVATE Private = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY,
@@ -172,99 +172,6 @@ static NTSTATUS CsrpAllocateFiberForThread(IN PCSR_THREAD CsrThread)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS CsrpRegisterSessionClient(IN PCLIENT_ID ClientId)
-{
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    PROCESS_SESSION_INFORMATION SessionInfo;
-    KERNEL_USER_TIMES KernelTimes;
-    CLIENT_ID ProcessCid;
-    HANDLE hProcess = NULL, hThread = NULL;
-    PCSR_PROCESS CsrProcess = NULL;
-    PCSR_THREAD CsrThread = NULL;
-    BOOLEAN ProcessLockAcquired = FALSE;
-    NTSTATUS Status;
-
-    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
-    ProcessCid.UniqueProcess = ClientId->UniqueProcess;
-    ProcessCid.UniqueThread = NULL;
-    Status = NtOpenProcess(&hProcess, PROCESS_ALL_ACCESS, &ObjectAttributes, &ProcessCid);
-    if (!NT_SUCCESS(Status))
-	return Status;
-    Status = NtQueryInformationProcess(hProcess, ProcessSessionInformation, &SessionInfo,
-				       sizeof(SessionInfo), NULL);
-    if (!NT_SUCCESS(Status) || SessionInfo.SessionId != NtCurrentPeb()->SessionId)
-	goto Cleanup;
-    Status = NtOpenThread(&hThread, THREAD_ALL_ACCESS, &ObjectAttributes, ClientId);
-    if (!NT_SUCCESS(Status))
-	goto Cleanup;
-    Status = NtQueryInformationThread(hThread, ThreadTimes, &KernelTimes,
-				      sizeof(KernelTimes), NULL);
-    if (!NT_SUCCESS(Status))
-	goto Cleanup;
-    PROCESS_EXCEPTION_PORT ExceptionPort = {
-	.ExceptionPortHandle = CsrSrv->CsrApiCommPort
-    };
-    Status = NtSetInformationProcess(hProcess, ProcessExceptionPort, &ExceptionPort,
-				     sizeof(ExceptionPort));
-    if (!NT_SUCCESS(Status))
-	goto Cleanup;
-
-    CsrpAcquireProcessLock();
-    ProcessLockAcquired = TRUE;
-    if (CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread)) {
-	goto Cleanup;
-    }
-
-    CsrProcess = CsrpAllocateClientProcess();
-    if (!CsrProcess) {
-	goto Cleanup;
-    }
-    CsrThread = CsrpAllocateClientThread(CsrProcess);
-    if (!CsrThread) {
-	goto Cleanup;
-    }
-
-    Status = CsrpAllocateFiberForThread(CsrThread);
-    if (!NT_SUCCESS(Status)) {
-	goto Cleanup;
-    }
-
-    CsrThread->CreateTime = KernelTimes.CreateTime;
-    CsrThread->ClientId = *ClientId;
-    CsrThread->ThreadHandle = hThread;
-    CsrpProtectHandle(hThread);
-    CsrThread->Flags = 0;
-    Status = CsrpInsertClientThread(CsrProcess, CsrThread);
-    if (!NT_SUCCESS(Status)) {
-	CsrpUnProtectHandle(hThread);
-	goto Cleanup;
-    }
-
-    CsrProcess->ClientId = *ClientId;
-    CsrProcess->ProcessGroupId = HandleToUlong(ClientId->UniqueProcess);
-    CsrProcess->ProcessHandle = hProcess;
-    CsrSetBackgroundPriority(CsrProcess);
-
-    CsrpInsertProcess(CsrProcess);
-    CsrpReleaseProcessLock();
-    return STATUS_SUCCESS;
-
-Cleanup:
-    if (CsrProcess) {
-	CsrpDeallocateClientProcess(CsrProcess);
-    }
-    if (CsrThread) {
-	CsrpDeallocateClientThread(CsrThread);
-    }
-    if (ProcessLockAcquired) {
-	CsrpReleaseProcessLock();
-    }
-    if (hThread)
-	NtClose(hThread);
-    if (hProcess)
-	NtClose(hProcess);
-    return Status;
-}
 
 /*++
  * @name CsrpApiHandleConnectionRequest
@@ -296,23 +203,12 @@ static NTSTATUS CsrpApiHandleConnectionRequest(IN PCLIENT_ID ClientId,
     /* Acquire the Process Lock */
     CsrpAcquireProcessLock();
 
-    /* Lookup the CSR Thread object. If not found, register one. */
+    /* Lookup the CSR Thread object. If not found, this means that the thread is
+     * not registered with csrss (usually from the subsystem DLL calling CsrCreateProcess),
+     * so deny the request. */
     PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread);
     if (!CsrThread) {
-	CsrpReleaseProcessLock();
-	Status = CsrpRegisterSessionClient(ClientId);
-	if (!NT_SUCCESS(Status)) {
-	    return Status;
-	}
-	CsrpAcquireProcessLock();
-	CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread);
-	/* In the unlikely event that CsrThread is NULL (meaning we have a bug),
-	 * in the debug build we will assert. In the release build we will simply
-	 * deny the connection request. */
-	assert(CsrThread);
-	if (!CsrThread) {
-	    goto accept;
-	}
+	goto accept;
     }
 
     /* Get the CSR Process object. The process object cannot be NULL.
