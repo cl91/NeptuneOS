@@ -41,6 +41,11 @@ FORCEINLINE NTSTATUS KiUnmarshalPortMessage(IN seL4_MessageInfo_t Msg,
 					    IN ULONG MsgBufferLength,
 					    IN OPTIONAL PPORT_VIEW LocalView)
 {
+    ULONG Label = seL4_MessageInfo_get_label(Msg);
+    if (Label != seL4_NoError) {
+	return Label < seL4_NumErrors ? SEL4_ERROR(Label) : STATUS_INVALID_MESSAGE;
+    }
+
     if (MsgBufferLength < sizeof(PORT_MESSAGE)) {
 	return STATUS_BUFFER_TOO_SMALL;
     }
