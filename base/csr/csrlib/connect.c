@@ -246,13 +246,15 @@ NTAPI NTSTATUS CsrClientCallServer(_Inout_ PCSR_API_MESSAGE ApiMessage,
     NTSTATUS Status;
 
     /* Make sure the length is valid */
-    if (DataLength > (PORT_MAXIMUM_MESSAGE_LENGTH - sizeof(CSR_API_MESSAGE))) {
+    if (DataLength > sizeof(ApiMessage->Data)) {
 	DPRINT1("DataLength too big: %u\n", DataLength);
 	return STATUS_INVALID_PARAMETER;
     }
 
     /* TotalLength = header size + DataLength */
-    ApiMessage->Header.TotalLength = DataLength + sizeof(CSR_API_MESSAGE);
+    ApiMessage->Header.Type = LPC_REQUEST;
+    ApiMessage->Header.TotalLength =
+	DataLength + sizeof(CSR_API_MESSAGE) - sizeof(ApiMessage->Data);
 
     /* Fill out the CSR Header */
     ApiMessage->ApiNumber = ApiNumber;
@@ -293,7 +295,7 @@ NTAPI NTSTATUS CsrClientCallServer(_Inout_ PCSR_API_MESSAGE ApiMessage,
     /* Send the LPC Message */
     Status = NtRequestWaitReceivePort(CsrCommPort, &ApiMessage->Header,
 				      &ApiMessage->Header,
-				      ApiMessage->Header.TotalLength, NULL);
+				      sizeof(CSR_API_MESSAGE), NULL);
 
     /* Check if we got a Capture Buffer */
     if (CaptureBuffer) {
