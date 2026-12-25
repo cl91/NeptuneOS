@@ -64,6 +64,9 @@ VOID IntTranslateKey(IN PKEYBOARD_INPUT_DATA InputData,
 /* main.c */
 NTSTATUS SmPrint(PCSTR Format, ...) __attribute__((format(printf, 1, 2)));
 
+/* api.c */
+NTSTATUS SmApiPortInitialize(VOID);
+
 /* reg.c */
 NTSTATUS SmCreateRegistryKey(IN PCSTR Path,
 			     IN BOOLEAN Volatile,
