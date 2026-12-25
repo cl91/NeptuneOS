@@ -466,6 +466,10 @@ typedef struct _ASYNC_STATE {
 #define ASYNC_RETURN(State, Status)					\
     COMPILE_CHECK_ASYNC_FRAME_SIZE;					\
     assert(!IS_ASYNC_STATUS(Status));					\
+    /* Since the async routine is now done, we clear the current async	\
+     * frame before returning so the async stack can be reused for the	\
+     * next async routine. We check that this is done in debug build	\
+     * (see KiPutAsyncContext). */					\
     memset(_ASYNC_GET_FRAME(State), 0, sizeof(ASYNC_STACK_FRAME));	\
     return Status;
 
@@ -556,11 +560,15 @@ static inline BOOLEAN KiAsyncIsDone(IN NTSTATUS Status)
 /**
  * Yield execution
  */
-#define ASYNC_YIELD(State, CancelOps)		\
-    return _KI_ASYNC_YIELD(State, __LINE__);	\
-    } case __LINE__ | _ASYNC_CANCELED_FLAG: {	\
-	CancelOps;				\
-	return STATUS_ASYNC_CANCELED;		\
+#define ASYNC_YIELD(State, CancelOps)					\
+    return _KI_ASYNC_YIELD(State, __LINE__);				\
+    } case __LINE__ | _ASYNC_CANCELED_FLAG: {				\
+	CancelOps;							\
+	/* Like in the case of ASYNC_RETURN, since canceling an async	\
+	 * routine means it's done (ie. it will never be resumed), we   \
+	 * need to clear the current async frame before returning. */	\
+	memset(_ASYNC_GET_FRAME(State), 0, sizeof(ASYNC_STACK_FRAME));	\
+	return STATUS_ASYNC_CANCELED;					\
     } case __LINE__: {
 
 /* bugcheck.c */
