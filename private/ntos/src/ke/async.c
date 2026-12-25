@@ -322,6 +322,8 @@ VOID KeDeallocateThreadAsyncContexts(IN PTHREAD Thread)
 	/* By the time this routine is called, none of the async contexts should
 	 * be active. */
 	assert(!Thread->AsyncContexts[i]->Thread);
+	KeCancelTimer(&AsyncCtx->WaitTimer);
+	KiRemoveTimer(&AsyncCtx->WaitTimer);
 	if (AsyncCtx->SavedMsgBuf) {
 	    assert(AsyncCtx->SavedMsgBufSize);
 	    ExFreePoolWithTag(AsyncCtx->SavedMsgBuf, NTOS_KE_TAG);
@@ -359,10 +361,9 @@ static VOID KiCancelInactiveAsyncContext(IN PASYNC_CONTEXT AsyncCtx)
 		 AsyncCtx->WdmSvc, Status);
 	assert(FALSE);
     }
-    /* Cancel and remove the wait timer used by KeWaitForSingleObject and
-     * KeWaitForMultipleObjects */
+    /* Cancel any active wait timer. The WaitTimer remains on KiTimerList
+     * until the async context is freed by KeDeallocateThreadAsyncContexts. */
     KeCancelTimer(&AsyncCtx->WaitTimer);
-    KiRemoveTimer(&AsyncCtx->WaitTimer);
     KiPutAsyncContext(AsyncCtx);
 }
 
