@@ -936,6 +936,7 @@ NTSTATUS KiGetAsyncContext(IN PTHREAD Thread,
 		    return STATUS_ASYNC_NO_MEMORY;
 		}
 	    }
+	    KeInitializeTimer(&AsyncCtx->WaitTimer, SynchronizationTimer);
 	    Thread->AsyncContexts[AsyncObjId] = AsyncCtx;
 	    AsyncCtx->SavedMsgBufSize = MsgBufferEnd;
 	    AsyncCtx->SavedMsgBuf = SavedMsgBuf;

@@ -99,6 +99,7 @@ static inline VOID KiDetachAsyncContextWaitBlocks(IN PASYNC_CONTEXT AsyncContext
 	RemoveEntryList(&AsyncContext->TimerWaitBlock.DispatcherLink);
 	AsyncContext->TimerWaitBlock.Dispatcher = NULL;
     }
+    KeCancelTimer(&AsyncContext->WaitTimer);
 }
 
 NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
@@ -133,9 +134,6 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
     if (TimeOut) {
 	KiInitializeWaitBlock(&State.AsyncContext->TimerWaitBlock, State.AsyncContext,
 			      &State.AsyncContext->WaitTimer.Header, WaitAny, NULL);
-	KeSetTimer(&State.AsyncContext->WaitTimer,
-		   (SYSTEM_TIME) { .SystemTime = TimeOut->QuadPart },
-		   NULL, NULL, NULL, 0);
     }
     KiInitializeWaitBlock(&State.AsyncContext->RootWaitBlock, State.AsyncContext,
 			  DispatcherObject, WaitAny,
@@ -145,6 +143,11 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
      * service dispatcher. */
     Thread->Suspended = TRUE;
     Thread->Alertable = Alertable;
+    if (TimeOut) {
+	KeSetTimer(&State.AsyncContext->WaitTimer,
+		   (SYSTEM_TIME) { .SystemTime = TimeOut->QuadPart },
+		   NULL, NULL, NULL, 0);
+    }
     ASYNC_YIELD(State, {
 	    /* If we got here, it means that this async await is being canceled.
 	     * Detach the root wait blocks of the async context. */
@@ -240,9 +243,6 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
     if (TimeOut) {
 	KiInitializeWaitBlock(&State.AsyncContext->RootWaitBlock, State.AsyncContext,
 			      &State.AsyncContext->WaitTimer.Header, WaitAny, NULL);
-	KeSetTimer(&State.AsyncContext->WaitTimer,
-		   (SYSTEM_TIME) { .SystemTime = TimeOut->QuadPart },
-		   NULL, NULL, NULL, 0);
     } else {
 	KiInitializeWaitBlock(&State.AsyncContext->RootWaitBlock, State.AsyncContext,
 			      DispatcherObjects[0], WaitType, NULL);
@@ -258,6 +258,11 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
     /* Mark the thread as suspended and yield to the system service dispatcher. */
     Thread->Suspended = TRUE;
     Thread->Alertable = Alertable;
+    if (TimeOut) {
+	KeSetTimer(&State.AsyncContext->WaitTimer,
+		   (SYSTEM_TIME) { .SystemTime = TimeOut->QuadPart },
+		   NULL, NULL, NULL, 0);
+    }
     ASYNC_YIELD(State, {
 	    CLEAN_UP_WAIT_FOR_MULTIPLE_OBJECTS(State, Locals);
 	});
@@ -297,6 +302,7 @@ NTSTATUS KeAllocateDefaultAsyncContext(IN PTHREAD Thread)
 	Thread->AsyncContexts = NULL;
 	return STATUS_NO_MEMORY;
     }
+    KeInitializeTimer(&AsyncCtx->WaitTimer, SynchronizationTimer);
     Thread->AsyncContexts[0] = AsyncCtx;
     return STATUS_SUCCESS;
 }
