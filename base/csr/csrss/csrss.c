@@ -30,8 +30,9 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
 	NtTerminateProcess(NtCurrentProcess(), Status);
     }
 
-    /* Kill this thread. CSRSRV keeps us going */
-    NtTerminateThread(NtCurrentThread(), Status);
+    /* Start the server event loop. If this loop exists, we terminate the process. */
+    Status = CsrStartServer();
+    NtTerminateProcess(NtCurrentThread(), Status);
 }
 
 /* EOF */
