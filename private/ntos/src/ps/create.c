@@ -1093,7 +1093,60 @@ NTSTATUS NtOpenThread(IN ASYNC_STATE AsyncState,
 		      IN OB_OBJECT_ATTRIBUTES ObjectAttributes,
 		      IN OPTIONAL PCLIENT_ID ClientId)
 {
-    UNIMPLEMENTED;
+    PTHREAD Thread = AsyncState.AsyncContext->Thread;
+    assert(Thread != NULL);
+    assert(Thread->Process != NULL);
+    *ThreadHandle = NULL;
+
+    if (ObjectAttributes.ObjectNameBuffer != NULL) {
+	if (ClientId != NULL) {
+	    return STATUS_INVALID_PARAMETER_MIX;
+	}
+	return ObOpenObjectByName(AsyncState, ObjectAttributes,
+				  OBJECT_TYPE_THREAD, DesiredAccess,
+				  NULL, ThreadHandle);
+    }
+
+    if (ClientId == NULL) {
+	return STATUS_INVALID_PARAMETER_MIX;
+    }
+
+    if (ClientId->UniqueThread == NULL) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    PTHREAD TargetThread = NULL;
+    PPROCESS TargetProcess = NULL;
+    LoopOverList(CandidateProcess, &PspProcessList, PROCESS, ProcessListEntry) {
+	if (ClientId->UniqueProcess != NULL &&
+	    (HANDLE)PsGetProcessId(CandidateProcess) != ClientId->UniqueProcess) {
+	    continue;
+	}
+	LoopOverList(CandidateThread, &CandidateProcess->ThreadList, THREAD,
+		     ThreadListEntry) {
+	    if ((HANDLE)PsGetThreadId(CandidateThread) == ClientId->UniqueThread) {
+		TargetThread = CandidateThread;
+		TargetProcess = CandidateProcess;
+		break;
+	    }
+	}
+	if (TargetThread != NULL) {
+	    break;
+	}
+    }
+    if (TargetThread == NULL) {
+	return STATUS_INVALID_CID;
+    }
+    if (TargetProcess->Terminated) {
+	return STATUS_PROCESS_IS_TERMINATING;
+    }
+    if (TargetThread->Terminated) {
+	return STATUS_THREAD_IS_TERMINATING;
+    }
+
+    return ObCreateHandle(Thread->Process, TargetThread, DesiredAccess,
+			  ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			  FALSE, ThreadHandle, NULL);
 }
 
 NTSTATUS NtGetContextThread(IN ASYNC_STATE State,
