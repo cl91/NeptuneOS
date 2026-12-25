@@ -1016,6 +1016,13 @@ NTSTATUS CsrpApiPortInitialize(VOID)
     if (!NT_SUCCESS(Status)) {
 	goto Out;
     }
+    Status = NtResumeThread(hThread, NULL);
+    if (!NT_SUCCESS(Status)) {
+	NtTerminateThread(hThread, Status);
+	NtClose(hThread);
+	goto Out;
+    }
+    NtClose(hThread);
 
     /* Return */
 Out:
