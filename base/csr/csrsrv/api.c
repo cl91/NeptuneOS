@@ -642,6 +642,26 @@ static VOID CsrpCleanupAsyncObjForThread(IN PFIBER Fiber)
     Private->ServerDll = NULL;
 }
 
+static NTSTATUS CsrpResumePendingThreads(VOID)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    LoopOverList(Private, &CsrpResumedThreadList, CSR_THREAD_PRIVATE, ResumeListLink) {
+	RemoveEntryList(&Private->ResumeListLink);
+	assert(NtCurrentTeb()->NtTib.FiberData == CsrpMasterFiber);
+	BOOLEAN Reply = RtlSwitchToFiber(Private->Fiber);
+	CsrpCleanupAsyncObjForThread(Private->Fiber);
+	if (Reply) {
+	    Status = NtReplyPort(Private->ReplyPort, &Private->CsrMsg.Header, NULL);
+	    Private->ReplyPort = 0;
+	    if (!NT_SUCCESS(Status)) {
+		return Status;
+	    }
+	}
+    }
+    return Status;
+}
+
 /*++
  * @name CsrpHandleConnectionClose
  *
@@ -730,8 +750,17 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 			   &Msg.Header, sizeof(Msg), NULL);
     while (TRUE) {
 	if (PortContext == 0) {
-	    /* We were notified due to an async continue. Deliver APCs. */
+	    /* We were notified due to an async completion. Deliver APCs, resume
+	     * any completed client calls (due to the APC deliveries, which will
+	     * add the pending thread to the resumed thread list), and receive
+	     * from the port for the next message. */
 	    NtTestAlert();
+	    Status = CsrpResumePendingThreads();
+	    if (!NT_SUCCESS(Status)) {
+		return Status;
+	    }
+	    Status = NtReceivePort(CsrSrv->CsrApiCommPort, &PortContext,
+				   &Msg.Header, sizeof(Msg), NULL);
 	    continue;
 	}
 
@@ -895,19 +924,11 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	/* Remove our extra reference */
 	CsrDereferenceThread(CsrThread);
 
-	/* Check the resume list for thread we need to resume */
-	LoopOverList(Private, &CsrpResumedThreadList, CSR_THREAD_PRIVATE, ResumeListLink) {
-	    RemoveEntryList(&Private->ResumeListLink);
-	    assert(NtCurrentTeb()->NtTib.FiberData == CsrpMasterFiber);
-	    BOOLEAN Reply = RtlSwitchToFiber(Private->Fiber);
-	    CsrpCleanupAsyncObjForThread(Private->Fiber);
-	    if (Reply) {
-		Status = NtReplyPort(Private->ReplyPort, &Private->CsrMsg.Header, NULL);
-		Private->ReplyPort = 0;
-		if (!NT_SUCCESS(Status)) {
-		    return Status;
-		}
-	    }
+	/* Before we receive the next message, check the resumed thread list, since
+	 * any APC delivery above will resume a pending thread. */
+	Status = CsrpResumePendingThreads();
+	if (!NT_SUCCESS(Status)) {
+	    return Status;
 	}
 
     Reply:
