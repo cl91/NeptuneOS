@@ -306,45 +306,49 @@ static NTSTATUS CsrpApiHandleConnectionRequest(IN PCLIENT_ID ClientId,
 	}
 	CsrpAcquireProcessLock();
 	CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread);
+	/* In the unlikely event that CsrThread is NULL (meaning we have a bug),
+	 * in the debug build we will assert. In the release build we will simply
+	 * deny the connection request. */
 	assert(CsrThread);
-    }
-
-    /* In the unlikely event that CsrThread is NULL (meaning we have a bug),
-     * in the debug build we will assert. In the release build we will simply
-     * deny the connection request. */
-    if (CsrThread) {
-	/* Get the CSR Process object. The process object cannot be NULL. */
-	PCSR_PROCESS CsrProcess = CsrThread->Process;
-	assert(CsrProcess);
-
-	/* However if it did, we will likewise deny connection request. */
-	if (CsrProcess) {
-	    /* Reference the Process */
-	    CsrpLockedReferenceClientProcess(CsrProcess);
-
-	    /* Attach the Shared Section. If any of the following failed, we will
-	     * deny the connection request. */
-	    Status = CsrpAttachSharedSection(CsrProcess, ConnectInfo);
-	    if (NT_SUCCESS(Status)) {
-		Status = CsrpMapPortView(CsrProcess, &ServerViewBase, &ClientViewBase);
-		if (NT_SUCCESS(Status)) {
-		    /* Allow the connection and return debugging flag */
-		    ConnectInfo->DebugFlags = CsrSrv->DebugFlags;
-		    ConnectInfo->PortViewBase = ClientViewBase;
-		    ConnectInfo->PortViewRemoteBase = ServerViewBase;
-		    AllowConnection = TRUE;
-		}
-	    }
+	if (!CsrThread) {
+	    goto accept;
 	}
     }
 
+    /* Get the CSR Process object. The process object cannot be NULL.
+     * However if it is NULL, we will likewise deny connection request. */
+    CsrProcess = CsrThread->Process;
+    assert(CsrProcess);
+    if (!CsrProcess) {
+	goto accept;
+    }
+
+    /* Reference the Process */
+    CsrpLockedReferenceClientProcess(CsrProcess);
+
+    /* Attach the Shared Section. If any of the following failed, we will
+     * deny the connection request. */
+    Status = CsrpAttachSharedSection(CsrProcess, ConnectInfo);
+    if (!NT_SUCCESS(Status)) {
+	goto accept;
+    }
+    Status = CsrpMapPortView(CsrProcess, &ServerViewBase,  &ClientViewBase);
+    if (!NT_SUCCESS(Status)) {
+	goto accept;
+    }
+
+    /* Allow the connection and return debugging flag */
+    ConnectInfo->DebugFlags = CsrSrv->DebugFlags;
+    ConnectInfo->PortViewBase = ClientViewBase;
+    ConnectInfo->PortViewRemoteBase = ServerViewBase;
+    AllowConnection = TRUE;
+
+accept:
     /* Save the Process ID */
     ConnectInfo->ServerProcessId = NtCurrentTeb()->NtTib.ClientId.UniqueProcess;
 
     /* Accept the Connection */
-    ASSERT(!AllowConnection || CsrProcess);
-    PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
-    assert(Private);
+    ASSERT(!AllowConnection || (CsrProcess && CsrThread->CsrPrivate));
     Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort,
 			  AllowConnection ? (ULONG_PTR)ClientId->UniqueThread : 0,
 			  ClientId, AllowConnection, NULL, NULL);
