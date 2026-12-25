@@ -620,7 +620,8 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
     CsrpAcquireProcessLock();
     if (CurrentThread) {
 	CurrentCid = CurrentThread->ClientId;
-	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess, &CurrentCid);
+	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess,
+							 CurrentCid.UniqueThread);
 	if (!CurrentThread) {
 	    /* We've failed to locate the thread */
 	    CsrpReleaseProcessLock();
@@ -899,7 +900,8 @@ NTAPI NTSTATUS CsrDestroyProcess(IN PCLIENT_ID Cid, IN NTSTATUS ExitStatus)
     /* Find the thread */
     PCSR_PROCESS CsrProcess;
     CLIENT_ID ClientId = *Cid;
-    PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(&CsrProcess, &ClientId);
+    PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(&CsrProcess,
+							     ClientId.UniqueThread);
 
     /* Make sure we got one back, and that it's not already gone */
     if (!(CsrThread) || (CsrProcess->Flags & CsrProcessTerminating)) {
