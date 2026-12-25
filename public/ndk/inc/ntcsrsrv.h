@@ -147,6 +147,7 @@ typedef struct _CSR_SERVER_DLL {
     ULONG ApiBase;
     ULONG HighestApiSupported;
     PCSR_API_ROUTINE *DispatchTable;
+    PVOID SharedSection;
     /*
      * On Windows Server 2003, CSR Servers contain
      * the API Names Table only in Debug Builds.
@@ -157,7 +158,6 @@ typedef struct _CSR_SERVER_DLL {
     PCSR_CONNECT_CALLBACK ConnectCallback;
     PCSR_DISCONNECT_CALLBACK DisconnectCallback;
     PCSR_HARDERROR_CALLBACK HardErrorCallback;
-    PVOID SharedSection;
     PCSR_SHUTDOWNPROCESS_CALLBACK ShutdownProcessCallback;
 } CSR_SERVER_DLL, *PCSR_SERVER_DLL;
 
