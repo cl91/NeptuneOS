@@ -729,7 +729,7 @@ cat <<'EOF' > rootfs/NeptuneOS/config/system.ini || build_failed
 
 [SubSystems]
 Required = Windows
-Windows = %SystemRoot%\base\csrss.exe ObjectDirectory=\Windows SharedSection=1024,12288,512 ServerDll=basesrv,1 SearchPath=%SystemRoot%\win32
+Windows = %SystemRoot%\base\csrss.exe ObjectDirectory=\Windows SharedSection=1024,12288,512 ServerDll=basesrv,1 SearchPath=%SystemRoot%\win32 SessionCommand=%SystemRoot%\win32\cmd.exe
 EOF
 
 echo "Done."

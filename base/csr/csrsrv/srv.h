@@ -53,6 +53,7 @@ typedef struct _CSR_SERVER {
     ULONG SessionId;
     ULONG DebugFlags;
     UNICODE_STRING SearchPath;
+    UNICODE_STRING SessionCommand;
     WCHAR ObjectDirectoryName[64];
     LOCAL_HANDLE SmApiCommPort;
     HANDLE SbEventHandle; /* Event that the SMSS will signal to send us messages */
@@ -123,6 +124,8 @@ VOID CsrpDeallocateClientProcess(IN PCSR_PROCESS CsrProcess);
 VOID CsrpInsertProcess(IN PCSR_PROCESS CsrProcess);
 
 NTSTATUS CsrpDestroyProcess(IN PCSR_THREAD CsrThread, IN NTSTATUS ExitStatus);
+
+NTSTATUS CsrpStartSessionCommand(IN PUNICODE_STRING SessionCommand);
 
 VOID CsrpLockedReferenceClientProcess(IN PCSR_PROCESS CsrProcess);
 

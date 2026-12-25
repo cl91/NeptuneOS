@@ -158,8 +158,8 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
     UNICODE_STRING ObjectDirectoryName = RTL_CONSTANT_STRING(L"ObjectDirectory");
     UNICODE_STRING ServerDllName = RTL_CONSTANT_STRING(L"ServerDll");
     UNICODE_STRING SearchPathName = RTL_CONSTANT_STRING(L"SearchPath");
-    BOOLEAN InQuotes;
-    WCHAR Character;
+    UNICODE_STRING SessionCommandName = RTL_CONSTANT_STRING(L"SessionCommand");
+    WCHAR Character, Quote;
 
     if (!Arguments || (Arguments->Length && !Arguments->Buffer) ||
 	(Arguments->Length & (sizeof(WCHAR) - 1))) {
@@ -186,22 +186,34 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 	if (!*Cursor)
 	    break;
 
-	/* Find the end of the argument, honoring double-quoted strings */
+	/* Find the end of the argument, honoring quoted strings */
 	Argument = Cursor;
-	InQuotes = FALSE;
+	Quote = UNICODE_NULL;
 	Write = Argument;
 	while (*Cursor) {
 	    Character = *Cursor;
-	    if (Character == L'"') {
-		InQuotes = !InQuotes;
-		Cursor++;
-		continue;
+	    if (Character == L'"' || Character == L'\'') {
+		if (Quote == Character) {
+		    Quote = UNICODE_NULL;
+		    Cursor++;
+		    continue;
+		}
+		if (Quote == UNICODE_NULL &&
+		    (Write == Argument || Write[-1] == L'=')) {
+		    Quote = Character;
+		    Cursor++;
+		    continue;
+		}
 	    }
-	    if (!InQuotes && Character <= L' ') {
+	    if (Quote == UNICODE_NULL && Character <= L' ') {
 		break;
 	    }
 	    *Write++ = Character;
 	    Cursor++;
+	}
+	if (Quote != UNICODE_NULL) {
+	    Status = STATUS_INVALID_PARAMETER;
+	    goto Cleanup;
 	}
 	if (*Cursor)
 	    Cursor++;
@@ -356,6 +368,22 @@ static NTSTATUS CsrpParseServerCommandLine(IN PCUNICODE_STRING Arguments)
 	    Status = RtlDuplicateUnicodeString(RTL_DUPLICATE_UNICODE_STRING_NULL_TERMINATE,
 					       &ParameterValueString,
 					       &CsrSrv->SearchPath);
+	    if (!NT_SUCCESS(Status)) {
+		goto Cleanup;
+	    }
+	} else if (RtlEqualUnicodeString(&ParameterNameString, &SessionCommandName,
+					 TRUE)) {
+	    if (ParameterValueString.Length == 0) {
+		Status = STATUS_INVALID_PARAMETER;
+		goto Cleanup;
+	    }
+	    if (CsrSrv->SessionCommand.Buffer) {
+		RtlFreeUnicodeString(&CsrSrv->SessionCommand);
+	    }
+	    CsrSrv->SessionCommand = (UNICODE_STRING){};
+	    Status = RtlDuplicateUnicodeString(RTL_DUPLICATE_UNICODE_STRING_NULL_TERMINATE,
+					       &ParameterValueString,
+					       &CsrSrv->SessionCommand);
 	    if (!NT_SUCCESS(Status)) {
 		goto Cleanup;
 	    }
@@ -548,6 +576,14 @@ NTAPI NTSTATUS CsrServerInitialization(IN PCUNICODE_STRING Arguments)
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("CSRSRV:%s: SmConnectToSm failed (Status=0x%08x)\n", __FUNCTION__,
 		Status);
+	return Status;
+    }
+
+    /* Launch the session command now that SM is available. */
+    Status = CsrpStartSessionCommand(&CsrSrv->SessionCommand);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("CSRSRV:%s: CsrpStartSessionCommand failed (Status=0x%08x)\n",
+		__FUNCTION__, Status);
     }
 
     /* Return status */
