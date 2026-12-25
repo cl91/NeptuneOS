@@ -30,6 +30,7 @@ typedef struct _ASYNC_CONTEXT {
     KWAIT_BLOCK RootWaitBlock; /* Master equation to satisfy to unblock this async context. */
     KWAIT_BLOCK TimerWaitBlock;	/* Wait block for the WaitTimer object below. */
     TIMER WaitTimer;	    /* Timer object used by KeWaitForSingleObject */
+    NTSTATUS WaitStatus;    /* Result of the dispatcher wait that woke this context */
     ULONG SvcNum;	    /* Saved service number */
     BOOLEAN WdmSvc;	    /* Saved service is WDM service */
     BOOLEAN Pending;	    /* TRUE if this async context can be resumed. */

@@ -130,6 +130,8 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
 	}
     }
 
+    State.AsyncContext->WaitStatus = STATUS_SUCCESS;
+
     /* If a timeout is specified, build the timer wait block. */
     if (TimeOut) {
 	KiInitializeWaitBlock(&State.AsyncContext->TimerWaitBlock, State.AsyncContext,
@@ -159,6 +161,7 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
      * this point so it should not be in the suspended state. */
     assert(Thread->Suspended == FALSE);
     assert(Thread->Alertable == Alertable);
+    NTSTATUS WaitStatus = State.AsyncContext->WaitStatus;
     /* Detach the root wait blocks of the async context. */
     KiDetachAsyncContextWaitBlocks(State.AsyncContext);
     /* Reset the thread to non-alertable state */
@@ -169,7 +172,7 @@ NTSTATUS KeWaitForSingleObject(IN ASYNC_STATE State,
 	ASYNC_RETURN(State, STATUS_USER_APC);
     }
 
-    ASYNC_END(State, STATUS_SUCCESS);
+    ASYNC_END(State, WaitStatus);
 }
 
 #define CLEAN_UP_WAIT_FOR_MULTIPLE_OBJECTS(State, Locals)   \
@@ -229,6 +232,8 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
 	}
     }
 
+    State.AsyncContext->WaitStatus = STATUS_SUCCESS;
+
     /* Allocate the wait blocks. Note if Timeout is NULL, the zeroth wait block
      * is not used. */
     Locals->WaitBlocks = (PKWAIT_BLOCK)ExAllocatePoolWithTag(sizeof(KWAIT_BLOCK) * Count,
@@ -272,6 +277,7 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
      * resume the thread. */
     assert(Thread->Suspended == FALSE);
     assert(Thread->Alertable == Alertable);
+    NTSTATUS WaitStatus = State.AsyncContext->WaitStatus;
     CLEAN_UP_WAIT_FOR_MULTIPLE_OBJECTS(State, Locals);
     /* Reset the thread to non-alertable state */
     Thread->Alertable = FALSE;
@@ -281,7 +287,7 @@ NTSTATUS KeWaitForMultipleObjects(IN ASYNC_STATE State,
 	ASYNC_RETURN(State, STATUS_USER_APC);
     }
 
-    ASYNC_END(State, STATUS_SUCCESS);
+    ASYNC_END(State, WaitStatus);
 }
 
 /* This routine should only be called during thread object creation. */
@@ -620,8 +626,14 @@ VOID KeSignalDispatcherObject(IN PDISPATCHER_HEADER Dispatcher)
     /* Walk the wait block list and wake the thread up */
     LoopOverList(Block, &Dispatcher->WaitBlockList, KWAIT_BLOCK, DispatcherLink) {
 	assert(Block->AsyncContext != NULL);
-	if (KiShouldWakeAsyncContext(Block->AsyncContext)) {
-	    KiResumeAsyncContext(Block->AsyncContext);
+	PASYNC_CONTEXT AsyncContext = Block->AsyncContext;
+	if (KiShouldWakeAsyncContext(AsyncContext)) {
+	    if (!AsyncContext->Pending) {
+		AsyncContext->WaitStatus =
+		    Block->Dispatcher == &AsyncContext->WaitTimer.Header ?
+			STATUS_TIMEOUT : STATUS_SUCCESS;
+		KiResumeAsyncContext(AsyncContext);
+	    }
 	    /* If the dispatcher is a synchronization dispatcher, decrease its
 	     * signal state and exit the loop if it is no longer signaled (we
 	     * only wake up one async context). */
