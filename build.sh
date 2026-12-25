@@ -622,7 +622,8 @@ cat <<'EOF' > rootfs/boot.ini
 SystemRoot=\NeptuneOS
 EOF
 
-OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
+OS_FILE_LIST="base/umtests/umtests.exe base/csr/csrlib/csrdll.dll
+base/csr/csrsrv/csrsrv.dll base/csr/csrss/csrss.exe
 base/sm/smlib/smdll.dll drivers/base/null/null.sys drivers/base/beep/beep.sys
 drivers/base/mem/mem.sys drivers/base/pvpanic/pvpanic.sys
 drivers/net/ethernet/ethernet.sys drivers/video/videoprt/videoprt.sys
