@@ -116,6 +116,8 @@ NTSTATUS CsrpApiPortInitialize(VOID);
 
 VOID CsrpReleaseCapturedArguments(IN PCSR_API_MESSAGE ApiMessage);
 
+NTSTATUS CsrpAllocateFiberForThread(IN PCSR_THREAD CsrThread);
+
 /* procsup.c */
 PCSR_PROCESS CsrpAllocateClientProcess(VOID);
 

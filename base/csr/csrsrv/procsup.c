@@ -609,28 +609,15 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 				IN PCLIENT_ID DebugCid)
 {
     PCSR_THREAD CurrentThread = CsrpGetClientThread();
-    CLIENT_ID CurrentCid = {};
-    PCSR_PROCESS CurrentProcess = NULL;
-    PCSR_PROCESS CsrProcess;
-    NTSTATUS Status;
-    PCSR_THREAD CsrThread;
-    KERNEL_USER_TIMES KernelTimes;
+    PCSR_PROCESS CurrentProcess = CurrentThread ? CurrentThread->Process : NULL;
+    /* If we have a current thread, we must have a current process */
+    assert(!CurrentThread || CurrentProcess);
 
-    /* Lock Processes and get the current CSR thread, if this is a client call */
+    /* Lock Processes */
     CsrpAcquireProcessLock();
-    if (CurrentThread) {
-	CurrentCid = CurrentThread->ClientId;
-	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess,
-							 CurrentCid.UniqueThread);
-	if (!CurrentThread) {
-	    /* We've failed to locate the thread */
-	    CsrpReleaseProcessLock();
-	    return STATUS_THREAD_IS_TERMINATING;
-	}
-    }
 
     /* Allocate a new Process Object */
-    CsrProcess = CsrpAllocateClientProcess();
+    PCSR_PROCESS CsrProcess = CsrpAllocateClientProcess();
     if (!CsrProcess) {
 	/* Couldn't allocate Process */
 	CsrpReleaseProcessLock();
@@ -704,8 +691,9 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
     }
 
     /* Get the Thread Create Time */
-    Status = NtQueryInformationThread(hThread, ThreadTimes, &KernelTimes,
-				      sizeof(KernelTimes), NULL);
+    KERNEL_USER_TIMES KernelTimes;
+    NTSTATUS Status = NtQueryInformationThread(hThread, ThreadTimes, &KernelTimes,
+					       sizeof(KernelTimes), NULL);
     if (!NT_SUCCESS(Status)) {
 	/* Failed */
 	CsrpDeallocateClientProcess(CsrProcess);
@@ -714,12 +702,21 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
     }
 
     /* Allocate a CSR Thread Structure */
-    CsrThread = CsrpAllocateClientThread(CsrProcess);
+    PCSR_THREAD CsrThread = CsrpAllocateClientThread(CsrProcess);
     if (!CsrThread) {
 	/* Failed */
 	CsrpDeallocateClientProcess(CsrProcess);
 	CsrpReleaseProcessLock();
 	return STATUS_NO_MEMORY;
+    }
+
+    /* Allocate the fiber for processing thread API calls */
+    Status = CsrpAllocateFiberForThread(CsrThread);
+    if (!NT_SUCCESS(Status)) {
+	CsrpDeallocateClientProcess(CsrProcess);
+	CsrpDeallocateClientThread(CsrThread);
+	CsrpReleaseProcessLock();
+	return Status;
     }
 
     /* Save the data we have */
