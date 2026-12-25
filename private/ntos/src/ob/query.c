@@ -1,5 +1,14 @@
 #include "obp.h"
 
+static PHANDLE_TABLE_ENTRY ObpGetHandleEntry(IN PPROCESS Process, IN HANDLE Handle)
+{
+    PAVL_NODE Node = AvlTreeFindNode(&Process->HandleTable.Tree, (MWORD)Handle);
+    if (!Node) {
+	return NULL;
+    }
+    return CONTAINING_RECORD(Node, HANDLE_TABLE_ENTRY, AvlNode);
+}
+
 NTSTATUS ObQueryNameString(IN POBJECT Object,
 			   OUT PCHAR Name,
 			   IN ULONG BufferLength,
@@ -95,6 +104,31 @@ NTSTATUS NtQueryObject(IN ASYNC_STATE AsyncState,
 	    }
 	}
 	break;
+
+    case ObjectHandleFlagInformation:
+    {
+	PHANDLE_TABLE_ENTRY Entry = ObpGetHandleEntry(Thread->Process, ObjectHandle);
+	if (!Entry) {
+	    Status = STATUS_INVALID_HANDLE;
+	    break;
+	}
+	if (ObjectInformationLength < sizeof(OBJECT_HANDLE_FLAG_INFORMATION)) {
+	    if (ReturnLength) {
+		*ReturnLength = sizeof(OBJECT_HANDLE_FLAG_INFORMATION);
+	    }
+	    Status = STATUS_INFO_LENGTH_MISMATCH;
+	    break;
+	}
+	POBJECT_HANDLE_FLAG_INFORMATION Info = ObjectInformationBuffer;
+	Info->Inherit = !!(Entry->HandleAttributes & OBJ_INHERIT);
+	Info->ProtectFromClose = Entry->ProtectFromClose;
+	if (ReturnLength) {
+	    *ReturnLength = sizeof(OBJECT_HANDLE_FLAG_INFORMATION);
+	}
+	Status = STATUS_SUCCESS;
+	break;
+    }
+
     default:
 	assert(FALSE);
 	Status = STATUS_NOT_IMPLEMENTED;
@@ -121,6 +155,27 @@ NTSTATUS NtSetInformationObject(IN ASYNC_STATE AsyncState,
 
     NTSTATUS Status;
     switch (ObjectInformationClass) {
+    case ObjectHandleFlagInformation:
+    {
+	PHANDLE_TABLE_ENTRY Entry = ObpGetHandleEntry(Thread->Process, ObjectHandle);
+	if (!Entry) {
+	    Status = STATUS_INVALID_HANDLE;
+	    break;
+	}
+	if (!ObjectInformation || Length < sizeof(OBJECT_HANDLE_FLAG_INFORMATION)) {
+	    Status = STATUS_INFO_LENGTH_MISMATCH;
+	    break;
+	}
+	POBJECT_HANDLE_FLAG_INFORMATION Info = ObjectInformation;
+	Entry->HandleAttributes &= ~OBJ_INHERIT;
+	if (Info->Inherit) {
+	    Entry->HandleAttributes |= OBJ_INHERIT;
+	}
+	Entry->ProtectFromClose = Info->ProtectFromClose;
+	Status = STATUS_SUCCESS;
+	break;
+    }
+
     case ObjectSessionInformation:
 	/* The object manager does not yet track per-object session IDs. */
 	Status = Length == 0 ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;

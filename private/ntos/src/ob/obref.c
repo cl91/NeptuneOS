@@ -135,6 +135,7 @@ static VOID ObpInsertHandle(IN PPROCESS Process,
     Entry->GrantedAccess = GrantedAccess;
     Entry->HandleAttributes = HandleAttributes;
     Entry->InvokeClose = ObjectOpened;
+    Entry->ProtectFromClose = FALSE;
     InsertTailList(&Header->HandleEntryList, &Entry->HandleEntryLink);
     AvlTreeInsertNode(&Process->HandleTable.Tree, Parent, &Entry->AvlNode);
     /* Increase the reference count since we now exposing it to client space */
@@ -450,9 +451,10 @@ VOID ObDereferenceObject(IN POBJECT Object)
     }
 }
 
-static NTSTATUS ObpCloseHandle(IN ASYNC_STATE State,
-			       IN PPROCESS Process,
-			       IN HANDLE Handle)
+NTSTATUS ObCloseHandle(IN ASYNC_STATE State,
+		       IN PPROCESS Process,
+		       IN HANDLE Handle,
+		       IN BOOLEAN ProcessTerminating)
 {
 
     NTSTATUS Status = STATUS_NTOS_BUG;
@@ -475,8 +477,12 @@ static NTSTATUS ObpCloseHandle(IN ASYNC_STATE State,
     /* Handle count should always be smaller than or equal to refcount. */
     assert(ObGetObjectHandleCount(Locals->Object)
            <= OBJECT_TO_OBJECT_HEADER(Locals->Object)->RefCount);
+    if (Locals->Entry->ProtectFromClose && !ProcessTerminating) {
+	Status = STATUS_HANDLE_NOT_CLOSABLE;
+	goto out;
+    }
     /* Invoke the close procedure if we are closing a handle that was
-     * created as a result of an open). */
+     * created as a result of an open. */
     AWAIT_IF(Locals->Entry->InvokeClose &&
 	     OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.CloseProc, Status,
 	     OBJECT_TO_OBJECT_HEADER(Locals->Object)->Type->TypeInfo.CloseProc,
@@ -494,7 +500,7 @@ NTSTATUS NtClose(IN ASYNC_STATE State,
 {
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
-    return ObpCloseHandle(State, Thread->Process, Handle);
+    return ObCloseHandle(State, Thread->Process, Handle, FALSE);
 }
 
 NTSTATUS NtDuplicateObject(IN ASYNC_STATE State,
