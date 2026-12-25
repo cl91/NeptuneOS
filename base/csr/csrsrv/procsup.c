@@ -609,23 +609,23 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 				IN PCLIENT_ID DebugCid)
 {
     PCSR_THREAD CurrentThread = CsrpGetClientThread();
-    CLIENT_ID CurrentCid;
-    PCSR_PROCESS CurrentProcess;
+    CLIENT_ID CurrentCid = {};
+    PCSR_PROCESS CurrentProcess = NULL;
     PCSR_PROCESS CsrProcess;
     NTSTATUS Status;
     PCSR_THREAD CsrThread;
     KERNEL_USER_TIMES KernelTimes;
 
-    /* Get the current CID and lock Processes */
-    CurrentCid = CurrentThread->ClientId;
+    /* Lock Processes and get the current CSR thread, if this is a client call */
     CsrpAcquireProcessLock();
-
-    /* Get the current CSR Thread */
-    CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess, &CurrentCid);
-    if (!CurrentThread) {
-	/* We've failed to locate the thread */
-	CsrpReleaseProcessLock();
-	return STATUS_THREAD_IS_TERMINATING;
+    if (CurrentThread) {
+	CurrentCid = CurrentThread->ClientId;
+	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess, &CurrentCid);
+	if (!CurrentThread) {
+	    /* We've failed to locate the thread */
+	    CsrpReleaseProcessLock();
+	    return STATUS_THREAD_IS_TERMINATING;
+	}
     }
 
     /* Allocate a new Process Object */
@@ -650,7 +650,7 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
     }
 
     /* Check if CreateProcess got CREATE_NEW_PROCESS_GROUP */
-    if (Flags & CsrProcessCreateNewGroup) {
+    if (!CurrentProcess || (Flags & CsrProcessCreateNewGroup)) {
 	/*
 	 * We create the process group leader of a new process group, therefore
 	 * its process group ID and sequence number are its own ones.
@@ -672,7 +672,8 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 	       CsrProcessPriorityFlags);
 
     /* Check if every process will be debugged */
-    if (!(Flags) && (CurrentProcess->DebugFlags & CsrDebugProcessChildren)) {
+    if (CurrentProcess && !(Flags) &&
+	(CurrentProcess->DebugFlags & CsrDebugProcessChildren)) {
 	/* Pass it on to the current process */
 	CsrProcess->DebugFlags = CsrDebugProcessChildren;
 	CsrProcess->DebugCid = CurrentProcess->DebugCid;
