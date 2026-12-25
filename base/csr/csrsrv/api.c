@@ -211,7 +211,7 @@ static NTSTATUS CsrpRegisterSessionClient(IN PCLIENT_ID ClientId)
 
     CsrpAcquireProcessLock();
     ProcessLockAcquired = TRUE;
-    if (CsrpLocateClientThreadByThreadId(NULL, ClientId)) {
+    if (CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread)) {
 	goto Cleanup;
     }
 
@@ -297,7 +297,7 @@ static NTSTATUS CsrpApiHandleConnectionRequest(IN PCLIENT_ID ClientId,
     CsrpAcquireProcessLock();
 
     /* Lookup the CSR Thread object. If not found, register one. */
-    PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId);
+    PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread);
     if (!CsrThread) {
 	CsrpReleaseProcessLock();
 	Status = CsrpRegisterSessionClient(ClientId);
@@ -305,7 +305,7 @@ static NTSTATUS CsrpApiHandleConnectionRequest(IN PCLIENT_ID ClientId,
 	    return Status;
 	}
 	CsrpAcquireProcessLock();
-	CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId);
+	CsrThread = CsrpLocateClientThreadByThreadId(NULL, ClientId->UniqueThread);
 	assert(CsrThread);
     }
 

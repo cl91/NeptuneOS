@@ -145,9 +145,8 @@ VOID CsrpLockedReferenceClientThread(IN PCSR_THREAD CsrThread)
  *        Optional pointer to a CSR Process pointer which will contain
  *        the CSR Thread's parent.
  *
- * @param ClientId
- *        Pointer to a Client ID structure containing the Unique Thread ID
- *        to look up.
+ * @param ThreadId
+ *        The Unique Thread ID (from CLIENT_ID object) to look up.
  *
  * @return Pointer to the CSR Thread corresponding to this CID, or NULL if
  *         none was found.
@@ -533,7 +532,8 @@ NTAPI NTSTATUS CsrCreateThread(IN PCSR_PROCESS CsrProcess, IN HANDLE hThread,
 	CsrpAcquireProcessLock();
 
 	/* Get the current Process and make sure the Thread is valid with this CID */
-	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess, &CurrentCid);
+	CurrentThread = CsrpLocateClientThreadByThreadId(&CurrentProcess,
+							 CurrentCid.UniqueThread);
 
 	/* Something is wrong if we get an empty thread back */
 	if (!CurrentThread) {
@@ -643,7 +643,7 @@ NTAPI NTSTATUS CsrDestroyThread(IN PCLIENT_ID Cid)
     CsrpAcquireProcessLock();
 
     /* Find the thread */
-    CsrThread = CsrpLocateClientThreadByThreadId(&CsrProcess, &ClientId);
+    CsrThread = CsrpLocateClientThreadByThreadId(&CsrProcess, ClientId.UniqueThread);
 
     /* Make sure we got one back, and that it's not already gone */
     if (!CsrThread || (CsrThread->Flags & CsrThreadTerminated)) {
