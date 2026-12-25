@@ -481,7 +481,8 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
     /* Set a NULL SEH Filter */
     RtlSetUnhandledExceptionFilter(NULL);
 
-    /* Set the critical section timeout from PEB */
+    /* Hard-code the default critical section timeout for now. */
+    Peb->CriticalSectionTimeout.QuadPart = -30LL * 10000000LL;
     RtlpTimeout = Peb->CriticalSectionTimeout;
 
     /* Initialize the time multipliers from the user shared data */
