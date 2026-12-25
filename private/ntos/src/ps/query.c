@@ -768,6 +768,10 @@ NTSTATUS NtQueryInformationThread(IN ASYNC_STATE State,
     /* Check the information class */
     NTSTATUS Status = STATUS_SUCCESS;
     switch (ThreadInformationClass) {
+    case ThreadIsTerminated:
+	*(PULONG)Info = QueryThread->Terminated;
+	break;
+
     default:
 	UNIMPLEMENTED_ROUTINE;
 	Status = STATUS_NOT_IMPLEMENTED;
