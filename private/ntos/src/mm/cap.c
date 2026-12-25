@@ -570,6 +570,7 @@ NTSTATUS MmCapTreeCopyNode(IN PCAP_TREE_NODE NewNode,
 	       MmDeallocateCap(NewNode->CNode, NewCap));
     NewNode->Cap = NewCap;
     NewNode->Type = OldNode->Type;
+    NewNode->Badge = OldNode->Badge;
 
     /* Check whether the old node is an original cap */
     BOOLEAN AddAsSibling = (OldNode->Badge == 0) ?
