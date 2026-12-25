@@ -272,6 +272,310 @@ VOID CsrpInsertProcess(IN PCSR_PROCESS CsrProcess)
     InsertTailList(&CsrSrv->ClientProcessList, &CsrProcess->ListLink);
 }
 
+static NTSTATUS CsrpParseSessionImage(IN PCUNICODE_STRING CommandLine,
+				      OUT PWSTR *pImageName,
+				      OUT PWSTR *pImageBuffer)
+{
+    *pImageName = NULL;
+    *pImageBuffer = NULL;
+    if (!CommandLine || !CommandLine->Buffer || !CommandLine->Length ||
+	(CommandLine->Length & (sizeof(WCHAR) - 1))) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    ULONG BufferSize = CommandLine->Length + sizeof(UNICODE_NULL);
+    PWSTR Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, BufferSize);
+    if (!Buffer) {
+	return STATUS_NO_MEMORY;
+    }
+    RtlCopyMemory(Buffer, CommandLine->Buffer, CommandLine->Length);
+    Buffer[CommandLine->Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    PWSTR Cursor = Buffer;
+    while (*Cursor && *Cursor <= L' ') {
+	Cursor++;
+    }
+    if (!*Cursor) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    PWSTR ImageName;
+    WCHAR Quote = *Cursor;
+    if (Quote == L'"' || Quote == L'\'') {
+	ImageName = ++Cursor;
+	while (*Cursor && *Cursor != Quote) {
+	    Cursor++;
+	}
+	if (!*Cursor) {
+	    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+	    return STATUS_INVALID_PARAMETER;
+	}
+	*Cursor++ = UNICODE_NULL;
+	if (*Cursor && *Cursor > L' ') {
+	    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+	    return STATUS_INVALID_PARAMETER;
+	}
+    } else {
+	ImageName = Cursor;
+	while (*Cursor && *Cursor > L' ') {
+	    Cursor++;
+	}
+	*Cursor = UNICODE_NULL;
+    }
+
+    if (!*ImageName) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    *pImageName = ImageName;
+    *pImageBuffer = Buffer;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS CsrpNormalizeSessionCommand(IN OUT PUNICODE_STRING CommandLine)
+{
+    PWSTR Buffer = CommandLine->Buffer;
+    ULONG CharCount = CommandLine->Length / sizeof(WCHAR);
+    BOOLEAN AtTokenStart = TRUE;
+    WCHAR Quote = UNICODE_NULL;
+
+    for (ULONG i = 0; i < CharCount; i++) {
+	WCHAR Character = Buffer[i];
+	if (Quote != UNICODE_NULL) {
+	    if (Character == Quote) {
+		if (Quote == L'\'') {
+		    Buffer[i] = L'"';
+		}
+		Quote = UNICODE_NULL;
+	    }
+	    continue;
+	}
+	if (AtTokenStart && (Character == L'"' || Character == L'\'')) {
+	    Quote = Character;
+	    if (Character == L'\'') {
+		Buffer[i] = L'"';
+	    }
+	    AtTokenStart = FALSE;
+	    continue;
+	}
+	AtTokenStart = Character <= L' ';
+    }
+
+    return Quote == UNICODE_NULL ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+static NTAPI ULONG CsrpSessionCommandMonitorThread(IN PVOID Parameter)
+{
+    HANDLE ProcessHandle = Parameter;
+    if (!ProcessHandle) {
+	return 0;
+    }
+    NTSTATUS Status = NtWaitForSingleObject(ProcessHandle, FALSE, NULL);
+    if (NT_SUCCESS(Status)) {
+	PROCESS_BASIC_INFORMATION BasicInfo;
+	ULONG ReturnLength;
+	Status = NtQueryInformationProcess(ProcessHandle, ProcessBasicInformation,
+					   &BasicInfo, sizeof(BasicInfo), &ReturnLength);
+	if (NT_SUCCESS(Status)) {
+	    Status = BasicInfo.ExitStatus;
+	    DPRINT1("CSRSRV: Session command terminated unexpectedly with exit status "
+		    "0x%08x. Terminating CSRSS.\n", Status);
+	} else {
+	    DPRINT1("CSRSRV: Session command terminated unexpectedly, but failed to query "
+		    "exit status (Status=0x%08x). Terminating CSRSS.\n", Status);
+	}
+    } else {
+	DPRINT1("CSRSRV: Failed to wait for session command termination "
+		"(Status=0x%08x). Terminating CSRSS.\n", Status);
+    }
+
+    NtClose(ProcessHandle);
+    NtTerminateProcess(NtCurrentProcess(), Status);
+    return Status;
+}
+
+NTSTATUS CsrpStartSessionCommand(IN PUNICODE_STRING SessionCommand)
+{
+    if (!SessionCommand || SessionCommand->Length == 0) {
+	return STATUS_SUCCESS;
+    }
+    if (!SessionCommand->Buffer || (SessionCommand->Length & (sizeof(WCHAR) - 1))) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    WCHAR StackBuffer[512];
+    UNICODE_STRING ExpandedCommand;
+    UNICODE_STRING ImageDosName;
+    UNICODE_STRING ImageNtName = {};
+    PWSTR ExpandedBuffer = NULL;
+    PWSTR ImageName = NULL;
+    PWSTR ImageBuffer = NULL;
+    ULONG RequiredLength = 0;
+    PRTL_USER_PROCESS_PARAMETERS ProcessParameters = NULL;
+    RTL_USER_PROCESS_INFORMATION ProcessInfo = {};
+    HANDLE SessionCommandProcess = NULL;
+    HANDLE MonitorThread = NULL;
+    ULONG Flags = 0;
+
+    RtlInitEmptyUnicodeString(&ExpandedCommand, StackBuffer, sizeof(StackBuffer));
+    NTSTATUS Status = RtlExpandEnvironmentStrings_U(NULL, SessionCommand,
+						    &ExpandedCommand, &RequiredLength);
+    if (Status == STATUS_BUFFER_TOO_SMALL) {
+	if (!RequiredLength || RequiredLength > UNICODE_STRING_MAX_BYTES) {
+	    return STATUS_NAME_TOO_LONG;
+	}
+
+	ExpandedBuffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, RequiredLength);
+	if (!ExpandedBuffer) {
+	    return STATUS_NO_MEMORY;
+	}
+	RtlInitEmptyUnicodeString(&ExpandedCommand, ExpandedBuffer,
+				  (USHORT)RequiredLength);
+	Status = RtlExpandEnvironmentStrings_U(NULL, SessionCommand, &ExpandedCommand,
+					       NULL);
+    }
+    if (!NT_SUCCESS(Status)) {
+	goto Cleanup;
+    }
+    if (ExpandedCommand.Length == 0) {
+	Status = STATUS_INVALID_PARAMETER;
+	goto Cleanup;
+    }
+
+    /* We allow the SessionCommand to contain quoted strings in order to support
+     * command line arguments with spaces. The following syntax is supported
+     *   SessionCommand='"cmd with space.exe" "params with space"'
+     * or
+     *   SessionCommand="'cmd with space.exe' 'params with space'"
+     * The csrsrv command line parser already strips the outer quotes. The following
+     * routine normalizes the inner quotes to double quotes before passing it to
+     * CsrpParseSessionImage to obtain the executable image path.
+     */
+    Status = CsrpNormalizeSessionCommand(&ExpandedCommand);
+    if (!NT_SUCCESS(Status)) {
+	goto Cleanup;
+    }
+
+    Status = CsrpParseSessionImage(&ExpandedCommand, &ImageName, &ImageBuffer);
+    if (!NT_SUCCESS(Status)) {
+	goto Cleanup;
+    }
+
+    RtlInitUnicodeString(&ImageDosName, ImageName);
+    if (!RtlDosPathNameToNtPathName_U(ImageDosName.Buffer, &ImageNtName, NULL, NULL)) {
+	Status = STATUS_OBJECT_PATH_INVALID;
+	goto Cleanup;
+    }
+
+    Status = RtlCreateProcessParameters(&ProcessParameters, &ImageNtName, NULL, NULL,
+					&ExpandedCommand, NULL, NULL, NULL, NULL, NULL);
+    if (!NT_SUCCESS(Status)) {
+	goto Cleanup;
+    }
+
+    Status = RtlCreateUserProcess(&ImageNtName, OBJ_CASE_INSENSITIVE, ProcessParameters,
+				  NULL, NULL, NULL, FALSE, NULL, NULL, &ProcessInfo);
+    RtlDestroyProcessParameters(ProcessParameters);
+    ProcessParameters = NULL;
+    if (!NT_SUCCESS(Status)) {
+	goto Cleanup;
+    }
+
+    if (ProcessInfo.ImageInformation.SubSystemType != IMAGE_SUBSYSTEM_WINDOWS_GUI) {
+	Flags |= CsrProcessIsConsoleApp;
+    }
+
+    Status = CsrCreateProcess(ProcessInfo.ProcessHandle, ProcessInfo.ThreadHandle,
+			      &ProcessInfo.ClientId, Flags, NULL);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("CSRSRV: Failed to create CSR process for session command (Status=0x%08x)\n",
+		Status);
+	NtTerminateProcess(ProcessInfo.ProcessHandle, Status);
+	NtClose(ProcessInfo.ThreadHandle);
+	NtClose(ProcessInfo.ProcessHandle);
+	goto Cleanup;
+    }
+
+    /* Keep a separate handle because CSRSRV closes the CSR process handle when
+     * the client disconnects. */
+    CLIENT_ID ClientId = { .UniqueProcess = ProcessInfo.ClientId.UniqueProcess };
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    Status = NtOpenProcess(&SessionCommandProcess,
+			   PROCESS_QUERY_INFORMATION | SYNCHRONIZE,
+			   &ObjectAttributes, &ClientId);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("CSRSRV: Failed to open session command process (Status=0x%08x)\n",
+		Status);
+	goto Resume;
+    }
+
+    Status = RtlCreateUserThread(NtCurrentProcess(), NULL, TRUE, 0, 0, 0,
+				 CsrpSessionCommandMonitorThread, SessionCommandProcess,
+				 &MonitorThread, NULL);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("CSRSRV: Failed to create session command monitor thread "
+		"(Status=0x%08x)\n", Status);
+	NtClose(SessionCommandProcess);
+	SessionCommandProcess = NULL;
+    }
+
+Resume:
+    Status = NtResumeThread(ProcessInfo.ThreadHandle, NULL);
+    if (!NT_SUCCESS(Status)) {
+	DPRINT1("CSRSRV: Failed to resume session command (Status=0x%08x)\n", Status);
+	goto TerminateSessionCommand;
+    }
+
+    if (MonitorThread) {
+	Status = NtResumeThread(MonitorThread, NULL);
+	if (!NT_SUCCESS(Status)) {
+	    DPRINT1("CSRSRV: Failed to resume session command monitor thread "
+		    "(Status=0x%08x)\n", Status);
+	    NtTerminateThread(MonitorThread, Status);
+	} else {
+	    /* The monitor thread now owns the process handle. */
+	    SessionCommandProcess = NULL;
+	}
+	NtClose(MonitorThread);
+	MonitorThread = NULL;
+    }
+
+    if (SessionCommandProcess) {
+	NtClose(SessionCommandProcess);
+	SessionCommandProcess = NULL;
+    }
+    goto Cleanup;
+
+TerminateSessionCommand:
+    if (MonitorThread) {
+	NtTerminateThread(MonitorThread, Status);
+	NtClose(MonitorThread);
+    }
+    if (SessionCommandProcess) {
+	NtClose(SessionCommandProcess);
+    }
+    NtTerminateProcess(ProcessInfo.ProcessHandle, Status);
+    CsrDestroyProcess(&ProcessInfo.ClientId, Status);
+
+Cleanup:
+    if (ProcessParameters) {
+	RtlDestroyProcessParameters(ProcessParameters);
+    }
+    if (ImageNtName.Buffer) {
+	RtlFreeUnicodeString(&ImageNtName);
+    }
+    if (ImageBuffer) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, ImageBuffer);
+    }
+    if (ExpandedBuffer) {
+	RtlFreeHeap(RtlGetProcessHeap(), 0, ExpandedBuffer);
+    }
+    return Status;
+}
+
 /* PUBLIC FUNCTIONS ***********************************************************/
 
 /*++
@@ -342,7 +646,7 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 	/* Failed */
 	CsrpDeallocateClientProcess(CsrProcess);
 	CsrpReleaseProcessLock();
-	return STATUS_NO_MEMORY;
+	return Status;
     }
 
     /* Check if CreateProcess got CREATE_NEW_PROCESS_GROUP */
@@ -393,7 +697,7 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 	    /* Failed */
 	    CsrpDeallocateClientProcess(CsrProcess);
 	    CsrpReleaseProcessLock();
-	    return STATUS_NO_MEMORY;
+	    return Status;
 	}
     }
 
