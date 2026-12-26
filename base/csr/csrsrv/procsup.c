@@ -131,7 +131,7 @@ static VOID CsrpProcessRefcountZero(IN PCSR_PROCESS CsrProcess)
     /* Remove the Process from the list */
     CsrpRemoveProcess(CsrProcess);
 
-    /* Unmap the client view base */
+    /* Unmap the server view base */
     if (CsrProcess->ServerViewBase)
 	NtUnmapViewOfSection(NtCurrentProcess(), (PVOID)CsrProcess->ServerViewBase);
 

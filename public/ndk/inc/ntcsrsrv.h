@@ -30,8 +30,7 @@ typedef struct _CSR_PROCESS {
     LIST_ENTRY ListLink;
     LIST_ENTRY ThreadList;
     PVOID ServerViewBase;
-    ULONG_PTR ClientViewBase;
-    ULONG_PTR ClientViewBounds;
+    ULONG_PTR ServerViewBounds;
     HANDLE ProcessHandle;
     ULONG ExpectedVersion;
     ULONG SequenceNumber;
