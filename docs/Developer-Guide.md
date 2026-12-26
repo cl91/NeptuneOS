@@ -208,6 +208,8 @@ Built as a thin wrapper over the seL4 endpoint API. Differences from the NT LPC 
 - NtAcceptConnectPort is renamed to NtAcceptPort. NtRequestWaitReplyPort is renamed to NtRequestWaitReceivePort.
 - Single threaded synchronous IPC: there is one server communication port for each connection port (rather than one per client), server communication port is created in NtCreatePort rather than NtAcceptPort. To increase throughput and prevent a long running request from blocking other clients, the server is encouraged to create an event object for each connected client, and return pending status for long running requests and signal the event when the request is completed. The client can wait on the event for the completion signal of the request. The result of the request can be delivered in the shared memory or via another call to the server.
 - You don't need to call NtCompleteConnectPort as this is automatically done when NtAcceptPort returns success
+- `PORT_VIEW` and `REMOTE_PORT_VIEW` are optional mappings for spilling messages that do not fit in the fixed seL4 IPC buffer. They are not the shared-memory sections used by servers such as CSRSS.
+- A connection can carry an optional `PORT_MESSAGE` request through `NtConnectPort`. `NtListenPort` delivers it to the server, and the server returns modified connection data through `NtAcceptPort.ConnectionReply`. The reply may be shorter than the original message but cannot grow beyond it; the message header carries the actual length. Connection messages are correlated by `ClientId` and do not use a message ID.
 
 ### Security reference manager (Se)
 ### Hardware abstraction layer (Hal)

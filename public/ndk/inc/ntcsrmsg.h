@@ -37,6 +37,14 @@ typedef ULONG CSR_API_NUMBER;
 
 #define CSR_API_NUMBER_TO_API_ID(ApiNumber) (ULONG)((ULONG)(ApiNumber) & 0xFFFF)
 
+/*
+ * CSR connection request and reply payload.
+ *
+ * The client passes this message to NtConnectPort, the server returns an
+ * updated copy through NtAcceptPort.ConnectionReply, and the client receives
+ * the result in the same buffer. ClientViewBase is the mapping in the client
+ * process, while ServerViewBase is the corresponding mapping in CSRSS.
+ */
 typedef struct _CSR_API_CONNECTINFO {
     PORT_MESSAGE Header;
     HANDLE ObjectDirectory; // Unused on Windows >= 2k3

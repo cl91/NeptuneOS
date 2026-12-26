@@ -27,10 +27,6 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
     NTSTATUS Status;
     SIZE_T PortNameLength;
     UNICODE_STRING PortName = {};
-    LARGE_INTEGER CsrSectionViewSize;
-    HANDLE CsrSectionHandle;
-    PORT_VIEW LpcWrite;
-    REMOTE_PORT_VIEW LpcRead;
     SECURITY_QUALITY_OF_SERVICE SecurityQos;
     SID_IDENTIFIER_AUTHORITY NtSidAuthority = { SECURITY_NT_AUTHORITY };
     PSID SystemSid = NULL;
@@ -73,24 +69,6 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
 	goto Err;
     }
 
-    /* Create a section for the port memory */
-    CsrSectionViewSize.QuadPart = CSR_CSRSS_SECTION_SIZE;
-    Status = NtCreateSection(&CsrSectionHandle, SECTION_ALL_ACCESS, NULL,
-			     &CsrSectionViewSize, PAGE_READWRITE, SEC_RESERVE, NULL);
-    if (!NT_SUCCESS(Status)) {
-	DPRINT1("Failure allocating CSR Section, status 0x%x\n", Status);
-	goto Err;
-    }
-
-    /* Set up the port view structures to match them with the section */
-    LpcWrite.SectionHandle = CsrSectionHandle;
-    LpcWrite.SectionOffset = 0;
-    LpcWrite.ViewSize = CsrSectionViewSize.LowPart;
-    LpcWrite.ViewBase = 0;
-    LpcWrite.ViewRemoteBase = 0;
-    LpcRead.ViewSize = 0;
-    LpcRead.ViewBase = 0;
-
     /* Setup the QoS */
     SecurityQos.ImpersonationLevel = SecurityImpersonation;
     SecurityQos.ContextTrackingMode = SECURITY_DYNAMIC_TRACKING;
@@ -107,23 +85,34 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
     if (!NT_SUCCESS(Status)) {
 	/* Failure */
 	DPRINT1("Couldn't allocate SID\n");
-	NtClose(CsrSectionHandle);
 	goto Err;
     }
 
-    /* Connect to the port */
-    Status = NtConnectPort(CsrApiPort, &SecurityQos, &CsrCommPort, NULL, &LpcWrite,
-			   SystemSid, &LpcRead, NULL, &ConnectionInfo.Header);
+    /*
+     * Connect to the port. The server creates and maps the capture section and
+     * returns the resulting views in ConnectionInfo. Note that we pass NULL to
+     * the port views in NtConnectPort as they are used specifically for spilling
+     * port messages that are too long to fit in seL4's message buffers.
+     */
+    Status = NtConnectPort(CsrApiPort, &SecurityQos, &CsrCommPort, NULL, NULL,
+			   SystemSid, NULL, NULL, &ConnectionInfo.Header);
     RtlFreeSid(SystemSid);
-    NtClose(CsrSectionHandle);
     if (!NT_SUCCESS(Status)) {
 	/* Failure */
 	DPRINT1("Couldn't connect to CSR port\n");
 	goto Err;
     }
 
+    if (ConnectionInfo.Header.TotalLength != sizeof(ConnectionInfo) ||
+	!ConnectionInfo.ClientViewBase || !ConnectionInfo.ServerViewBase) {
+	DPRINT1("Invalid connection reply from CSR port\n");
+	Status = STATUS_INVALID_MESSAGE;
+	goto Err;
+    }
+
     /* Save the delta between the sections, for capture usage later */
-    CsrPortMemoryDelta = (ULONG_PTR)LpcWrite.ViewRemoteBase - (ULONG_PTR)LpcWrite.ViewBase;
+    CsrPortMemoryDelta = (ULONG_PTR)ConnectionInfo.ServerViewBase -
+			 (ULONG_PTR)ConnectionInfo.ClientViewBase;
 
     /* Save the Process */
     CsrProcessId = ConnectionInfo.ServerProcessId;
@@ -133,7 +122,8 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
     NtCurrentPeb()->ReadOnlyStaticServerData = ConnectionInfo.SharedStaticServerData;
 
     /* Create the port heap */
-    CsrPortHeap = RtlCreateHeap(0, LpcWrite.ViewBase, LpcWrite.ViewSize, PAGE_SIZE, 0, 0);
+    CsrPortHeap = RtlCreateHeap(0, ConnectionInfo.ClientViewBase,
+				CSR_CSRSS_SECTION_SIZE, PAGE_SIZE, 0, 0);
     if (CsrPortHeap == NULL) {
 	/* Failure */
 	DPRINT1("Couldn't create heap for CSR port\n");
