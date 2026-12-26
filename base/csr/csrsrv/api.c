@@ -235,8 +235,8 @@ static NTSTATUS CsrpApiHandleConnectionRequest(IN PCLIENT_ID ClientId,
 
     /* Allow the connection and return debugging flag */
     ConnectInfo->DebugFlags = CsrSrv->DebugFlags;
-    ConnectInfo->PortViewBase = ClientViewBase;
-    ConnectInfo->PortViewRemoteBase = ServerViewBase;
+    ConnectInfo->ClientViewBase = ClientViewBase;
+    ConnectInfo->ServerViewBase = ServerViewBase;
     AllowConnection = TRUE;
 
 accept:
@@ -247,7 +247,7 @@ accept:
     ASSERT(!AllowConnection || (CsrProcess && CsrThread->CsrPrivate));
     Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort,
 			  AllowConnection ? (ULONG_PTR)ClientId->UniqueThread : 0,
-			  ClientId, AllowConnection, NULL, NULL, NULL);
+			  ClientId, AllowConnection, &ConnectInfo->Header, NULL, NULL);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("CSRSS: NtAcceptPort - failed.  Status == %X\n", Status);
 	if (AllowConnection) {
@@ -256,15 +256,14 @@ accept:
 	}
     } else if (AllowConnection) {
 	if (CsrSrv->DebugFlags & 2) {
-	    DPRINT1("CSRSS: ClientId: %p.%p has ClientView: Base=%p, Size=%x\n",
+	    DPRINT1("CSRSS: ClientId: %p.%p has ServerView: Base=%p, Size=%x\n",
 		    ClientId->UniqueProcess, ClientId->UniqueThread, ServerViewBase,
 		    CSR_CSRSS_SECTION_SIZE);
 	}
 
-	/* Set some Port Data in the Process */
+	/* Set the server-side view data in the process. */
 	CsrProcess->ServerViewBase = ServerViewBase;
-	CsrProcess->ClientViewBase = (ULONG_PTR)ClientViewBase;
-	CsrProcess->ClientViewBounds = (ULONG_PTR)ClientViewBase + CSR_CSRSS_SECTION_SIZE;
+	CsrProcess->ServerViewBounds = (ULONG_PTR)ServerViewBase + CSR_CSRSS_SECTION_SIZE;
     } else {
 	DPRINT1("CSRSS: Rejecting Connection Request from ClientId: %p.%p\n",
 		ClientId->UniqueProcess, ClientId->UniqueThread);
@@ -312,6 +311,8 @@ static BOOLEAN CsrpCaptureArguments(IN PCSR_THREAD CsrThread,
     ULONG PointerCount = 0;
     PULONG_PTR OffsetPointer;
     ULONG_PTR CurrentOffset;
+    ULONG_PTR ServerViewBase = (ULONG_PTR)CsrProcess->ServerViewBase;
+    ULONG_PTR ServerViewBounds = CsrProcess->ServerViewBounds;
 
     /* Get the buffer we got from whoever called csrdll */
     ClientCaptureBuffer = ApiMessage->CsrCaptureData;
@@ -319,10 +320,10 @@ static BOOLEAN CsrpCaptureArguments(IN PCSR_THREAD CsrThread,
     /* Use SEH to validate and capture the client buffer */
     __try {
 	/* Check whether at least the buffer's header is inside our mapped section */
-	if (((ULONG_PTR)ClientCaptureBuffer < CsrProcess->ClientViewBase) ||
+	if (((ULONG_PTR)ClientCaptureBuffer < ServerViewBase) ||
 	    (((ULONG_PTR)ClientCaptureBuffer +
 	      FIELD_OFFSET(CSR_CAPTURE_BUFFER, PointerOffsetsArray)) >=
-	     CsrProcess->ClientViewBounds)) {
+	     ServerViewBounds)) {
 #ifdef CSR_DBG
 	    DPRINT1("*** CSRSS: CaptureBuffer outside of ClientView 1\n");
 	    if (NtCurrentPeb()->BeingDebugged)
@@ -342,7 +343,7 @@ static BOOLEAN CsrpCaptureArguments(IN PCSR_THREAD CsrThread,
 	 */
 	EndOfClientBuffer = (ULONG_PTR)ClientCaptureBuffer + Length;
 	if ((EndOfClientBuffer < (ULONG_PTR)ClientCaptureBuffer) ||
-	    (EndOfClientBuffer >= CsrProcess->ClientViewBounds)) {
+	    (EndOfClientBuffer >= ServerViewBounds)) {
 #ifdef CSR_DBG
 	    DPRINT1("*** CSRSS: CaptureBuffer outside of ClientView 2\n");
 	    if (NtCurrentPeb()->BeingDebugged)

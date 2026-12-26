@@ -48,8 +48,8 @@ typedef struct _CSR_API_CONNECTINFO {
     ULONG SizeOfTebData;
     ULONG NumberOfServerDllNames;
     HANDLE ServerProcessId;
-    PVOID PortViewBase;
-    PVOID PortViewRemoteBase;
+    PVOID ClientViewBase;
+    PVOID ServerViewBase;
 } CSR_API_CONNECTINFO, *PCSR_API_CONNECTINFO;
 
 // We must have a size at most equal to the maximum acceptable LPC data size.
