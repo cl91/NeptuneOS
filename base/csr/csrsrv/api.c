@@ -247,7 +247,7 @@ accept:
     ASSERT(!AllowConnection || (CsrProcess && CsrThread->CsrPrivate));
     Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort,
 			  AllowConnection ? (ULONG_PTR)ClientId->UniqueThread : 0,
-			  ClientId, AllowConnection, NULL, NULL);
+			  ClientId, AllowConnection, NULL, NULL, NULL);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("CSRSS: NtAcceptPort - failed.  Status == %X\n", Status);
 	if (AllowConnection) {
@@ -1093,7 +1093,7 @@ NTAPI NTSTATUS CsrStartServer(VOID)
 		    Status = CsrpApiHandleConnectionRequest(&ClientId, ConnectInfo);
 		} else {
 		    Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort, 0,
-					  &ClientId, FALSE, NULL, NULL);
+					  &ClientId, FALSE, NULL, NULL, NULL);
 		}
 		/* The calls above should always return success unless the client
 		 * canceled the connection request using NtAsyncCancel(). */

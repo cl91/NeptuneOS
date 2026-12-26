@@ -534,6 +534,7 @@ NTSTATUS NtAcceptPort(IN ASYNC_STATE AsyncState,
 		      IN ULONG_PTR PortContext,
 		      IN PCLIENT_ID ClientId,
 		      IN BOOLEAN AcceptConnection,
+		      IN OPTIONAL PPORT_MESSAGE ConnectionReply,
 		      IN OUT OPTIONAL PPORT_VIEW ServerView,
 		      OUT OPTIONAL REMOTE_PORT_VIEW *ClientView)
 {
@@ -571,6 +572,20 @@ NTSTATUS NtAcceptPort(IN ASYNC_STATE AsyncState,
 	goto out;
     }
 
+    /* If the LPC server has supplied a connection reply, make sure it does not exceed
+     * the LPC client's connection info buffer, so it can be safely copied back to it. */
+    if (ConnectionReply) {
+	if (!Connection->ConnectionInformation ||
+	    ConnectionReply->TotalLength < sizeof(PORT_MESSAGE)) {
+	    Status = STATUS_INVALID_PARAMETER;
+	    goto out;
+	}
+	if (ConnectionReply->TotalLength > Connection->ConnectionInformationLength) {
+	    Status = STATUS_BUFFER_TOO_SMALL;
+	    goto out;
+	}
+    }
+
     if (!AcceptConnection) {
 	Status = STATUS_SUCCESS;
 	goto refuse;
@@ -601,6 +616,12 @@ refuse:
 	Connection->EventObject = NULL;
     }
 ok:
+    if (ConnectionReply) {
+	ULONG ReplyLength = ConnectionReply->TotalLength;
+	RtlCopyMemory(Connection->ConnectionInformation, ConnectionReply,
+		      ReplyLength);
+	Connection->ConnectionInformationLength = ReplyLength;
+    }
     KeSetEvent(&Connection->Connected);
 out:
     assert(Port);
@@ -687,7 +708,7 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
 		       IN OPTIONAL PISID RequiredServerSid,
 		       OUT OPTIONAL REMOTE_PORT_VIEW *ServerView,
 		       OUT OPTIONAL ULONG *MaxMessageLength,
-		       IN OPTIONAL PPORT_MESSAGE ConnectionInformation)
+		       IN OUT OPTIONAL PPORT_MESSAGE ConnectionInformation)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
     ASYNC_BEGIN(State, Thread, Locals, {
@@ -767,6 +788,13 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
     }
 
     assert(!Locals->Connection->ClientExitStatus);
+    /* Copy the server's reply into the client's service message buffer. */
+    if (ConnectionInformation) {
+	assert(Locals->Connection->ConnectionInformation);
+	assert(Locals->Connection->ConnectionInformationLength >= sizeof(PORT_MESSAGE));
+	RtlCopyMemory(ConnectionInformation, Locals->Connection->ConnectionInformation,
+		      Locals->Connection->ConnectionInformationLength);
+    }
     PHANDLE_TABLE_ENTRY Entry = NULL;
     if (Locals->Connection->ConnectionRefused) {
 	Status = STATUS_CONNECTION_REFUSED;

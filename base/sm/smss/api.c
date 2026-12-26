@@ -141,7 +141,7 @@ static NTAPI ULONG SmApiListenThread(IN PVOID Parameter)
 	}
 
 	Status = NtAcceptPort(NULL, SmApiPort, (ULONG_PTR)ClientId.UniqueThread,
-			      &ClientId, TRUE, NULL, NULL);
+			      &ClientId, TRUE, NULL, NULL, NULL);
 	if (Status == STATUS_INVALID_CID) {
 	    continue;
 	}
