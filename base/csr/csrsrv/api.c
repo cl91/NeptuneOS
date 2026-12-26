@@ -836,6 +836,9 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	    }
 #endif
 
+	    /* Assume success before capture validation and API dispatch. */
+	    CsrMsg.Status = STATUS_SUCCESS;
+
 	    /* Check if there's a capture buffer */
 	    if (CsrMsg.CsrCaptureData) {
 		/* Capture the arguments */
