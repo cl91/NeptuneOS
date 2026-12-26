@@ -115,7 +115,7 @@
 @ stdcall NtQueryInformationAtom(long long ptr long ptr)
 @ stdcall NtCreatePort(ptr ptr ptr long)
 @ stdcall NtListenPort(ptr ptr ptr ptr)
-@ stdcall NtAcceptPort(ptr ptr ptr ptr long ptr ptr)
+@ stdcall NtAcceptPort(ptr ptr ptr ptr long ptr ptr ptr)
 @ stdcall NtRequestExceptionPort(ptr)
 @ stdcall NtReplyExceptionPort(ptr ptr long long)
 @ stdcall NtReplyDebugPort(ptr ptr long long)

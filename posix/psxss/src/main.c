@@ -138,7 +138,7 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     CHECK_STATUS(Status, "NtListenPort");
 
     Status = NtAcceptPort(NULL, PortHandle, (ULONG_PTR)ClientId.UniqueThread, &ClientId,
-			  TRUE, NULL, NULL);
+			  TRUE, NULL, NULL, NULL);
     CHECK_STATUS(Status, "NtAcceptPort");
 
     while (TRUE) {

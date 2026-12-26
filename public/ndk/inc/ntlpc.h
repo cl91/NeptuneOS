@@ -125,6 +125,7 @@ NTAPI NTSYSAPI NTSTATUS NtAcceptPort(OUT OPTIONAL HANDLE *EventHandle,
 				     IN ULONG_PTR PortContext,
 				     IN PCLIENT_ID ClientId,
 				     IN BOOLEAN AcceptConnection,
+				     IN OPTIONAL PPORT_MESSAGE ConnectionReply,
 				     IN OUT OPTIONAL PPORT_VIEW ServerView,
 				     OUT OPTIONAL PREMOTE_PORT_VIEW ClientView);
 
@@ -158,7 +159,7 @@ NTAPI NTSYSAPI NTSTATUS NtConnectPort(IN HANDLE PortHandle,
 				      IN OPTIONAL PSID RequiredServerSid,
 				      IN OUT OPTIONAL PREMOTE_PORT_VIEW ServerView,
 				      OUT OPTIONAL PULONG MaxMessageLength,
-				      IN OPTIONAL PPORT_MESSAGE ConnectionInformation);
+				      IN OUT OPTIONAL PPORT_MESSAGE ConnectionInformation);
 
 /*
  * Port disconnection (client)
