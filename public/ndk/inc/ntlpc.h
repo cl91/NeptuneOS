@@ -90,6 +90,9 @@ NTAPI NTSYSAPI NTSTATUS NtCreatePort(OUT PHANDLE PortHandle,
 
 /*
  * Port listening (server)
+ *
+ * The initial Message->TotalLength specifies the receive buffer size. On
+ * success, it is replaced by the actual message length.
  */
 NTAPI NTSYSAPI NTSTATUS NtListenPort(IN HANDLE PortHandle,
 				     OUT CLIENT_ID *ClientId,
@@ -119,6 +122,16 @@ NTAPI NTSYSAPI NTSTATUS NtReplyDebugPort(IN HANDLE PortHandle,
 
 /*
  * Port accept (server)
+ *
+ * ConnectionReply optionally returns modified connection data to the blocked
+ * NtConnectPort caller. It may be shorter than the original connection message,
+ * but cannot exceed its length. Servers correlate connection messages by
+ * ClientId and do not allocate a message ID for them.
+ *
+ * The ServerView and ClientView are views to an optional section object used to
+ * spill message bodies that are too large to fit in the fixed seL4 IPC buffer.
+ * Note that CSRSS allocates its own port views and pass them to clients in the
+ * connection info. Those are unrelated to the ServerView and ClientView below.
  */
 NTAPI NTSYSAPI NTSTATUS NtAcceptPort(OUT OPTIONAL HANDLE *EventHandle,
 				     IN HANDLE PortHandle,
@@ -150,6 +163,11 @@ NTAPI NTSYSAPI NTSTATUS NtOpenPortA(OUT HANDLE *PortHandle,
 
 /*
  * Port connection (client)
+ *
+ * ConnectionInformation is an optional in/out PORT_MESSAGE. The reply returned
+ * by the server has a TotalLength no greater than the original message length.
+ *
+ * ClientView and ServerView are message-spill mappings (see comment in NtAcceptPort).
  */
 NTAPI NTSYSAPI NTSTATUS NtConnectPort(IN HANDLE PortHandle,
 				      IN PSECURITY_QUALITY_OF_SERVICE SecurityQos,
