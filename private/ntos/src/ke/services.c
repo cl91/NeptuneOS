@@ -338,6 +338,25 @@ static inline BOOLEAN KiValidateThreadContext(IN MWORD IpcBufferServerAddr,
     return KiServiceValidateArgument(MsgWord, sizeof(THREAD_CONTEXT), Optional);
 }
 
+static inline BOOLEAN KiValidatePortMessage(IN MWORD IpcBufferServerAddr,
+					    IN MWORD MsgWord,
+					    IN BOOLEAN Optional)
+{
+    if (MsgWord == 0) {
+	return Optional;
+    }
+    if (!KiServiceValidateArgument(MsgWord, 0, FALSE)) {
+	return FALSE;
+    }
+    SERVICE_ARGUMENT Arg = { .Word = MsgWord };
+    if (Arg.BufferSize < sizeof(PORT_MESSAGE) ||
+	Arg.BufferSize > LPC_MAX_MESSAGE_LENGTH) {
+	return FALSE;
+    }
+    PPORT_MESSAGE Message = KiServiceGetArgument(IpcBufferServerAddr, MsgWord);
+    return Message->TotalLength == Arg.BufferSize;
+}
+
 static inline BOOLEAN KiValidateUnicodeString(IN MWORD IpcBufferServerAddr,
 					      IN MWORD MsgWord,
 					      IN BOOLEAN Optional)
@@ -558,6 +577,34 @@ static inline NTSTATUS KiServiceMapBuffer5(IN PTHREAD Thread,
 				BufferLength, ServerAddress));
 	*Mapped = TRUE;
     }
+    return STATUS_SUCCESS;
+}
+
+static inline NTSTATUS KiMapPortMessage(IN PTHREAD Thread,
+					OUT BOOLEAN *Mapped,
+					OUT PPORT_MESSAGE *ServerAddress,
+					IN MWORD ClientAddress)
+{
+    if (!KiValidatePortMessage(Thread->IpcBufferServerAddr, ClientAddress, FALSE)) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    *Mapped = FALSE;
+    *ServerAddress = KiServiceGetArgument(Thread->IpcBufferServerAddr, ClientAddress);
+    return STATUS_SUCCESS;
+}
+
+static inline NTSTATUS KiMapHardErrorMessage(IN PTHREAD Thread,
+					     OUT BOOLEAN *Mapped,
+					     OUT PHARDERROR_MSG *ServerAddress,
+					     IN MWORD ClientAddress)
+{
+    PPORT_MESSAGE PortMessage = NULL;
+    RET_ERR(KiMapPortMessage(Thread, Mapped, &PortMessage, ClientAddress));
+    PHARDERROR_MSG Message = (PHARDERROR_MSG)PortMessage;
+    if (!KiValidateHardErrorMessage(Message)) {
+	return STATUS_INVALID_MESSAGE;
+    }
+    *ServerAddress = Message;
     return STATUS_SUCCESS;
 }
 

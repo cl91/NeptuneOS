@@ -171,7 +171,7 @@ typedef struct _HARDWARE_COUNTER {
 #define PROCESS_EXCEPTION_PORT_ALL_STATE_FLAGS    ((ULONG_PTR)((1UL << PROCESS_EXCEPTION_PORT_ALL_STATE_BITS) - 1))
 
 typedef struct _PROCESS_EXCEPTION_PORT {
-    LOCAL_HANDLE ExceptionPortHandle;
+    HANDLE ExceptionPortHandle;
     ULONG StateFlags;
 } PROCESS_EXCEPTION_PORT, *PPROCESS_EXCEPTION_PORT;
 
@@ -478,8 +478,8 @@ NTAPI NTSYSAPI NTSTATUS NtCreateProcess(OUT PHANDLE ProcessHandle,
 					IN HANDLE ParentProcess,
 					IN BOOLEAN InheritObjectTable,
 					IN OPTIONAL HANDLE SectionHandle,
-					IN OPTIONAL LOCAL_HANDLE DebugPort,
-					IN OPTIONAL LOCAL_HANDLE ExceptionPort);
+					IN OPTIONAL HANDLE DebugPort,
+					IN OPTIONAL HANDLE ExceptionPort);
 
 NTAPI NTSYSAPI NTSTATUS NtCreateProcessEx(OUT PHANDLE ProcessHandle,
 					  IN ACCESS_MASK DesiredAccess,
@@ -487,8 +487,8 @@ NTAPI NTSYSAPI NTSTATUS NtCreateProcessEx(OUT PHANDLE ProcessHandle,
 					  IN HANDLE ParentProcess,
 					  IN ULONG Flags,
 					  IN OPTIONAL HANDLE SectionHandle,
-					  IN OPTIONAL LOCAL_HANDLE DebugPort,
-					  IN OPTIONAL LOCAL_HANDLE ExceptionPort,
+					  IN OPTIONAL HANDLE DebugPort,
+					  IN OPTIONAL HANDLE ExceptionPort,
 					  IN BOOLEAN InJob);
 
 NTAPI NTSYSAPI NTSTATUS NtOpenProcess(OUT PHANDLE ProcessHandle,

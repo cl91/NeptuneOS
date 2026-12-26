@@ -963,8 +963,8 @@ NTSTATUS NtCreateProcess(IN ASYNC_STATE State,
                          IN HANDLE ParentProcess,
                          IN BOOLEAN InheritObjectTable,
                          IN HANDLE SectionHandle,
-                         IN LOCAL_HANDLE DebugPort,
-                         IN LOCAL_HANDLE ExceptionPort)
+                         IN HANDLE DebugPort,
+                         IN HANDLE ExceptionPort)
 {
     return NtCreateProcessEx(State, ProcessHandle, DesiredAccess, ObjectAttributes,
 			     ParentProcess, InheritObjectTable, SectionHandle,
@@ -978,8 +978,8 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
 			   IN HANDLE ParentProcess,
 			   IN ULONG Flags,
 			   IN HANDLE SectionHandle,
-			   IN LOCAL_HANDLE DebugPort,
-			   IN LOCAL_HANDLE ExceptionPort,
+			   IN HANDLE DebugPort,
+			   IN HANDLE ExceptionPort,
 			   IN BOOLEAN InJob)
 {
     PTHREAD Thread = State.AsyncContext->Thread;
@@ -1013,31 +1013,68 @@ NTSTATUS NtCreateProcessEx(IN ASYNC_STATE State,
 	return STATUS_NO_TOKEN;
     }
 
+    PLPC_PORT_OBJECT DebugPortObject = NULL;
+    PLPC_PORT_OBJECT ExceptionPortObject = NULL;
     PPROCESS Process = NULL;
+    if (DebugPort) {
+	Status = ObReferenceObjectByHandle(Thread, DebugPort, PORT_CONNECT,
+					   OBJECT_TYPE_LPC_PORT,
+					   (POBJECT *)&DebugPortObject, NULL);
+	if (!NT_SUCCESS(Status)) {
+	    goto Fail;
+	}
+    }
+    if (ExceptionPort) {
+	Status = ObReferenceObjectByHandle(Thread, ExceptionPort, PORT_CONNECT,
+					   OBJECT_TYPE_LPC_PORT,
+					   (POBJECT *)&ExceptionPortObject, NULL);
+	if (!NT_SUCCESS(Status)) {
+	    goto Fail;
+	}
+    }
+
     /* The newly created process will increase the reference count of the image section
      * object and decrease it when the process exits or is terminated. */
     Status = PspCreateProcess(Section, NULL, Parent->PrimaryToken, &Process);
     ObDereferenceObject(Parent);
+    Parent = NULL;
     if (!NT_SUCCESS(Status)) {
-	return Status;
+	goto Fail;
     }
     /* Like the case of thread objects, the newly created thread object will have
      * refcount 2, but we don't make decrement its refcount at this point. That is
      * done in PsTerminateProcess, when the process exits. */
-    RET_ERR_EX(ObCreateHandle(Thread->Process, Process, DesiredAccess,
-			      ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
-			      FALSE, ProcessHandle, NULL),
-	       ObDereferenceObject(Process));
+    Status = ObCreateHandle(Thread->Process, Process, DesiredAccess,
+			    ObjectAttributes.Attributes & (OBJ_INHERIT | OBJ_KERNEL_HANDLE),
+			    FALSE, ProcessHandle, NULL);
+    if (!NT_SUCCESS(Status)) {
+	goto Fail;
+    }
 
     /* The NT kernel sets the ArbitraryUserPointer member of the calling thread's TIB
      * to the newly created thread's PEB address so the usermode loader (which runs
      * inside the calling thread) knows where the PEB of the new process is. */
     ((PNT_TIB)(Thread->IpcBufferServerAddr + NT_TIB_OFFSET))->ArbitraryUserPointer =
 	(PVOID)Process->InitInfo.PebAddress;
-    Process->DebugPort = DebugPort;
-    Process->ExceptionPort = ExceptionPort;
+    Process->DebugPort = DebugPortObject;
+    Process->ExceptionPort = ExceptionPortObject;
 
     return STATUS_SUCCESS;
+
+Fail:
+    if (DebugPortObject) {
+	ObDereferenceObject(DebugPortObject);
+    }
+    if (ExceptionPortObject) {
+	ObDereferenceObject(ExceptionPortObject);
+    }
+    if (Process) {
+	ObDereferenceObject(Process);
+    }
+    if (Parent) {
+	ObDereferenceObject(Parent);
+    }
+    return Status;
 }
 
 NTSTATUS NtOpenProcess(IN ASYNC_STATE AsyncState,

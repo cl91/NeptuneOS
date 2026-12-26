@@ -1751,7 +1751,7 @@ WINAPI BOOL CreateProcessInternalW(IN HANDLE hUserToken, IN LPCWSTR lpApplicatio
     PBASE_CREATE_PROCESS CreateProcessMsg;
     PCSR_CAPTURE_BUFFER CaptureBuffer;
     PVOID PrivilegeState, RealTimePrivilegeState;
-    LOCAL_HANDLE DebugPort;
+    HANDLE DebugPort;
     HANDLE TokenHandle, JobHandle, KeyHandle, ThreadHandle;
     HANDLE FileHandle, SectionHandle, ProcessHandle;
     ULONG ResumeCount;

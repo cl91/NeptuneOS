@@ -43,14 +43,16 @@ static const INFORMATION_CLASS_INFO PspProcessInfoClass[] = {
 	     ICIF_SET),
 
     /* ProcessDebugPort */
-    IQS_SAME(HANDLE,
-	     ULONG,
-	     ICIF_QUERY),
+    IQS(ULONG_PTR,
+	ULONG,
+	HANDLE,
+	ULONG,
+	ICIF_QUERY | ICIF_SET),
 
     /* ProcessExceptionPort */
     IQS_SAME(PROCESS_EXCEPTION_PORT,
 	     ULONG,
-	     ICIF_QUERY | ICIF_SET),
+	     ICIF_SET),
 
     /* ProcessAccessToken */
     IQS_SAME(PROCESS_ACCESS_TOKEN,
@@ -441,6 +443,28 @@ static inline NTSTATUS PspDefaultQueryInfoBufferCheck(ULONG Class,
     return STATUS_SUCCESS;
 }
 
+static inline NTSTATUS PspDefaultSetInfoBufferCheck(ULONG Class,
+						    const INFORMATION_CLASS_INFO *ClassList,
+						    ULONG ClassListEntries,
+						    ULONG BufferLength)
+{
+    if (Class >= ClassListEntries) {
+	return STATUS_INVALID_INFO_CLASS;
+    }
+
+    if (!(ClassList[Class].Flags & ICIF_SET)) {
+	return STATUS_INVALID_INFO_CLASS;
+    }
+
+    if ((ClassList[Class].RequiredSizeSet > 0 &&
+	 BufferLength != ClassList[Class].RequiredSizeSet)
+	&& (!(ClassList[Class].Flags & ICIF_SET_SIZE_VARIABLE))) {
+	return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NtQueryInformationProcess(IN ASYNC_STATE State,
                                    IN HANDLE ProcessHandle,
                                    IN PROCESS_INFORMATION_CLASS ProcessInformationClass,
@@ -534,15 +558,9 @@ NTSTATUS NtQueryInformationProcess(IN ASYNC_STATE State,
 	break;
 #endif
 
-    case ProcessExceptionPort:
-	/* Return whether or not we have a process exception port */
-	((PPROCESS_EXCEPTION_PORT)Info)->ExceptionPortHandle = Process->ExceptionPort;
-	((PPROCESS_EXCEPTION_PORT)Info)->StateFlags = 0;
-	break;
-
     case ProcessDebugPort:
 	/* Return whether or not we have a process debug port */
-	*(PLOCAL_HANDLE)Info = Process->DebugPort;
+	*(PULONG_PTR)Info = (ULONG_PTR)(BOOLEAN)(Process->DebugPort != NULL);
 	break;
 
 #if 0
@@ -783,6 +801,25 @@ NTSTATUS NtQueryInformationThread(IN ASYNC_STATE State,
     return Status;
 }
 
+static NTSTATUS PspSetProcessPort(IN PTHREAD Thread,
+				  IN PLPC_PORT_OBJECT *Port,
+				  IN HANDLE PortHandle)
+{
+    PLPC_PORT_OBJECT NewPort = NULL;
+    if (PortHandle) {
+	RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
+					  OBJECT_TYPE_LPC_PORT,
+					  (POBJECT *)&NewPort, NULL));
+    }
+
+    PLPC_PORT_OBJECT OldPort = *Port;
+    *Port = NewPort;
+    if (OldPort) {
+	ObDereferenceObject(OldPort);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NtSetInformationProcess(IN ASYNC_STATE State,
                                  IN HANDLE ProcessHandle,
                                  IN PROCESS_INFORMATION_CLASS ProcessInformationClass,
@@ -792,35 +829,34 @@ NTSTATUS NtSetInformationProcess(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
     /* Verify Information Class validity */
-    RET_ERR(PspDefaultQueryInfoBufferCheck(ProcessInformationClass,
-					   PspProcessInfoClass,
-					   RTL_NUMBER_OF(PspProcessInfoClass),
-					   Buffer,
-					   ProcessInformationLength,
-					   NULL));
+    RET_ERR(PspDefaultSetInfoBufferCheck(ProcessInformationClass,
+					 PspProcessInfoClass,
+					 RTL_NUMBER_OF(PspProcessInfoClass),
+					 ProcessInformationLength));
 
     PPROCESS Process = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle, PROCESS_SET_INFORMATION,
 				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process, NULL));
     assert(Process != NULL);
-    ObDereferenceObject(Process);
     /* Check the information class */
     NTSTATUS Status = STATUS_SUCCESS;
     switch (ProcessInformationClass) {
     case ProcessExceptionPort:
 	/* Set the process exception port */
-	Process->ExceptionPort = ((PPROCESS_EXCEPTION_PORT)Buffer)->ExceptionPortHandle;
+	Status = PspSetProcessPort(Thread, &Process->ExceptionPort,
+				   ((PPROCESS_EXCEPTION_PORT)Buffer)->ExceptionPortHandle);
 	break;
 
     case ProcessDebugPort:
 	/* Set the process debug port */
-	Process->DebugPort = *(PLOCAL_HANDLE)Buffer;
+	Status = PspSetProcessPort(Thread, &Process->DebugPort, *(PHANDLE)Buffer);
 	break;
 
     default:
 	UNIMPLEMENTED_ROUTINE;
 	Status = STATUS_NOT_IMPLEMENTED;
     }
+    ObDereferenceObject(Process);
     return Status;
 
 }
@@ -834,12 +870,10 @@ NTSTATUS NtSetInformationThread(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
     /* Verify Information Class validity */
-    RET_ERR(PspDefaultQueryInfoBufferCheck(ThreadInformationClass,
-					   PspThreadInfoClass,
-					   RTL_NUMBER_OF(PspThreadInfoClass),
-					   Info,
-					   ThreadInformationLength,
-					   NULL));
+    RET_ERR(PspDefaultSetInfoBufferCheck(ThreadInformationClass,
+					 PspThreadInfoClass,
+					 RTL_NUMBER_OF(PspThreadInfoClass),
+					 ThreadInformationLength));
 
     PTHREAD QueryThread = NULL;
     RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_SET_INFORMATION,

@@ -71,8 +71,8 @@
     <parameter annotation="in" type="HANDLE" name="ParentProcess" />
     <parameter annotation="in" type="BOOLEAN" name="InheritObjectTable" />
     <parameter annotation="in" type="HANDLE" name="SectionHandle" />
-    <parameter annotation="in" type="LOCAL_HANDLE" name="DebugPort" />
-    <parameter annotation="in" type="LOCAL_HANDLE" name="ExceptionPort" />
+    <parameter annotation="in" type="HANDLE" name="DebugPort" />
+    <parameter annotation="in" type="HANDLE" name="ExceptionPort" />
   </svc>
 
   <svc name="NtCreateProcessEx">
@@ -82,8 +82,8 @@
     <parameter annotation="in" type="HANDLE" name="ParentProcess" />
     <parameter annotation="in" type="ULONG" name="Flags" />
     <parameter annotation="in" type="HANDLE" name="SectionHandle" />
-    <parameter annotation="in" type="LOCAL_HANDLE" name="DebugPort" />
-    <parameter annotation="in" type="LOCAL_HANDLE" name="ExceptionPort" />
+    <parameter annotation="in" type="HANDLE" name="DebugPort" />
+    <parameter annotation="in" type="HANDLE" name="ExceptionPort" />
     <parameter annotation="in" type="BOOLEAN" name="InJob" />
   </svc>
 
@@ -323,9 +323,26 @@
   <svc name="NtListenPort">
     <parameter annotation="in" type="HANDLE" name="PortHandle" />
     <parameter annotation="out" type="ptr::CLIENT_ID" name="ClientId" />
-    <parameter annotation="out opt" type="buf::Void" name="ConnectionInformation" />
-    <parameter annotation="in" type="bufsize::ULONG" name="MaxConnectionInfoLength" />
-    <parameter annotation="out opt" type="bufsize::ULONG" name="ConnectionInformationLength" />
+    <parameter annotation="out" type="ptr::ULONG" name="MessageId" />
+    <parameter annotation="out" type="buf::PortMessage" name="Message" />
+  </svc>
+
+  <svc name="NtRequestExceptionPort">
+    <parameter annotation="in out" type="buf::HardErrorMessage" name="HardErrorMessage" />
+  </svc>
+
+  <svc name="NtReplyExceptionPort" noasync="true">
+    <parameter annotation="in" type="HANDLE" name="PortHandle" />
+    <parameter annotation="in" type="ptr::CLIENT_ID" name="ClientId" />
+    <parameter annotation="in" type="ULONG" name="MessageId" />
+    <parameter annotation="in" type="HARDERROR_RESPONSE" name="Response" />
+  </svc>
+
+  <svc name="NtReplyDebugPort" noasync="true">
+    <parameter annotation="in" type="HANDLE" name="PortHandle" />
+    <parameter annotation="in" type="ptr::CLIENT_ID" name="ClientId" />
+    <parameter annotation="in" type="ULONG" name="MessageId" />
+    <parameter annotation="in" type="NTSTATUS" name="ContinueStatus" />
   </svc>
 
   <svc name="NtAcceptPort">
@@ -353,8 +370,7 @@
     <parameter annotation="in opt" type="Sid" name="RequiredServerSid" />
     <parameter annotation="out opt" type="ptr::REMOTE_PORT_VIEW" name="ServerView" />
     <parameter annotation="out opt" type="ptr::ULONG" name="MaxMessageLength" />
-    <parameter annotation="in opt" type="buf::Void" name="ConnectionInformation" />
-    <parameter annotation="in" type="bufsize::ULONG" name="ConnectionInformationLength" />
+    <parameter annotation="in opt" type="buf::PortMessage" name="ConnectionInformation" />
   </svc>
 
   <svc name="NtDisconnectPort">

@@ -16,6 +16,9 @@ static NTSTATUS EiPortObjectCreateProc(IN POBJECT Object,
     AvlInitializeTree(&Port->Connections);
     KeInitializeSemaphore(&Port->ConnectionRequested, LONG_MAX);
     InitializeListHead(&Port->QueuedConnections);
+    InitializeListHead(&Port->QueuedMessages);
+    InitializeListHead(&Port->ActiveMessages);
+    Port->NextMessageId = 1;
     InsertTailList(&Ctx->ServerProcess->PortObjectList, &Port->ServerProcessLink);
 
     return STATUS_SUCCESS;
@@ -57,6 +60,8 @@ static VOID EiPortObjectDeleteProc(IN POBJECT Self)
     assert(!GetListLength(&Port->QueuedConnections));
     /* Also, there should not be any active connection at this point. */
     assert(!AvlGetFirstNode(&Port->Connections));
+    assert(IsListEmpty(&Port->QueuedMessages));
+    assert(IsListEmpty(&Port->ActiveMessages));
     assert((!Port->ServerProcessLink.Blink && !Port->ServerProcessLink.Flink) ||
 	   (Port->ServerProcessLink.Blink && Port->ServerProcessLink.Flink));
     if (Port->ServerProcessLink.Blink) {
@@ -85,6 +90,65 @@ static NTSTATUS EiCreatePortType()
 NTSTATUS EiInitPortObject()
 {
     return EiCreatePortType();
+}
+
+static VOID EiDetachPortMessage(IN PLPC_PORT_MESSAGE Message)
+{
+    if (Message->State == LpcPortMessageQueued || Message->State == LpcPortMessageActive) {
+	RemoveEntryList(&Message->Link);
+	Message->State = LpcPortMessageCompleted;
+    }
+}
+
+static VOID EiCompletePortMessage(IN PLPC_PORT_MESSAGE Message,
+				  IN NTSTATUS Status,
+				  IN ULONG ReplyStatus)
+{
+    if (Message->State == LpcPortMessageCompleted) {
+	return;
+    }
+    EiDetachPortMessage(Message);
+    Message->CompletionStatus = Status;
+    Message->ReplyStatus = ReplyStatus;
+    KeSetEvent(&Message->Replied);
+}
+
+static VOID EiFreePortMessage(IN PLPC_PORT_MESSAGE Message)
+{
+    EiDetachPortMessage(Message);
+    KeUninitializeEvent(&Message->Replied);
+    if (Message->ClientThread) {
+	ObDereferenceObject(Message->ClientThread);
+    }
+    if (Message->PortObject) {
+	ObDereferenceObject(Message->PortObject);
+    }
+    ExFreePoolWithTag(Message, NTOS_EX_TAG);
+}
+
+static BOOLEAN EiMessageIdInUse(IN PLPC_PORT_OBJECT Port,
+				IN ULONG MessageId)
+{
+    LoopOverList(Message, &Port->QueuedMessages, LPC_PORT_MESSAGE, Link) {
+	if (Message->MessageId == MessageId) {
+	    return TRUE;
+	}
+    }
+    LoopOverList(Message, &Port->ActiveMessages, LPC_PORT_MESSAGE, Link) {
+	if (Message->MessageId == MessageId) {
+	    return TRUE;
+	}
+    }
+    return FALSE;
+}
+
+static ULONG EiAllocateMessageId(IN PLPC_PORT_OBJECT Port)
+{
+    ULONG MessageId;
+    do {
+	MessageId = Port->NextMessageId++;
+    } while (!MessageId || EiMessageIdInUse(Port, MessageId));
+    return MessageId;
 }
 
 static VOID EiDeletePortConnection(IN PLPC_PORT_CONNECTION Connection)
@@ -182,6 +246,19 @@ VOID ExClosePort(IN PLPC_PORT_OBJECT PortObject)
 {
     /* Reference the port object so it does not get deleted too soon. */
     ObReferenceObjectByPointer(PortObject);
+
+    /* No more messages can be queued once the server port is closed. */
+    PortObject->Closed = TRUE;
+    while (!IsListEmpty(&PortObject->QueuedMessages)) {
+	PLPC_PORT_MESSAGE Message = GetIndexedElementOfList(&PortObject->QueuedMessages, 0,
+							    LPC_PORT_MESSAGE, Link);
+	EiCompletePortMessage(Message, STATUS_PORT_CLOSED, ResponseReturnToCaller);
+    }
+    while (!IsListEmpty(&PortObject->ActiveMessages)) {
+	PLPC_PORT_MESSAGE Message = GetIndexedElementOfList(&PortObject->ActiveMessages, 0,
+							    LPC_PORT_MESSAGE, Link);
+	EiCompletePortMessage(Message, STATUS_PORT_CLOSED, ResponseReturnToCaller);
+    }
 
     /* Close all the connections that this port object has. Note if a connection is
      * inserted and has a non-zero client endpoint, it means that the client is no
@@ -308,28 +385,73 @@ NTSTATUS NtOpenPort(IN ASYNC_STATE AsyncState,
 NTSTATUS NtListenPort(IN ASYNC_STATE State,
 		      IN HANDLE PortHandle,
 		      OUT CLIENT_ID *ClientId,
-		      OUT OPTIONAL PVOID ConnectionInformation,
-		      IN ULONG MaxConnectionInfoLength,
-		      OUT OPTIONAL ULONG *ConnectionInformationLength)
+		      OUT PULONG MessageId,
+		      IN OUT PPORT_MESSAGE Message)
 {
     assert(PortHandle);
     assert(ClientId);
+    assert(MessageId);
+    assert(Message);
+    *MessageId = 0;
 
     NTSTATUS Status = STATUS_NTOS_BUG;
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PLPC_PORT_OBJECT PortObject;
+	    ULONG BufferLength;
 	});
+
+    Locals->BufferLength = Message->TotalLength;
+    if (Locals->BufferLength < sizeof(PORT_MESSAGE)) {
+	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER);
+    }
+    if (Locals->BufferLength > LPC_MAX_MESSAGE_LENGTH) {
+	ASYNC_RETURN(State, STATUS_PORT_MESSAGE_TOO_LONG);
+    }
 
     IF_ERR_GOTO(out, Status,
 		ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 					  OBJECT_TYPE_LPC_PORT,
 					  (POBJECT *)&Locals->PortObject, NULL));
 
+    if (Locals->PortObject->Closed) {
+	Status = STATUS_PORT_CLOSED;
+	goto out;
+    }
+
 wait:
     AWAIT(Status, KeWaitForSingleObject, State,
 	  &Locals->PortObject->ConnectionRequested.Header, FALSE, NULL);
 
     if (Status == STATUS_ASYNC_CANCELED) {
+	goto out;
+    }
+
+    if (Locals->PortObject->Closed) {
+	Status = STATUS_PORT_CLOSED;
+	goto out;
+    }
+
+    if (!IsListEmpty(&Locals->PortObject->QueuedMessages)) {
+	PLPC_PORT_MESSAGE PortMessage =
+	    GetIndexedElementOfList(&Locals->PortObject->QueuedMessages, 0,
+				    LPC_PORT_MESSAGE, Link);
+	assert(PortMessage->PortObject == Locals->PortObject);
+	assert(PortMessage->State == LpcPortMessageQueued);
+	assert(PortMessage->MessageLength >= sizeof(PORT_MESSAGE));
+	assert(PortMessage->MessageLength <= LPC_MAX_MESSAGE_LENGTH);
+	if (PortMessage->MessageLength > Locals->BufferLength) {
+	    KeReleaseSemaphore(&Locals->PortObject->ConnectionRequested);
+	    Status = STATUS_BUFFER_TOO_SMALL;
+	    goto out;
+	}
+	*ClientId = PortMessage->ClientId;
+	*MessageId = PortMessage->MessageId;
+	RtlCopyMemory(Message, PortMessage->Message.Buffer,
+		      PortMessage->MessageLength);
+	RemoveEntryList(&PortMessage->Link);
+	InsertTailList(&Locals->PortObject->ActiveMessages, &PortMessage->Link);
+	PortMessage->State = LpcPortMessageActive;
+	Status = STATUS_SUCCESS;
 	goto out;
     }
 
@@ -343,37 +465,42 @@ wait:
     assert(Connection->PortObject == Locals->PortObject);
     if (Connection->ClientExitStatus) {
 	assert(!Connection->ClientThread);
-	*ClientId = Connection->OldClientId;
-	Status = Connection->ClientExitStatus;
-	EiDeletePortConnection(Connection);
 	/* If the client thread canceled the connection request, we do not expose
 	 * this event to the server thread as it should be treated as if the client
 	 * did nothing. In this case we go back and wait for another connection signal. */
-	if (Status == STATUS_REQUEST_CANCELED) {
+	if (Connection->ClientExitStatus == STATUS_REQUEST_CANCELED) {
+	    EiDeletePortConnection(Connection);
 	    goto wait;
-	} else {
-	    goto out;
 	}
+	RtlZeroMemory(Message, sizeof(PORT_MESSAGE));
+	Message->Type = Connection->ClientExitStatus == STATUS_THREAD_IS_TERMINATING ?
+	    LPC_CLIENT_DIED : LPC_PORT_CLOSED;
+	Message->TotalLength = sizeof(PORT_MESSAGE);
+	*ClientId = Connection->OldClientId;
+	EiDeletePortConnection(Connection);
+	Status = STATUS_SUCCESS;
+	goto out;
     }
 
+    ULONG TotalLength = sizeof(PORT_MESSAGE);
     if (Connection->ConnectionInformation) {
-	assert(Connection->ConnectionInformationLength);
-	if (ConnectionInformationLength) {
-	    *ConnectionInformationLength = Connection->ConnectionInformationLength;
-	}
-	if (MaxConnectionInfoLength < Connection->ConnectionInformationLength) {
-	    Status = STATUS_BUFFER_TOO_SMALL;
-	    /* We signal the ConnectionRequested semaphore so the server can try allocating
-	     * a larger buffer and call NtListenPort again. */
-	    KeReleaseSemaphore(&Locals->PortObject->ConnectionRequested);
+	TotalLength = Connection->ConnectionInformationLength;
+	if (TotalLength < sizeof(PORT_MESSAGE) ||
+	    TotalLength > LPC_MAX_MESSAGE_LENGTH) {
+	    Status = STATUS_PORT_MESSAGE_TOO_LONG;
 	    goto out;
 	}
-	assert(ConnectionInformation);
-	if (ConnectionInformation) {
-	    RtlCopyMemory(ConnectionInformation, Connection->ConnectionInformation,
-			  Connection->ConnectionInformationLength);
+	if (TotalLength > Locals->BufferLength) {
+	    KeReleaseSemaphore(&Locals->PortObject->ConnectionRequested);
+	    Status = STATUS_BUFFER_TOO_SMALL;
+	    goto out;
 	}
+	RtlCopyMemory(Message, Connection->ConnectionInformation, TotalLength);
+    } else {
+	RtlZeroMemory(Message, sizeof(PORT_MESSAGE));
     }
+    Message->Type = LPC_CONNECTION_REQUEST;
+    Message->TotalLength = TotalLength;
 
     assert(Connection->ClientThread);
     assert(ListHasEntry(&Connection->ClientThread->LpcConnectionList,
@@ -389,7 +516,8 @@ wait:
     Connection->Node.Key = Key;
     AvlTreeInsertNode(&Locals->PortObject->Connections, Parent, &Connection->Node);
     Connection->ConnectionInserted = TRUE;
-    ClientId->UniqueProcess = (HANDLE)PsGetProcessId(Connection->ClientThread->Process);
+    ClientId->UniqueProcess =
+	(HANDLE)PsGetProcessId(Connection->ClientThread->Process);
     ClientId->UniqueThread = (HANDLE)PsGetThreadId(Connection->ClientThread);
     Status = STATUS_SUCCESS;
 
@@ -559,17 +687,22 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
 		       IN OPTIONAL PISID RequiredServerSid,
 		       OUT OPTIONAL REMOTE_PORT_VIEW *ServerView,
 		       OUT OPTIONAL ULONG *MaxMessageLength,
-		       IN OPTIONAL PVOID ConnectionInformation,
-		       IN ULONG ConnectionInformationLength)
+		       IN OPTIONAL PPORT_MESSAGE ConnectionInformation)
 {
     NTSTATUS Status = STATUS_NTOS_BUG;
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PLPC_PORT_OBJECT PortObject;
 	    PLPC_PORT_CONNECTION Connection;
 	});
-    if ((ConnectionInformation && !ConnectionInformationLength) ||
-	(!ConnectionInformation && ConnectionInformationLength)) {
-	ASYNC_RETURN(State, STATUS_INVALID_PARAMETER)
+    ULONG ConnectionInformationLength = 0;
+    if (ConnectionInformation) {
+	ConnectionInformationLength = ConnectionInformation->TotalLength;
+	if (ConnectionInformationLength < sizeof(PORT_MESSAGE)) {
+	    ASYNC_RETURN(State, STATUS_INVALID_PARAMETER);
+	}
+	if (ConnectionInformationLength > LPC_MAX_MESSAGE_LENGTH) {
+	    ASYNC_RETURN(State, STATUS_PORT_MESSAGE_TOO_LONG);
+	}
     }
     IF_ERR_GOTO(out, Status, ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
 						       OBJECT_TYPE_LPC_PORT,
@@ -604,7 +737,7 @@ NTSTATUS NtConnectPort(IN ASYNC_STATE State,
 	Status = STATUS_INSUFFICIENT_RESOURCES;
 	goto out;
     }
-    if (ConnectionInformation && ConnectionInformationLength) {
+    if (ConnectionInformation) {
 	Locals->Connection->ConnectionInformation =
 	    ExAllocatePoolWithTag(ConnectionInformationLength, NTOS_EX_TAG);
 	if (!Locals->Connection->ConnectionInformation) {
@@ -698,4 +831,137 @@ NTSTATUS NtDisconnectPort(IN ASYNC_STATE State,
 	}
     }
     return STATUS_INVALID_PARAMETER;
+}
+
+/*
+ * Reply to a special (ie. hard error or debug) LPC port message. Note this has
+ * nothing to do with the purely client side port message reply (NtReplyPort).
+ */
+static NTSTATUS EiReplyPortMessage(IN PTHREAD Thread,
+				   IN HANDLE PortHandle,
+				   IN PCLIENT_ID ClientId,
+				   IN ULONG MessageId,
+				   IN LPC_PORT_MESSAGE_TYPE Type,
+				   IN ULONG ReplyStatus)
+{
+    if (!PortHandle || !ClientId || !MessageId) {
+	return STATUS_INVALID_PARAMETER;
+    }
+
+    PLPC_PORT_OBJECT Port = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, PortHandle, PORT_CONNECT,
+				      OBJECT_TYPE_LPC_PORT,
+				      (POBJECT *)&Port, NULL));
+
+    NTSTATUS Status = STATUS_NOT_FOUND;
+    if (Port->Closed) {
+	Status = STATUS_PORT_CLOSED;
+	goto out;
+    }
+
+    LoopOverList(Message, &Port->ActiveMessages, LPC_PORT_MESSAGE, Link) {
+	if (Message->Type == Type &&
+	    Message->MessageId == MessageId &&
+	    Message->ClientId.UniqueProcess == ClientId->UniqueProcess &&
+	    Message->ClientId.UniqueThread == ClientId->UniqueThread) {
+	    EiCompletePortMessage(Message, STATUS_SUCCESS, ReplyStatus);
+	    Status = STATUS_SUCCESS;
+	    break;
+	}
+    }
+
+out:
+    ObDereferenceObject(Port);
+    return Status;
+}
+
+NTSTATUS NtReplyExceptionPort(IN PTHREAD Thread,
+			      IN HANDLE PortHandle,
+			      IN PCLIENT_ID ClientId,
+			      IN ULONG MessageId,
+			      IN HARDERROR_RESPONSE Response)
+{
+    return EiReplyPortMessage(Thread, PortHandle, ClientId, MessageId,
+			      LpcPortExceptionMessage, (ULONG)Response);
+}
+
+NTSTATUS NtReplyDebugPort(IN PTHREAD Thread,
+			  IN HANDLE PortHandle,
+			  IN PCLIENT_ID ClientId,
+			  IN ULONG MessageId,
+			  IN NTSTATUS ContinueStatus)
+{
+    return EiReplyPortMessage(Thread, PortHandle, ClientId, MessageId,
+			      LpcPortDebugMessage, (ULONG)ContinueStatus);
+}
+
+NTSTATUS NtRequestExceptionPort(IN ASYNC_STATE State,
+				IN PHARDERROR_MSG HardErrorMessage)
+{
+    if (!KiValidateHardErrorMessage(HardErrorMessage)) {
+	return STATUS_INVALID_MESSAGE;
+    }
+
+    NTSTATUS Status = STATUS_NTOS_BUG;
+    ASYNC_BEGIN(State, Thread, Locals, {
+	    PLPC_PORT_MESSAGE Message;
+	});
+    Locals->Message = NULL;
+
+    PLPC_PORT_OBJECT Port = Thread->Process->ExceptionPort;
+    if (!Port) {
+	HardErrorMessage->Response = ResponseReturnToCaller;
+	Status = STATUS_SUCCESS;
+	goto out;
+    }
+    if (Port->Closed) {
+	HardErrorMessage->Response = ResponseReturnToCaller;
+	Status = STATUS_PORT_CLOSED;
+	goto out;
+    }
+
+    Locals->Message = ExAllocatePoolWithTag(sizeof(LPC_PORT_MESSAGE), NTOS_EX_TAG);
+    if (!Locals->Message) {
+	ASYNC_RETURN(State, STATUS_NO_MEMORY);
+    }
+    RtlZeroMemory(Locals->Message, sizeof(LPC_PORT_MESSAGE));
+    InitializeListHead(&Locals->Message->Link);
+    KeInitializeEvent(&Locals->Message->Replied, SynchronizationEvent);
+    Locals->Message->Type = LpcPortExceptionMessage;
+    Locals->Message->State = LpcPortMessageQueued;
+    Locals->Message->CompletionStatus = STATUS_PENDING;
+    Locals->Message->ReplyStatus = ResponseReturnToCaller;
+    Locals->Message->MessageLength = HardErrorMessage->Header.TotalLength;
+    RtlCopyMemory(Locals->Message->Message.Buffer, HardErrorMessage,
+		  Locals->Message->MessageLength);
+
+    ObReferenceObjectByPointer(Thread);
+    ObReferenceObjectByPointer(Port);
+    Locals->Message->ClientThread = Thread;
+    Locals->Message->PortObject = Port;
+    Locals->Message->ClientId = PsGetClientId(Thread);
+    Locals->Message->MessageId = EiAllocateMessageId(Port);
+    InsertTailList(&Port->QueuedMessages, &Locals->Message->Link);
+    KeReleaseSemaphore(&Port->ConnectionRequested);
+
+    AWAIT(Status, KeWaitForSingleObject, State,
+	  &Locals->Message->Replied.Header, FALSE, NULL);
+
+    if (Status == STATUS_ASYNC_CANCELED) {
+	goto out;
+    }
+    assert(Status == STATUS_SUCCESS);
+    if (NT_SUCCESS(Locals->Message->CompletionStatus)) {
+	HardErrorMessage->Response = Locals->Message->ReplyStatus;
+	Status = STATUS_SUCCESS;
+    } else {
+	HardErrorMessage->Response = ResponseReturnToCaller;
+	Status = Locals->Message->CompletionStatus;
+    }
+
+out:
+    if (Locals->Message) {
+	EiFreePortMessage(Locals->Message);
+    }
+    ASYNC_END(State, Status);
 }

@@ -34,8 +34,7 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
     SECURITY_QUALITY_OF_SERVICE SecurityQos;
     SID_IDENTIFIER_AUTHORITY NtSidAuthority = { SECURITY_NT_AUTHORITY };
     PSID SystemSid = NULL;
-    CSR_API_CONNECTINFO ConnectionInfo;
-    ULONG ConnectionInfoLength = sizeof(ConnectionInfo);
+    CSR_API_CONNECTINFO ConnectionInfo = {};
 
     DPRINT("%s(%S)\n", __FUNCTION__, ObjectDirectory);
 
@@ -98,6 +97,8 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
     SecurityQos.EffectiveOnly = TRUE;
 
     /* Setup the connection info */
+    ConnectionInfo.Header.Type = LPC_CONNECTION_REQUEST;
+    ConnectionInfo.Header.TotalLength = sizeof(ConnectionInfo);
     ConnectionInfo.DebugFlags = 0;
 
     /* Create a SID for us */
@@ -112,7 +113,7 @@ static NTSTATUS CsrpConnectToServer(_In_ PCWSTR ObjectDirectory)
 
     /* Connect to the port */
     Status = NtConnectPort(CsrApiPort, &SecurityQos, &CsrCommPort, NULL, &LpcWrite,
-			   SystemSid, &LpcRead, NULL, &ConnectionInfo, ConnectionInfoLength);
+			   SystemSid, &LpcRead, NULL, &ConnectionInfo.Header);
     RtlFreeSid(SystemSid);
     NtClose(CsrSectionHandle);
     if (!NT_SUCCESS(Status)) {

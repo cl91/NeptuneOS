@@ -144,12 +144,8 @@ typedef struct _PROCESS {
     ULONG_PTR InheritedFromUniqueProcessId;
     ULONG_PTR BasePriority;
     LIST_ENTRY PortObjectList; /* List of all LPC_PORT_OBJECT that this process has created. */
-    LOCAL_HANDLE ExceptionPort;	  /* Local handle of the LPC communication port. The NT
-				   * Executive does not interpret this field and passes
-				   * it verbatim to the client when requested. */
-    LOCAL_HANDLE DebugPort;	  /* Local handle of the LPC communication port. The NT
-				   * Executive does not interpret this field and passes
-				   * it verbatim to the client when requested. */
+    PLPC_PORT_OBJECT ExceptionPort; /* LPC port for hard errors. */
+    PLPC_PORT_OBJECT DebugPort;	    /* LPC port for debug messages. */
 #ifndef _WIN64
     AVL_NODE CidMapNode;      /* Node in the PspCidMap. Key is mapped PID. */
 #endif

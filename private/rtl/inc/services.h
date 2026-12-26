@@ -279,6 +279,42 @@ static inline PVOID KiServiceGetArgument(IN MWORD IpcBufferAddr,
     return &SVC_MSGBUF_OFFSET_TO_ARG(IpcBufferAddr, Arg.BufferStart, CHAR);
 }
 
+static inline BOOLEAN KiValidateHardErrorMessage(IN PHARDERROR_MSG HardError)
+{
+    ULONG TotalLength = HardError->Header.TotalLength;
+    if (TotalLength < sizeof(HARDERROR_MSG) || TotalLength > LPC_MAX_MESSAGE_LENGTH) {
+	return FALSE;
+    }
+    ULONG Type = (USHORT)HardError->Header.Type &
+	~(LPC_CONTINUATION_REQUIRED | LPC_NO_IMPERSONATE | LPC_LONG_MESSAGE);
+    if (Type != LPC_ERROR_EVENT ||
+	HardError->NumberOfParameters > MAXIMUM_HARDERROR_PARAMETERS) {
+	return FALSE;
+    }
+
+    PUCHAR Base = (PUCHAR)HardError;
+    for (ULONG i = 0; i < HardError->NumberOfParameters; i++) {
+	if (!(HardError->UnicodeStringParameterMask & (1UL << i))) {
+	    continue;
+	}
+	ULONG_PTR Offset = HardError->Parameters[i];
+	if (Offset < sizeof(HARDERROR_MSG) || Offset >= TotalLength) {
+	    return FALSE;
+	}
+	BOOLEAN Terminated = FALSE;
+	for (ULONG j = (ULONG)Offset; j < TotalLength; j++) {
+	    if (Base[j] == '\0') {
+		Terminated = TRUE;
+		break;
+	    }
+	}
+	if (!Terminated) {
+	    return FALSE;
+	}
+    }
+    return TRUE;
+}
+
 /*
  * APC Routine
  */

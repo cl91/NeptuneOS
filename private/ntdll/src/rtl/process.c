@@ -153,8 +153,8 @@ NTAPI NTSTATUS RtlCreateUserProcess(IN PUNICODE_STRING ImageFileName,
 				    IN OPTIONAL PSECURITY_DESCRIPTOR ThreadSecurityDescriptor,
 				    IN OPTIONAL HANDLE ParentProcess,
 				    IN BOOLEAN InheritHandles,
-				    IN OPTIONAL LOCAL_HANDLE DebugPort,
-				    IN OPTIONAL LOCAL_HANDLE ExceptionPort,
+				    IN OPTIONAL HANDLE DebugPort,
+				    IN OPTIONAL HANDLE ExceptionPort,
 				    OUT PRTL_USER_PROCESS_INFORMATION ProcessInfo)
 {
     NTSTATUS Status;

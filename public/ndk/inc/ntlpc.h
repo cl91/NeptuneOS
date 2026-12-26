@@ -47,9 +47,12 @@ typedef struct _REMOTE_PORT_VIEW {
 typedef enum _LPC_TYPE {
     LPC_REQUEST,
     LPC_REPLY,
+    LPC_PORT_CLOSED,
+    LPC_CLIENT_DIED,
     LPC_EXCEPTION,
     LPC_DEBUG_EVENT,
     LPC_ERROR_EVENT, /* Hard error event */
+    LPC_CONNECTION_REQUEST,
     LPC_MAXIMUM	     /* Start of the user-definable LPC type number */
 } LPC_TYPE;
 
@@ -67,7 +70,10 @@ typedef struct _HARDERROR_MSG {
     ULONG ValidResponseOptions;
     ULONG Response;
     ULONG NumberOfParameters;
-    ULONG UnicodeStringParameterMask;
+    ULONG UnicodeStringParameterMask; /* If the i-th bit is set, the i-th parameter in the
+				       * parameter array below will be an offset from the
+				       * start of this struct pointing to a NUL-terminated
+				       * UTF-8 string. */
     ULONG_PTR Parameters[MAXIMUM_HARDERROR_PARAMETERS];
 } HARDERROR_MSG, *PHARDERROR_MSG;
 
@@ -87,9 +93,29 @@ NTAPI NTSYSAPI NTSTATUS NtCreatePort(OUT PHANDLE PortHandle,
  */
 NTAPI NTSYSAPI NTSTATUS NtListenPort(IN HANDLE PortHandle,
 				     OUT CLIENT_ID *ClientId,
-				     OUT OPTIONAL PVOID ConnectionInformation,
-				     IN ULONG MaxConnectionInfoLength,
-				     OUT OPTIONAL PULONG ConnectionInformationLength);
+				     OUT PULONG MessageId,
+				     IN OUT PPORT_MESSAGE Message);
+
+/*
+ * Exception port request (client)
+ */
+NTAPI NTSYSAPI NTSTATUS NtRequestExceptionPort(IN OUT PHARDERROR_MSG HardErrorMessage);
+
+/*
+ * Exception port reply (server)
+ */
+NTAPI NTSYSAPI NTSTATUS NtReplyExceptionPort(IN HANDLE PortHandle,
+					     IN PCLIENT_ID ClientId,
+					     IN ULONG MessageId,
+					     IN HARDERROR_RESPONSE Response);
+
+/*
+ * Debug port reply (server)
+ */
+NTAPI NTSYSAPI NTSTATUS NtReplyDebugPort(IN HANDLE PortHandle,
+					 IN PCLIENT_ID ClientId,
+					 IN ULONG MessageId,
+					 IN NTSTATUS ContinueStatus);
 
 /*
  * Port accept (server)
@@ -132,8 +158,7 @@ NTAPI NTSYSAPI NTSTATUS NtConnectPort(IN HANDLE PortHandle,
 				      IN OPTIONAL PSID RequiredServerSid,
 				      IN OUT OPTIONAL PREMOTE_PORT_VIEW ServerView,
 				      OUT OPTIONAL PULONG MaxMessageLength,
-				      IN OPTIONAL PVOID ConnectionInformation,
-				      IN OPTIONAL ULONG ConnectionInformationLength);
+				      IN OPTIONAL PPORT_MESSAGE ConnectionInformation);
 
 /*
  * Port disconnection (client)

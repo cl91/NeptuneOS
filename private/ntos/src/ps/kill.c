@@ -123,6 +123,14 @@ VOID PspProcessObjectDeleteProc(IN POBJECT Object)
 	ObDereferenceObject(Process->PrimaryToken);
 	Process->PrimaryToken = NULL;
     }
+    if (Process->ExceptionPort != NULL) {
+	ObDereferenceObject(Process->ExceptionPort);
+	Process->ExceptionPort = NULL;
+    }
+    if (Process->DebugPort != NULL) {
+	ObDereferenceObject(Process->DebugPort);
+	Process->DebugPort = NULL;
+    }
     if (!Process->ImageSection) {
 	return;
     }
