@@ -38,6 +38,7 @@ typedef ULONG CSR_API_NUMBER;
 #define CSR_API_NUMBER_TO_API_ID(ApiNumber) (ULONG)((ULONG)(ApiNumber) & 0xFFFF)
 
 typedef struct _CSR_API_CONNECTINFO {
+    PORT_MESSAGE Header;
     HANDLE ObjectDirectory; // Unused on Windows >= 2k3
     PVOID SharedSectionBase;
     PVOID SharedStaticServerData;
@@ -52,7 +53,7 @@ typedef struct _CSR_API_CONNECTINFO {
 } CSR_API_CONNECTINFO, *PCSR_API_CONNECTINFO;
 
 // We must have a size at most equal to the maximum acceptable LPC data size.
-C_ASSERT(sizeof(CSR_API_CONNECTINFO) <= LPC_MAX_DATA_LENGTH);
+C_ASSERT(sizeof(CSR_API_CONNECTINFO) <= LPC_MAX_MESSAGE_LENGTH);
 
 typedef struct _CSR_CLIENT_CONNECT {
     ULONG ServerId;

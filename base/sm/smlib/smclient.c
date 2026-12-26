@@ -54,7 +54,7 @@ NTAPI NTSTATUS SmConnectToSm(_Out_ PLOCAL_HANDLE SmApiPort)
 
     /* Connect to SMSS and exchange connection information */
     Status = NtConnectPort(SmPortHandle, &SecurityQos, SmApiPort, NULL, NULL, NULL, NULL,
-			   NULL, NULL, 0);
+			   NULL, NULL);
     NtClose(SmPortHandle);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("SmConnectToSm: Connect to Sm failed %x\n", Status);

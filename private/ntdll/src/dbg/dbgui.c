@@ -88,7 +88,7 @@ NTAPI NTSTATUS DbgUiIssueRemoteBreakin(IN HANDLE Process)
 /*
  * @unimplemented
  */
-NTAPI LOCAL_HANDLE DbgUiGetThreadDebugPort(VOID)
+NTAPI HANDLE DbgUiGetThreadDebugPort(VOID)
 {
     /* TODO */
     assert(FALSE);

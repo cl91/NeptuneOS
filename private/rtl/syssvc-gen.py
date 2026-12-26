@@ -372,8 +372,7 @@ CLIENT_SVC_GEN_C_TEMPLATE = """
 {%- endif %}
 {%- endfor %}
 {%- for param in svc.params %}
-{%- if param.client_marshaling %}
-    {{param.client_marshaling|indent(4, False)}}
+{%- if param.client_marshaling %}{{param.client_marshaling|indent(4, False)}}
     MsgBufOffset = ALIGN_UP_BY(MsgBufOffset, SVC_MSGBUF_ALIGN);
 {%- endif %}
 {%- endfor %}
@@ -575,8 +574,9 @@ class SimplePointerMarshaller(SingleParameterMarshaller):
         # pass the offset and object size to the server. For output types
         # the copying is skipped.
         self.tmpl_client_pre_marshaling = "SERVICE_ARGUMENT {{name}}Arg = { .Word = 0 };"
-        self.tmpl_client_marshaling = """if ({{name}} != NULL) {
-    Status = KiServiceMarshalArgument(&{{name}}Arg, {%- if dir_in %}{{name}}{%- else %}NULL{%- endif %}, sizeof({{base_type}}), &MsgBufOffset);
+        self.tmpl_client_marshaling = """
+if ({{name}} != NULL) {
+    Status = KiServiceMarshalArgument(&{{name}}Arg, {% if dir_in %}{{name}}{%- else %}NULL{%- endif %}, sizeof({{base_type}}), &MsgBufOffset);
     if (!NT_SUCCESS(Status)) {
         goto ClientPostMarshaling;
     }
@@ -636,7 +636,8 @@ class SingleObjectMarshaller(SingleParameterMarshaller):
         self.tmpl_client_marshaled_param = "{{name}}Arg.Word"
         self.tmpl_client_pre_marshaling = "SERVICE_ARGUMENT {{name}}Arg = { .Word = 0 };"
         # Call the custom marshaller function if the argument is not NULL
-        self.tmpl_client_marshaling = """if ({{name}} != NULL) {
+        self.tmpl_client_marshaling = """
+if ({{name}} != NULL) {
     Status = {{marshal_func}}(&{{name}}Arg, {{name}}, &MsgBufOffset);
     if (!NT_SUCCESS(Status)) {
         goto ClientPostMarshaling;
@@ -662,6 +663,7 @@ class SingleObjectMarshaller(SingleParameterMarshaller):
         # We don't need to do anything when the service handler returns.
         self.tmpl_server_post_marshaling = ""
         super().__init__(svc_name)
+
     def accept(self, p):
         if p.param_type == self.server_type:
             raise ValueError("Use " + self.object_type + " for " + self.server_type)
@@ -684,7 +686,6 @@ class SingleObjectMarshaller(SingleParameterMarshaller):
             "validate_func" : self.validate_func,
             "unmarshal_func" : self.unmarshal_func
         }
-
 
 
 # Marshaller class for buffers specified by multiple parameters: buffer
@@ -771,13 +772,14 @@ class BufferMarshaller(BaseMarshaller):
                 if not "bufsize" + idx_annot + "::" in q.param_type:
                     continue
                 bufsize_params.append(q)
+            if len(bufsize_params) != 0 and p.dir_in and len(bufsize_params) != 1:
+                raise ValueError(self.svc_name + ": Invalid number of buffer size annotations")
+            if len(bufsize_params) != 0 and p.dir_out and len(bufsize_params) > 2:
+                raise ValueError(self.svc_name + ": Invalid number of buffer size annotations")
             if len(bufsize_params) == 0:
-                raise ValueError(self.svc_name + ": Expected buffer size parameter")
-            if p.dir_in and len(bufsize_params) != 1:
-                raise ValueError(self.svc_name + ": Invalid number of buffer size annotations")
-            if p.dir_out and len(bufsize_params) > 2:
-                raise ValueError(self.svc_name + ": Invalid number of buffer size annotations")
-            if len(bufsize_params) == 1:
+                bufsize_in = None
+                bufsize_out = None
+            elif len(bufsize_params) == 1:
                 bufsize_in = bufsize_params[0]
                 bufsize_out = None
             else:
@@ -802,17 +804,18 @@ class BufferMarshaller(BaseMarshaller):
                 buftype_param = buftype_params[0]
             self.marshal_buffer_params(p, bufsize_in, buftype_param, bufsize_out)
 
-    # Marshal buffer parameters that require only buffer pointer and buffer size.
+    # Marshal a buffer parameter and its optional buffer size parameter.
     # p == buffer parameter, marked with buf(#[0-9]+)?::BASE_TYPE
     # sp == buffer size input parameter, marked with bufsize(#[0-9]+)?::BASE_TYPE
     # tp == buffer type parameter, marked with buftype(#[0-9]+)?::BASE_TYPE
     # lp == output length parameter, marked with bufsize(#[0-9]+)?::BASE_TYPE
-    # tp and lp may be None, in which case they don't exist
+    # sp, tp and lp may be None, in which case they don't exist
     def marshal_buffer_params(self, p, sp, tp, lp):
         assert not p.marshaled
-        assert not sp.marshaled
-        assert sp.dir_in
-        assert not sp.dir_out
+        if sp != None:
+            assert not sp.marshaled
+            assert sp.dir_in
+            assert not sp.dir_out
         if tp != None:
             assert not tp.marshaled
         if lp != None:
@@ -826,20 +829,21 @@ class BufferMarshaller(BaseMarshaller):
         p.check_null = not p.optional
         p.client_marshaled_param = self.format(pp, "{{p.name}}Arg.Word")
         p.client_pre_marshaling = self.format(pp, "SERVICE_ARGUMENT {{p.name}}Arg = { .Word = 0 };")
-        p.client_marshaling = self.format(pp, """Status = {{client_marshal_func}}({{p.name}}, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %}, &{{p.name}}Arg, &{{sp.name}}Arg{% if tp %}, &{{tp.name}}Arg{% endif %}, {% if p.dir_in %}TRUE{% else %}FALSE{% endif %}, &MsgBufOffset);
+        p.client_marshaling = self.format(pp, """
+Status = {{client_marshal_func}}({{p.name}}{% if sp %}, {{sp.name}}{% endif %}{% if tp %}, {{tp.name}}{% endif %}, &{{p.name}}Arg{% if sp %}, &{{sp.name}}Arg{% endif %}{% if tp %}, &{{tp.name}}Arg{% endif %}, {% if p.dir_in %}TRUE{% else %}FALSE{% endif %}, &MsgBufOffset);
 if (!NT_SUCCESS(Status)) {
     goto ClientPostMarshaling;
 }""")
         p.client_post_marshaling = self.format(pp, """{%- if client_post_marshal_func %}
-{{client_post_marshal_func}}({{p.name}}, {{p.name}}Arg, {{sp.name}}Arg{% if tp %}, {{tp.name}}Arg{% endif %});
+{{client_post_marshal_func}}({{p.name}}, {{p.name}}Arg{% if sp %}, {{sp.name}}Arg{% endif %}{% if tp %}, {{tp.name}}Arg{% endif %});
 {%- endif %}""")
-        p.client_unmarshaling = self.format(pp, "{%- if client_unmarshal_func %}Status = {{client_unmarshal_func}}({{p.name}}, {{p.name}}Arg, Status, {{sp.name}}, {% if lp %}&OFFSET_TO_ARG({{lp.name}}Arg.BufferStart, {{get_base_type(lp)}}){% else %}&{{sp.name}}Arg.Word{% endif %}{% if tp %}, {{tp.name}}{% endif %});{%- endif %}")
+        p.client_unmarshaling = self.format(pp, "{%- if client_unmarshal_func %}Status = {{client_unmarshal_func}}({{p.name}}, {{p.name}}Arg, Status{% if sp %}, {{sp.name}}, {% if lp %}&OFFSET_TO_ARG({{lp.name}}Arg.BufferStart, {{get_base_type(lp)}}){% else %}&{{sp.name}}Arg.Word{% endif %}{% if tp %}, {{tp.name}}{% endif %}{% endif %});{%- endif %}")
         p.marshaler_state_decl = self.format(pp, "BOOLEAN {{p.name}}Mapped")
         p.server_pre_marshaling = self.format(pp, """SERVICE_ARGUMENT {{p.name}}Arg = { .Word = seL4_GetMR({{p.idx}}) };
 {{server_type}} {{p.name}} = NULL;""")
         p.server_marshaling = self.format(pp, """{%- if server_marshal_func %}pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped = FALSE;
 if ({{p.name}}Arg.Word) {
-    Status = {{server_marshal_func}}(Thread, &pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, &{{p.name}}, {{p.name}}Arg.Word, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
+    Status = {{server_marshal_func}}(Thread, &pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, &{{p.name}}, {{p.name}}Arg.Word{% if sp %}, {{sp.name}}{% endif %}{% if tp %}, {{tp.name}}{% endif %});
     if (!NT_SUCCESS(Status)) {
         DbgTrace("{{svc_name}}: Unable to marshal parameter at position {{p.idx+1}}. Error status is 0x%x\\n", Status);
         goto ServerPostMarshaling_{{svc_name}};
@@ -855,25 +859,26 @@ if ({{p.name}} == NULL) {
 }
 {%- endif %}""")
         p.server_post_marshaling = self.format(pp, """{%- if server_post_marshal_func %}if ({{p.name}} != NULL) {
-    {{server_post_marshal_func}}(pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, {{p.name}}, {{sp.name}}{% if tp %}, {{tp.name}}{% endif %});
+    {{server_post_marshal_func}}(pSavedParams->{{svc_name}}.MarshalerState.{{p.name}}Mapped, {{p.name}}{% if sp %}, {{sp.name}}{% endif %}{% if tp %}, {{tp.name}}{% endif %});
 }
 {%- endif %}""")
         p.marshaled = True
         # Since most of the work is done above for the buffer pointer parameter,
         # there is not much we need to do for buffer size and buffer type.
-        sp.server_decl = self.format(pp, "{{get_base_type(sp)}} {{sp.name}}")
-        sp.client_decl = self.format(pp, "{{get_base_type(sp)}} {{sp.name}}")
-        sp.check_null = False
-        sp.client_marshaled_param = self.format(pp, "{{sp.name}}Arg.Word")
-        sp.client_pre_marshaling = self.format(pp, "SERVICE_ARGUMENT {{sp.name}}Arg = { .Word = 0 };")
-        sp.client_marshaling = ""
-        sp.client_post_marshaling = ""
-        sp.client_unmarshaling = ""
-        sp.server_pre_marshaling = self.format(pp, "{{get_base_type(sp)}} {{sp.name}} = ({{get_base_type(sp)}}) seL4_GetMR({{sp.idx}});")
-        sp.server_marshaling = ""
-        sp.server_post_marshaling = ""
-        sp.marshaler_state_decl = ""
-        sp.marshaled = True
+        if sp != None:
+            sp.server_decl = self.format(pp, "{{get_base_type(sp)}} {{sp.name}}")
+            sp.client_decl = self.format(pp, "{{get_base_type(sp)}} {{sp.name}}")
+            sp.check_null = False
+            sp.client_marshaled_param = self.format(pp, "{{sp.name}}Arg.Word")
+            sp.client_pre_marshaling = self.format(pp, "SERVICE_ARGUMENT {{sp.name}}Arg = { .Word = 0 };")
+            sp.client_marshaling = ""
+            sp.client_post_marshaling = ""
+            sp.client_unmarshaling = ""
+            sp.server_pre_marshaling = self.format(pp, "{{get_base_type(sp)}} {{sp.name}} = ({{get_base_type(sp)}}) seL4_GetMR({{sp.idx}});")
+            sp.server_marshaling = ""
+            sp.server_post_marshaling = ""
+            sp.marshaler_state_decl = ""
+            sp.marshaled = True
         if tp != None:
             tp.server_decl = self.format(pp, "{{get_base_type(tp)}} {{tp.name}}")
             tp.client_decl = self.format(pp, "{{get_base_type(tp)}} {{tp.name}}")
@@ -898,7 +903,8 @@ if ({{p.name}} == NULL) {
             lp.check_null = not lp.optional
             lp.client_marshaled_param = self.format(pp, "{{lp.name}}Arg.Word")
             lp.client_pre_marshaling = self.format(pp, "SERVICE_ARGUMENT {{lp.name}}Arg = { .Word = 0 };")
-            lp.client_marshaling = self.format(pp, """Status = KiServiceMarshalArgument(&{{lp.name}}Arg, NULL, sizeof({{get_base_type(lp)}}), &MsgBufOffset);
+            lp.client_marshaling = self.format(pp, """
+Status = KiServiceMarshalArgument(&{{lp.name}}Arg, NULL, sizeof({{get_base_type(lp)}}), &MsgBufOffset);
 if (!NT_SUCCESS(Status)) {
     goto ClientPostMarshaling;
 }""")
@@ -1022,6 +1028,21 @@ class Service:
                                    marshal_func = "SepMarshalTokenPrivileges",
                                    validate_func = "SepValidateTokenPrivileges",
                                    unmarshal_func = "SepUnmarshalTokenPrivileges"),
+            BufferMarshaller(server_name, buffer_type = "PortMessage",
+                             server_type = "PPORT_MESSAGE", client_type = "PPORT_MESSAGE",
+                             client_marshal_func = "KiMarshalPortMessage",
+                             client_post_marshal_func = "",
+                             client_unmarshal_func = "KiUnmarshalPortMessage",
+                             server_marshal_func = "KiMapPortMessage",
+                             server_post_marshal_func = ""),
+            BufferMarshaller(server_name, buffer_type = "HardErrorMessage",
+                             server_type = "PHARDERROR_MSG",
+                             client_type = "PHARDERROR_MSG",
+                             client_marshal_func = "KiMarshalHardErrorMessage",
+                             client_post_marshal_func = "",
+                             client_unmarshal_func = "KiUnmarshalPortMessage",
+                             server_marshal_func = "KiMapHardErrorMessage",
+                             server_post_marshal_func = ""),
             BufferMarshaller(server_name, buffer_type = "Void",
                              server_type = "PVOID", client_type = "PVOID",
                              client_marshal_func = "KiServiceMarshalBuffer",

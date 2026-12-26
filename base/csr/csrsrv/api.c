@@ -740,14 +740,9 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
     Status = NtSetThreadExecutionMode(&ExecutionMode);
 
     ULONG_PTR PortContext = 0;
-    union {
-	PORT_MESSAGE Header;
-	CSR_API_MESSAGE Csr;
-	HARDERROR_MSG Error;
-	DBGKM_MSG Dbg;
-    } Msg = {};
+    CSR_API_MESSAGE CsrMsg = {};
     Status = NtReceivePort(CsrSrv->CsrApiCommPort, &PortContext,
-			   &Msg.Header, sizeof(Msg), NULL);
+			   &CsrMsg.Header, sizeof(CsrMsg), NULL);
     while (TRUE) {
 	if (PortContext == 0) {
 	    /* We were notified due to an async completion. Deliver APCs, resume
@@ -760,7 +755,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 		return Status;
 	    }
 	    Status = NtReceivePort(CsrSrv->CsrApiCommPort, &PortContext,
-				   &Msg.Header, sizeof(Msg), NULL);
+				   &CsrMsg.Header, sizeof(CsrMsg), NULL);
 	    continue;
 	}
 
@@ -770,19 +765,17 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	}
 
 	BOOLEAN Reply = TRUE;
-	PPORT_MESSAGE ReplyMsg = &Msg.Header;
+	PPORT_MESSAGE ReplyMsg = &CsrMsg.Header;
 
 	/* Get the Message Type */
-	ULONG MessageType = Msg.Header.Type &
+	ULONG MessageType = CsrMsg.Header.Type &
 	    ~(LPC_CONTINUATION_REQUIRED | LPC_NO_IMPERSONATE | LPC_LONG_MESSAGE);
 
 	/* Get the lock for the lookup */
 	CsrpAcquireProcessLock();
 
 	/* Now do the lookup to get the CSR_THREAD */
-	PCSR_PROCESS CsrProcess = NULL;
-	PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(&CsrProcess,
-								 (HANDLE)PortContext);
+	PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(NULL, (HANDLE)PortContext);
 
 	/* We should always find the CSR thread object. */
 	assert(CsrThread);
@@ -797,7 +790,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 
 	if (MessageType == LPC_REQUEST) {
 	    /* This is an API call, get the Server ID */
-	    ULONG ServerId = CSR_API_NUMBER_TO_SERVER_ID(Msg.Csr.ApiNumber);
+	    ULONG ServerId = CSR_API_NUMBER_TO_SERVER_ID(CsrMsg.ApiNumber);
 
 	    /* Make sure that the ID is within limits, and the Server DLL loaded */
 	    PCSR_SERVER_DLL ServerDll = NULL;
@@ -809,28 +802,28 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 		if (NtCurrentPeb()->BeingDebugged)
 		    DbgBreakPoint();
 #endif
-		RtlZeroMemory(&Msg, sizeof(Msg));
-		Msg.Header.Type = LPC_REPLY;
-		Msg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
-		Msg.Csr.Status = STATUS_ILLEGAL_FUNCTION;
+		RtlZeroMemory(&CsrMsg, sizeof(CsrMsg));
+		CsrMsg.Header.Type = LPC_REPLY;
+		CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
+		CsrMsg.Status = STATUS_ILLEGAL_FUNCTION;
 		goto Done;
 	    }
 
 	    /* Get the API ID, normalized with our Base ID */
-	    ULONG ApiId = CSR_API_NUMBER_TO_API_ID(Msg.Csr.ApiNumber) - ServerDll->ApiBase;
+	    ULONG ApiId = CSR_API_NUMBER_TO_API_ID(CsrMsg.ApiNumber) - ServerDll->ApiBase;
 
 	    /* Make sure that the ID is within limits, and the entry exists */
 	    if (ApiId >= ServerDll->HighestApiSupported) {
 #ifdef CSR_DBG
 		/* We are beyond the Maximum API ID, or it doesn't exist */
 		DPRINT1("CSRSS: %x is invalid ApiTableIndex for %Z\n",
-			CSR_API_NUMBER_TO_API_ID(Msg.Csr.ApiNumber),
+			CSR_API_NUMBER_TO_API_ID(CsrMsg.ApiNumber),
 			&ServerDll->Name);
 #endif
-		RtlZeroMemory(&Msg, sizeof(Msg));
-		Msg.Header.Type = LPC_REPLY;
-		Msg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
-		Msg.Csr.Status = STATUS_ILLEGAL_FUNCTION;
+		RtlZeroMemory(&CsrMsg, sizeof(CsrMsg));
+		CsrMsg.Header.Type = LPC_REPLY;
+		CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
+		CsrMsg.Status = STATUS_ILLEGAL_FUNCTION;
 		goto Done;
 	    }
 
@@ -843,13 +836,13 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 #endif
 
 	    /* Check if there's a capture buffer */
-	    if (Msg.Csr.CsrCaptureData) {
+	    if (CsrMsg.CsrCaptureData) {
 		/* Capture the arguments */
-		if (!CsrpCaptureArguments(CsrThread, &Msg.Csr)) {
+		if (!CsrpCaptureArguments(CsrThread, &CsrMsg)) {
 		    /* CsrpCaptureArguments sets the return status in the message */
-		    Msg.Header.Type = LPC_REPLY;
-		    Msg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
-		    Msg.Csr.CsrCaptureData = NULL;
+		    CsrMsg.Header.Type = LPC_REPLY;
+		    CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
+		    CsrMsg.CsrCaptureData = NULL;
 		    goto Done;
 		}
 	    }
@@ -861,7 +854,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 		assert(Private->Fiber);
 		Private->ServerDll = ServerDll;
 		Private->ApiId = ApiId;
-		Private->CsrMsg = Msg.Csr;
+		Private->CsrMsg = CsrMsg;
 		ReplyMsg = &Private->CsrMsg.Header;
 		assert(NtCurrentTeb()->NtTib.FiberData == CsrpMasterFiber);
 		Reply = RtlSwitchToFiber(Private->Fiber);
@@ -869,54 +862,18 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	    } __except (CsrUnhandledExceptionFilter(GetExceptionInformation())) {
 		Reply = FALSE;
 	    }
-	    if (Msg.Csr.CsrCaptureData) {
-		CsrpReleaseCapturedArguments(&Msg.Csr);
+	    if (CsrMsg.CsrCaptureData) {
+		CsrpReleaseCapturedArguments(&CsrMsg);
 	    }
-	    Msg.Csr.CsrCaptureData = NULL;
+	    CsrMsg.CsrCaptureData = NULL;
 	    if (Reply) {
-		Msg.Header.Type = LPC_REPLY;
-		Msg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
-	    }
-	} else if (MessageType == LPC_EXCEPTION) {
-	    PDBGKM_MSG DebugMessage = (PDBGKM_MSG)&Msg;
-	    NTSTATUS ExceptionStatus = DebugMessage->Exception.ExceptionRecord.ExceptionCode;
-
-	    /* Kill the process */
-	    NtTerminateProcess(CsrProcess->ProcessHandle, ExceptionStatus);
-
-	    /* Destroy it from CSR */
-	    CsrpDestroyProcess(CsrThread, ExceptionStatus);
-
-	    /* Return a Debug Message */
-	    Msg.Header.Type = LPC_REPLY;
-	    Msg.Header.TotalLength = sizeof(DBGKM_MSG);
-	    DebugMessage->ReturnedStatus = DBG_CONTINUE;
-	} else if (MessageType == LPC_ERROR_EVENT) {
-	    /* If it's a hard error message, handle it by calling the server dlls. */
-	    Msg.Error.Response = ResponseNotHandled;
-
-	    /* Loop every Server DLL */
-	    for (ULONG i = 0; i < CSR_SERVER_DLL_MAX; i++) {
-		/* Get the Server DLL */
-		PCSR_SERVER_DLL ServerDll = CsrSrv->LoadedServerDll[i];
-
-		/* Check if it's valid and if it has a Hard Error Callback */
-		if ((ServerDll) && (ServerDll->HardErrorCallback)) {
-		    /* Call it */
-		    ServerDll->HardErrorCallback(CsrThread, &Msg.Error);
-
-		    /* If it's handled, get out of here */
-		    if (Msg.Error.Response != ResponseNotHandled)
-			break;
-		}
-	    }
-
-	    /* If the response was 0xFFFFFFFF, we'll ignore it */
-	    if (Msg.Error.Response == 0xFFFFFFFF) {
-		Reply = FALSE;
+		CsrMsg.Header.Type = LPC_REPLY;
+		CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
 	    }
 	} else {
 	    /* Ignore unknown message types */
+	    DPRINT1("CSRSS: invalid port message type %d length %d, ignoring message\n",
+		    CsrMsg.Header.Type, CsrMsg.Header.TotalLength);
 	    Reply = FALSE;
 	}
 
@@ -934,10 +891,11 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
     Reply:
 	if (Reply) {
 	    Status = NtReplyWaitReceivePort(CsrSrv->CsrApiCommPort, ReplyMsg,
-					    &PortContext, &Msg.Header, sizeof(Msg), NULL);
+					    &PortContext, &CsrMsg.Header, sizeof(CsrMsg),
+					    NULL);
 	} else {
-	    Status = NtReceivePort(CsrSrv->CsrApiCommPort, &PortContext, &Msg.Header,
-				   sizeof(Msg), NULL);
+	    Status = NtReceivePort(CsrSrv->CsrApiCommPort, &PortContext,
+				   &CsrMsg.Header, sizeof(CsrMsg), NULL);
 	}
     }
 
@@ -1061,6 +1019,33 @@ Out:
 
 /* PUBLIC FUNCTIONS ************************************************************/
 
+static NTSTATUS CsrpHandleHardErrorMessage(IN PCLIENT_ID ClientId,
+					   IN OUT PHARDERROR_MSG HardErrorMessage)
+{
+    HardErrorMessage->Response = ResponseNotHandled;
+    CsrpAcquireProcessLock();
+    PCSR_THREAD CsrThread = CsrpLocateClientThreadByThreadId(NULL,
+							     ClientId->UniqueThread);
+    if (!CsrThread) {
+	CsrpReleaseProcessLock();
+	return STATUS_NOT_FOUND;
+    }
+    CsrpLockedReferenceClientThread(CsrThread);
+    CsrpReleaseProcessLock();
+
+    for (ULONG i = 0; i < CSR_SERVER_DLL_MAX; i++) {
+	PCSR_SERVER_DLL ServerDll = CsrSrv->LoadedServerDll[i];
+	if (ServerDll && ServerDll->HardErrorCallback) {
+	    ServerDll->HardErrorCallback(CsrThread, HardErrorMessage);
+	    if (HardErrorMessage->Response != ResponseNotHandled) {
+		break;
+	    }
+	}
+    }
+    CsrDereferenceThread(CsrThread);
+    return STATUS_SUCCESS;
+}
+
 /*++
  * @name CsrStartServer
  * @implemented NT4
@@ -1079,35 +1064,122 @@ NTAPI NTSTATUS CsrStartServer(VOID)
     NTSTATUS Status;
     while (TRUE) {
 	CLIENT_ID ClientId = {};
-	CSR_API_CONNECTINFO ConnectionInfo = {};
-	ULONG InfoLength = 0;
-	Status = NtListenPort(CsrSrv->CsrApiPort, &ClientId, &ConnectionInfo,
-			      sizeof(ConnectionInfo), &InfoLength);
+	ULONG MessageId = 0;
+	union {
+	    PORT_MESSAGE Header;
+	    HARDERROR_MSG HardError;
+	    DBGKM_MSG Debug;
+	    UCHAR Buffer[LPC_MAX_MESSAGE_LENGTH];
+	} ListenMessage = {};
+	ListenMessage.Header.TotalLength = sizeof(ListenMessage);
+	Status = NtListenPort(CsrSrv->CsrApiPort, &ClientId, &MessageId,
+			      &ListenMessage.Header);
 	if (NT_SUCCESS(Status)) {
-	    if (InfoLength == sizeof(ConnectionInfo)) {
-		Status = CsrpApiHandleConnectionRequest(&ClientId, &ConnectionInfo);
-	    } else {
-		Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort, 0, &ClientId, FALSE,
-				      NULL, NULL);
+	    PPORT_MESSAGE Message = &ListenMessage.Header;
+	    ULONG MessageType = Message->Type &
+		~(LPC_CONTINUATION_REQUIRED | LPC_NO_IMPERSONATE | LPC_LONG_MESSAGE);
+	    if (Message->TotalLength < sizeof(PORT_MESSAGE) ||
+		Message->TotalLength > LPC_MAX_MESSAGE_LENGTH) {
+		DPRINT1("CSRSS: Invalid LPC message length %d\n",
+			Message->TotalLength);
+		continue;
 	    }
-	    /* The calls above should always return sucess unless client canceled the
-	     * connection request using NtAsyncCancel(). */
-	    if (!NT_SUCCESS(Status)) {
-		if (Status == STATUS_INVALID_CID) {
-		    DPRINT1("CSRSS: ClientId: %p.%p canceled connection request.\n",
-			    ClientId.UniqueProcess, ClientId.UniqueThread);
-		    continue;
+
+	    switch (MessageType) {
+	    case LPC_CONNECTION_REQUEST:
+		if (Message->TotalLength == sizeof(CSR_API_CONNECTINFO)) {
+		    PCSR_API_CONNECTINFO ConnectInfo =
+			(PCSR_API_CONNECTINFO)ListenMessage.Buffer;
+		    Status = CsrpApiHandleConnectionRequest(&ClientId, ConnectInfo);
 		} else {
+		    Status = NtAcceptPort(NULL, CsrSrv->CsrApiPort, 0,
+					  &ClientId, FALSE, NULL, NULL);
+		}
+		/* The calls above should always return success unless the client
+		 * canceled the connection request using NtAsyncCancel(). */
+		if (!NT_SUCCESS(Status)) {
+		    if (Status == STATUS_INVALID_CID) {
+			DPRINT1("CSRSS: ClientId: %p.%p canceled connection request.\n",
+				ClientId.UniqueProcess, ClientId.UniqueThread);
+			continue;
+		    }
 		    assert(FALSE);
 		    return Status;
 		}
+		break;
+
+	    case LPC_ERROR_EVENT: {
+		PHARDERROR_MSG HardError = &ListenMessage.HardError;
+		if (HardError->Header.TotalLength < sizeof(HARDERROR_MSG) ||
+		    MessageId == 0) {
+		    DPRINT1("CSRSS: Invalid hard-error message\n");
+		    continue;
+		}
+		CsrpHandleHardErrorMessage(&ClientId, HardError);
+		Status = NtReplyExceptionPort(CsrSrv->CsrApiPort, &ClientId, MessageId,
+					      (HARDERROR_RESPONSE)HardError->Response);
+		if (!NT_SUCCESS(Status) && Status != STATUS_NOT_FOUND) {
+		    DPRINT1("CSRSS: Failed to reply to exception message "
+			    "%p.%p/%u (Status 0x%08x)\n",
+			    ClientId.UniqueProcess, ClientId.UniqueThread,
+			    MessageId, Status);
+		}
+		break;
 	    }
-	} else if (Status == STATUS_PORT_CLOSED || Status == STATUS_THREAD_IS_TERMINATING) {
-	    Status = CsrpHandleConnectionClose(&ClientId);
-	    /* The calls above should always return sucess unless in a fatal error. */
-	    if (!NT_SUCCESS(Status)) {
-		assert(FALSE);
-		return Status;
+
+	    case LPC_EXCEPTION:
+	    case LPC_DEBUG_EVENT: {
+		PDBGKM_MSG DebugMessage = &ListenMessage.Debug;
+		if (DebugMessage->h.TotalLength < sizeof(DBGKM_MSG) ||
+		    MessageId == 0) {
+		    DPRINT1("CSRSS: Invalid debug message\n");
+		    continue;
+		}
+		NTSTATUS ContinueStatus = DBG_EXCEPTION_NOT_HANDLED;
+		if (MessageType == LPC_EXCEPTION) {
+		    NTSTATUS ExceptionStatus =
+			DebugMessage->Exception.ExceptionRecord.ExceptionCode;
+		    CsrpAcquireProcessLock();
+		    PCSR_THREAD CsrThread =
+			CsrpLocateClientThreadByThreadId(NULL, ClientId.UniqueThread);
+		    if (CsrThread) {
+			CsrpLockedReferenceClientThread(CsrThread);
+			HANDLE ProcessHandle = CsrThread->Process->ProcessHandle;
+			CsrpReleaseProcessLock();
+
+			/* Kill the process and destroy it from CSR */
+			NtTerminateProcess(ProcessHandle, ExceptionStatus);
+			CsrpAcquireProcessLock();
+			CsrpDestroyProcess(CsrThread, ExceptionStatus);
+			CsrDereferenceThread(CsrThread);
+		    } else {
+			CsrpReleaseProcessLock();
+		    }
+		    ContinueStatus = DBG_CONTINUE;
+		}
+		Status = NtReplyDebugPort(CsrSrv->CsrApiPort, &ClientId, MessageId,
+					  ContinueStatus);
+		if (!NT_SUCCESS(Status) && Status != STATUS_NOT_FOUND) {
+		    DPRINT1("CSRSS: Failed to reply to debug message "
+			    "%p.%p/%u (Status 0x%08x)\n",
+			    ClientId.UniqueProcess, ClientId.UniqueThread,
+			    MessageId, Status);
+		}
+		break;
+	    }
+
+	    case LPC_PORT_CLOSED:
+	    case LPC_CLIENT_DIED:
+		Status = CsrpHandleConnectionClose(&ClientId);
+		if (!NT_SUCCESS(Status)) {
+		    assert(FALSE);
+		    return Status;
+		}
+		break;
+
+	    default:
+		DPRINT1("CSRSS: Unexpected port message type 0x%x\n", MessageType);
+		break;
 	    }
 	} else {
 	    /* This is a fatal error. */

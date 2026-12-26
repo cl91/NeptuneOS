@@ -30,6 +30,76 @@ static inline NTSTATUS KiServiceMarshalArgument(OUT SERVICE_ARGUMENT *SvcArg,
     return STATUS_SUCCESS;
 }
 
+static inline NTSTATUS KiMarshalPortMessage(IN OPTIONAL PPORT_MESSAGE Message,
+					    OUT SERVICE_ARGUMENT *MessageArg,
+					    IN BOOLEAN InParam,
+					    IN OUT ULONG *MsgBufOffset)
+{
+    if (!Message) {
+	MessageArg->Word = 0;
+	return STATUS_SUCCESS;
+    }
+    if (Message->TotalLength < sizeof(PORT_MESSAGE)) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    if (Message->TotalLength > LPC_MAX_MESSAGE_LENGTH) {
+	return STATUS_PORT_MESSAGE_TOO_LONG;
+    }
+    if (InParam) {
+	RET_ERR(KiServiceMarshalArgument(MessageArg, Message, Message->TotalLength,
+					 MsgBufOffset));
+    } else {
+	RET_ERR(KiServiceMarshalArgument(MessageArg, NULL, Message->TotalLength,
+					 MsgBufOffset));
+	OFFSET_TO_ARG(MessageArg->BufferStart, PORT_MESSAGE).TotalLength =
+	    Message->TotalLength;
+    }
+    return STATUS_SUCCESS;
+}
+
+static inline NTSTATUS KiMarshalHardErrorMessage(IN OPTIONAL PHARDERROR_MSG Message,
+						 OUT SERVICE_ARGUMENT *MessageArg,
+						 IN BOOLEAN InParam,
+						 IN OUT ULONG *MsgBufOffset)
+{
+    if (!Message) {
+	MessageArg->Word = 0;
+	return STATUS_SUCCESS;
+    }
+    if (!KiValidateHardErrorMessage(Message)) {
+	return STATUS_INVALID_MESSAGE;
+    }
+    return KiMarshalPortMessage((PPORT_MESSAGE)Message, MessageArg, InParam,
+				MsgBufOffset);
+}
+
+static inline NTSTATUS KiUnmarshalPortMessage(OUT PVOID ClientMessage,
+					      IN SERVICE_ARGUMENT MessageArg,
+					      IN NTSTATUS Status)
+{
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+    if (!ClientMessage) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    PPORT_MESSAGE ServerMessage =
+	KiServiceGetArgument((MWORD)seL4_GetIPCBuffer(), MessageArg.Word);
+    if (!ServerMessage) {
+	return STATUS_INVALID_MESSAGE;
+    }
+    ULONG ReplyLength = ServerMessage->TotalLength;
+    if (ReplyLength < sizeof(PORT_MESSAGE) ||
+	ReplyLength > LPC_MAX_MESSAGE_LENGTH) {
+	return STATUS_INVALID_MESSAGE;
+    }
+    if (ReplyLength > MessageArg.BufferSize) {
+	return STATUS_BUFFER_TOO_SMALL;
+    }
+    memcpy(ClientMessage, ServerMessage, ReplyLength);
+    return STATUS_SUCCESS;
+}
+
 static inline NTSTATUS KiMarshalThreadContext(OUT SERVICE_ARGUMENT *SvcArg,
 					      IN PCONTEXT Context,
 					      IN OUT ULONG *MsgBufOffset)

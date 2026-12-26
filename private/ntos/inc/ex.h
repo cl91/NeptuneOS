@@ -34,8 +34,51 @@ typedef struct _LPC_PORT_OBJECT {
     AVL_TREE Connections;
     KSEMAPHORE ConnectionRequested;
     LIST_ENTRY QueuedConnections;
+    LIST_ENTRY QueuedMessages;
+    LIST_ENTRY ActiveMessages;
+    ULONG NextMessageId;
     ULONG MaxMessageLength;
+    BOOLEAN Closed;
 } LPC_PORT_OBJECT, *PLPC_PORT_OBJECT;
+
+typedef enum _LPC_PORT_MESSAGE_TYPE {
+    LpcPortExceptionMessage,
+    LpcPortDebugMessage
+} LPC_PORT_MESSAGE_TYPE, *PLPC_PORT_MESSAGE_TYPE;
+
+typedef enum _LPC_PORT_MESSAGE_STATE {
+    LpcPortMessageQueued,
+    LpcPortMessageActive,
+    LpcPortMessageCompleted
+} LPC_PORT_MESSAGE_STATE, *PLPC_PORT_MESSAGE_STATE;
+
+/*
+ * A hard error or debug message queued on an LPC connection port. We allow
+ * special types of LPC messages be sent over the connection port (in addition
+ * to the regular communication port messages, sent and received purely on
+ * the client-side) that are mediated by the NT Executive server. This allows
+ * the subsystem clients to send special messages to the subsystem servers
+ * without establishing a port connection first. Subsystem servers can reply
+ * to these messages using the NtReplyExceptionPort and NtReplyDebugPort API.
+ */
+typedef struct _LPC_PORT_MESSAGE {
+    LIST_ENTRY Link;		/* Link in QueuedMessages or ActiveMessages */
+    PLPC_PORT_OBJECT PortObject;
+    struct _THREAD *ClientThread;
+    CLIENT_ID ClientId;
+    ULONG MessageId;
+    LPC_PORT_MESSAGE_TYPE Type;
+    LPC_PORT_MESSAGE_STATE State;
+    KEVENT Replied;
+    NTSTATUS CompletionStatus;
+    ULONG ReplyStatus;
+    ULONG MessageLength;
+    union {
+	HARDERROR_MSG Exception;
+	DBGKM_MSG Debug;
+	UCHAR Buffer[LPC_MAX_MESSAGE_LENGTH];
+    } Message;
+} LPC_PORT_MESSAGE, *PLPC_PORT_MESSAGE;
 
 /*
  * LPC port connection.

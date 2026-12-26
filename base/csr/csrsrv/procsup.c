@@ -626,10 +626,10 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 
     /* Set the Exception Port for us */
     PROCESS_EXCEPTION_PORT ExceptionPortInfo = {
-	.ExceptionPortHandle = CsrSrv->CsrApiCommPort
+	.ExceptionPortHandle = CsrSrv->CsrApiPort
     };
-    Status = NtSetInformationProcess(hProcess, ProcessExceptionPort, &ExceptionPortInfo,
-				     sizeof(ExceptionPortInfo));
+    NTSTATUS Status = NtSetInformationProcess(hProcess, ProcessExceptionPort,
+					      &ExceptionPortInfo, sizeof(ExceptionPortInfo));
     if (!NT_SUCCESS(Status)) {
 	/* Failed */
 	CsrpDeallocateClientProcess(CsrProcess);
@@ -679,8 +679,8 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
     /* Check if Debugging is enabled */
     if (CsrProcess->DebugFlags) {
 	/* Set the Debug Port for us */
-	Status = NtSetInformationProcess(hProcess, ProcessDebugPort, &CsrSrv->CsrApiCommPort,
-					 sizeof(LOCAL_HANDLE));
+	Status = NtSetInformationProcess(hProcess, ProcessDebugPort, &CsrSrv->CsrApiPort,
+					 sizeof(HANDLE));
 	ASSERT(NT_SUCCESS(Status));
 	if (!NT_SUCCESS(Status)) {
 	    /* Failed */
@@ -692,8 +692,8 @@ NTAPI NTSTATUS CsrCreateProcess(IN HANDLE hProcess, IN HANDLE hThread,
 
     /* Get the Thread Create Time */
     KERNEL_USER_TIMES KernelTimes;
-    NTSTATUS Status = NtQueryInformationThread(hThread, ThreadTimes, &KernelTimes,
-					       sizeof(KernelTimes), NULL);
+    Status = NtQueryInformationThread(hThread, ThreadTimes, &KernelTimes,
+				      sizeof(KernelTimes), NULL);
     if (!NT_SUCCESS(Status)) {
 	/* Failed */
 	CsrpDeallocateClientProcess(CsrProcess);

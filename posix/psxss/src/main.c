@@ -128,7 +128,13 @@ NTAPI VOID NtProcessStartup(PPEB Peb)
     CHECK_STATUS(Status, "PsxCreateClientProcess");
 
     CLIENT_ID ClientId = {};
-    Status = NtListenPort(PortHandle, &ClientId, NULL, 0, NULL);
+    ULONG MessageId = 0;
+    union {
+	PORT_MESSAGE Message;
+	UCHAR Buffer[LPC_MAX_MESSAGE_LENGTH];
+    } ListenMessage = {};
+    ListenMessage.Message.TotalLength = sizeof(ListenMessage);
+    Status = NtListenPort(PortHandle, &ClientId, &MessageId, &ListenMessage.Message);
     CHECK_STATUS(Status, "NtListenPort");
 
     Status = NtAcceptPort(NULL, PortHandle, (ULONG_PTR)ClientId.UniqueThread, &ClientId,
