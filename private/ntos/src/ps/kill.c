@@ -260,14 +260,30 @@ NTSTATUS NtTerminateThread(IN ASYNC_STATE State,
     PTHREAD Thread = State.AsyncContext->Thread;
     assert(Thread != NULL);
     PTHREAD ThreadToTerminate = NULL;
+    if (ThreadHandle == NULL) {
+	ThreadHandle = NtCurrentThread();
+    }
     RET_ERR(ObReferenceObjectByHandle(Thread, ThreadHandle, THREAD_TERMINATE,
 				      OBJECT_TYPE_THREAD, (POBJECT *)&ThreadToTerminate,
 				      NULL));
+    BOOLEAN TerminatingSelf = ThreadToTerminate == Thread;
     ObDereferenceObject(ThreadToTerminate);
     assert(ThreadToTerminate != NULL);
     PsTerminateThread(ThreadToTerminate, ExitStatus, State.AsyncContext);
     /* If the current thread is terminating, do not reply to it */
-    return ThreadHandle == NtCurrentThread() ? STATUS_NTOS_NO_REPLY : STATUS_SUCCESS;
+    return TerminatingSelf ? STATUS_NTOS_NO_REPLY : STATUS_SUCCESS;
+}
+
+static VOID PspTerminateProcessThreads(IN PPROCESS Process,
+				       IN OPTIONAL PTHREAD ExcludedThread,
+				       IN NTSTATUS ExitStatus,
+				       IN OPTIONAL PASYNC_CONTEXT ActiveAsyncCtx)
+{
+    LoopOverList(ThreadToTerminate, &Process->ThreadList, THREAD, ThreadListEntry) {
+	if (ThreadToTerminate != ExcludedThread) {
+	    PsTerminateThread(ThreadToTerminate, ExitStatus, ActiveAsyncCtx);
+	}
+    }
 }
 
 /*
@@ -327,9 +343,7 @@ close:
     }
 
 out:
-    LoopOverList(ThreadToTerminate, &Process->ThreadList, THREAD, ThreadListEntry) {
-	PsTerminateThread(ThreadToTerminate, ExitStatus, State.AsyncContext);
-    }
+    PspTerminateProcessThreads(Process, NULL, ExitStatus, State.AsyncContext);
     if (Locals->DriverObject) {
 	ObDereferenceObject(Locals->DriverObject);
 	Locals->DriverObject = NULL;
@@ -348,6 +362,19 @@ NTSTATUS NtTerminateProcess(IN ASYNC_STATE State,
     ASYNC_BEGIN(State, Thread, Locals, {
 	    PPROCESS Process;
 	});
+    if (ProcessHandle == NULL) {
+	Locals->Process = Thread->Process;
+	ObReferenceObjectByPointer(Locals->Process);
+	if (Locals->Process->Terminated) {
+	    Status = STATUS_PROCESS_IS_TERMINATING;
+	} else {
+	    PspTerminateProcessThreads(Locals->Process, Thread, ExitStatus,
+				       State.AsyncContext);
+	    Status = STATUS_SUCCESS;
+	}
+	ObDereferenceObject(Locals->Process);
+	ASYNC_RETURN(State, Status);
+    }
     ASYNC_RET_ERR(State, ObReferenceObjectByHandle(Thread, ProcessHandle,
 						   PROCESS_TERMINATE,
 						   OBJECT_TYPE_PROCESS,
