@@ -1,6 +1,20 @@
 #include "ldrp.h"
 
 /*
+ * Minimal UTF-8 NLS descriptor. RtlInitCodePageTable handles UTF-8 without
+ * accessing any conversion tables.
+ */
+NLS_FILE_HEADER LdrpUtf8NlsData = {
+    .HeaderSize = sizeof(NLS_FILE_HEADER) / sizeof(USHORT),
+    .CodePage = 65001,
+    .MaximumCharacterSize = 4,
+    .DefaultChar = '?',
+    .UniDefaultChar = 0xFFFD,
+    .TransDefaultChar = '?',
+    .TransUniDefaultChar = '?',
+};
+
+/*
  * This is generated from unicode.nls from the ReactOS source tree by
  * xxd -i unicode.nls
  */

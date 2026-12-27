@@ -15,6 +15,8 @@
 PUSHORT NlsUnicodeUpcaseTable = NULL;
 PUSHORT NlsUnicodeLowercaseTable = NULL;
 
+#define RTLP_CP_UTF8 65001
+
 /* FUNCTIONS *****************************************************************/
 
 /*
@@ -23,8 +25,8 @@ PUSHORT NlsUnicodeLowercaseTable = NULL;
 NTAPI VOID RtlGetDefaultCodePage(OUT PUSHORT AnsiCodePage,
 				 OUT PUSHORT OemCodePage)
 {
-    *AnsiCodePage = 0;
-    *OemCodePage = 0;
+    *AnsiCodePage = RTLP_CP_UTF8;
+    *OemCodePage = RTLP_CP_UTF8;
 }
 
 /*
@@ -38,6 +40,17 @@ NTAPI VOID RtlInitCodePageTable(IN PUSHORT TableBase,
     DPRINT("RtlInitCodePageTable() called\n");
 
     NlsFileHeader = (PNLS_FILE_HEADER) TableBase;
+
+    if (NlsFileHeader->CodePage == RTLP_CP_UTF8) {
+	RtlZeroMemory(CodePageTable, sizeof(*CodePageTable));
+	CodePageTable->CodePage = RTLP_CP_UTF8;
+	CodePageTable->MaximumCharacterSize = 4;
+	CodePageTable->DefaultChar = '?';
+	CodePageTable->UniDefaultChar = 0xFFFD;
+	CodePageTable->TransDefaultChar = '?';
+	CodePageTable->TransUniDefaultChar = '?';
+	return;
+    }
 
     /* Copy header fields first */
     CodePageTable->CodePage = NlsFileHeader->CodePage;
@@ -97,7 +110,11 @@ NTAPI VOID RtlInitNlsTables(IN PUSHORT AnsiTableBase,
  */
 NTAPI VOID RtlResetRtlTranslations(IN OPTIONAL PNLSTABLEINFO NlsTable)
 {
-    UNREFERENCED_PARAMETER(NlsTable);
+    if (NlsTable) {
+	NlsUnicodeUpcaseTable = NlsTable->UpperCaseTable;
+	NlsUnicodeLowercaseTable = NlsTable->LowerCaseTable;
+	return;
+    }
 
     extern UCHAR LdrpUnicodeCaseTableData;
     PUSHORT CaseTableBase = (PUSHORT)&LdrpUnicodeCaseTableData;

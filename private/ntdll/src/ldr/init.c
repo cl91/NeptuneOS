@@ -592,8 +592,17 @@ static NTSTATUS LdrpInitializeProcess(PNTDLL_PROCESS_INIT_INFO InitInfo)
     RtlpInitializeCriticalSection(&FastPebLock, InitInfo->FastPebLockSemaphore, 0, 0);
     Peb->FastPebLock = &FastPebLock;
 
-    /* Initialize the unicode case tables */
-    RtlResetRtlTranslations(NULL);
+    /* Initialize NLS data */
+    Peb->AnsiCodePageData = &LdrpUtf8NlsData;
+    Peb->OemCodePageData = &LdrpUtf8NlsData;
+    Peb->UnicodeCaseTableData = LdrpUnicodeCaseTableData;
+
+    NLSTABLEINFO NlsTable;
+    RtlInitNlsTables((PUSHORT)Peb->AnsiCodePageData,
+		     (PUSHORT)Peb->OemCodePageData,
+		     (PUSHORT)Peb->UnicodeCaseTableData,
+		     &NlsTable);
+    RtlResetRtlTranslations(&NlsTable);
 
     /* Setup the process heap and the loader heap */
     RET_ERR(LdrpInitializeHeapManager(InitInfo, ProcessHeapFlags, &ProcessHeapParams));

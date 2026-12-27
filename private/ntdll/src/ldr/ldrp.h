@@ -52,6 +52,7 @@ static inline VOID LdrpSetBaseDllName(IN PUNICODE_STRING FullDllName,
 }
 
 /* nlsdata.c */
+extern NLS_FILE_HEADER LdrpUtf8NlsData;
 extern UCHAR LdrpUnicodeCaseTableData[];
 
 /* dll.c */
