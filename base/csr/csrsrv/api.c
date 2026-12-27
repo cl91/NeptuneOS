@@ -120,19 +120,22 @@ static VOID CsrpFiberEntryPoint(VOID)
     PFIBER Fiber = (PFIBER)NtCurrentTeb()->NtTib.FiberData;
     PCSR_THREAD CsrThread = Fiber->FiberData;
     PCSR_THREAD_PRIVATE Private = CsrThread->CsrPrivate;
-    /* Call the API, get the reply code and return the result */
-    CSR_REPLY_CODE ReplyCode = CsrReplyImmediately;
-    Private->CsrMsg.Status =
-	Private->ServerDll->DispatchTable[Private->ApiId](CsrThread,
-							  &Private->CsrMsg,
-							  &ReplyCode);
-    BOOLEAN Reply = TRUE;
-    if (ReplyCode == CsrReplyAlreadySent || ReplyCode == CsrReplyDeadClient ||
-	ReplyCode == CsrReplyPending) {
-	Reply = FALSE;
+
+    while (TRUE) {
+	/* Call the API, get the reply code and return the result */
+	CSR_REPLY_CODE ReplyCode = CsrReplyImmediately;
+	Private->CsrMsg.Status =
+	    Private->ServerDll->DispatchTable[Private->ApiId](CsrThread,
+							      &Private->CsrMsg,
+							      &ReplyCode);
+	BOOLEAN Reply = TRUE;
+	if (ReplyCode == CsrReplyAlreadySent || ReplyCode == CsrReplyDeadClient ||
+	    ReplyCode == CsrReplyPending) {
+	    Reply = FALSE;
+	}
+	CsrpSetMasterFiberReturnValue(Reply);
+	RtlSwitchToFiber(CsrpMasterFiber);
     }
-    CsrpSetMasterFiberReturnValue(Reply);
-    RtlSwitchToFiber(CsrpMasterFiber);
 }
 
 static VOID CsrpInitializeFiberContext(IN PFIBER Fiber)
