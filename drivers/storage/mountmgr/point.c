@@ -315,7 +315,7 @@ NTSTATUS QueryPointsFromMemory(IN PDEVICE_EXTENSION DeviceExtension,
     }
 
     /* Now, start putting mount points */
-    TotalSize = sizeof(MOUNTMGR_MOUNT_POINTS) +
+    TotalSize = FIELD_OFFSET(MOUNTMGR_MOUNT_POINTS, MountPoints) +
 		TotalSymLinks * sizeof(MOUNTMGR_MOUNT_POINT);
     TotalSymLinks = 0;
     for (DeviceEntry = DeviceExtension->DeviceListHead.Flink;
