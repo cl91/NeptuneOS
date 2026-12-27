@@ -38,6 +38,20 @@ NTSTATUS IopCreateFileObject(IN PIO_PACKET IoPacket,
     FileObject->SharedDelete = Params->SharedDelete;
     FileObject->Flags = Params->Flags;
     FileObject->FileName = FileName;
+    if (Params->RelatedFileObject) {
+	FileObject->RelatedFileObject = IopGetFileObject(Params->RelatedFileObject);
+	if (!FileObject->RelatedFileObject) {
+	    if (DeviceObject) {
+		ObDereferenceObject(DeviceObject);
+	    }
+	    if (FileName.Buffer) {
+		IopFreePool(FileName.Buffer);
+	    }
+	    IopFreePool(FileObject);
+	    return STATUS_INVALID_HANDLE;
+	}
+	ObReferenceObject(FileObject->RelatedFileObject);
+    }
     InsertTailList(&IopFileObjectList, &FileObject->Private.Link);
     *pFileObject = FileObject;
     return STATUS_SUCCESS;
@@ -59,6 +73,9 @@ VOID IopDeleteFileObject(IN PFILE_OBJECT FileObject)
     }
     if (FileObject->FileName.Buffer) {
 	IopFreePool(FileObject->FileName.Buffer);
+    }
+    if (FileObject->RelatedFileObject) {
+	ObDereferenceObject(FileObject->RelatedFileObject);
     }
 #if DBG
     RtlZeroMemory(FileObject, sizeof(FILE_OBJECT));

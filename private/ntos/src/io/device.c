@@ -185,7 +185,8 @@ NTSTATUS IopDeviceObjectQueryNameProc(IN POBJECT Self,
 
 NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
 		       IN PIO_DEVICE_OBJECT Device,
-		       IN PIO_FILE_OBJECT MasterFileObject,
+		       IN OPTIONAL PIO_FILE_OBJECT MasterFileObject,
+		       IN OPTIONAL PIO_FILE_OBJECT RelatedFileObject,
 		       IN PCSTR SubPath,
 		       IN ACCESS_MASK DesiredAccess,
 		       IN ULONG Attributes,
@@ -308,7 +309,9 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
 	.SharedWrite = Locals->FileObject->SharedWrite,
 	.SharedDelete = Locals->FileObject->SharedDelete,
 	.Flags = Locals->FileObject->Flags,
-	.FileNameOffset = DataSize ? sizeof(IO_REQUEST_PARAMETERS) : 0
+	.FileNameOffset = DataSize ? sizeof(IO_REQUEST_PARAMETERS) : 0,
+	.RelatedFileObject =
+	    RelatedFileObject ? OBJECT_TO_GLOBAL_HANDLE(RelatedFileObject) : 0
     };
 
     ULONG CreateOptions = OpenPacket->CreateOptions | (OpenPacket->Disposition << 24);
@@ -437,7 +440,7 @@ NTSTATUS IopDeviceObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    AWAIT(Status, IopOpenDevice, State, Device, NULL,
+    AWAIT(Status, IopOpenDevice, State, Device, NULL, NULL,
 	  SubPath, DesiredAccess, Attributes, OpenContext, &Locals->FileObject);
 
 out:

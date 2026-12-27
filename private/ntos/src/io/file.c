@@ -86,7 +86,8 @@ NTSTATUS IopFileObjectCreateProc(IN POBJECT Object,
     /* If the FileName is not NULL but points to an empty string, we
      * must be opening a non-file-system device object or the volume
      * file object, in which case we do not allocate an FCB. */
-    if ((Ctx->FileName && *Ctx->FileName == '\0') || Ctx->NoFcb) {
+    if ((Ctx->FileName && *Ctx->FileName == '\0') || Ctx->NoFcb ||
+	(Ctx->DeviceObject && !Ctx->DeviceObject->Vcb)) {
 	File->Fcb = NULL;
     } else if (!Ctx->MasterFileObject) {
 	PIO_FILE_CONTROL_BLOCK Fcb = NULL;
@@ -221,14 +222,36 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
     DbgTrace("Opening file obj %p path %s\n", Self, SubPath);
     IoDbgDumpFileObject(FileObject, 0);
 
-    /* Non-volume file objects do not support sub-objects. */
-    if (!FileObject->Fcb) {
-	assert(FALSE);
-	Status = STATUS_INVALID_DEVICE_REQUEST;
+    /* There are two scenarios which can lead to the object manager calling
+     * us. For non-file-system file objects, because its device object does
+     * not cache opened file objects (IopDeviceObjectParseProc returns the
+     * stop parsing status), an open with an absolute path always invokes
+     * the open procedure of the device object directly. Therefore if we
+     * are invoked for a non-file-system file object, we must be doing a
+     * relative file open (ie. the object manager is supplied a handle to
+     * an existing opened file object and is opening that file object against
+     * a subpath). For file-system file objects, both absolute open and
+     * relative open can lead us here. For absolute open the Self object is
+     * the cached file object in the VCB and we should either create a slave
+     * file object against it, or call driver to create a new driver-side
+     * handle. For relative file open, this is unimplemented at this point.
+     * Due to these differences, we will handle the filesystem case separately. */
+    if (FileObject->Fcb) {
+	goto fs;
+    }
+    /* Deviceless non-file-system files do not support relative open. */
+    if (!FileObject->DeviceObject) {
+	Status = STATUS_INVALID_PARAMETER;
 	goto out;
     }
+    /* Call the device driver and tell it to do a relative open. */
+    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject, NULL, FileObject,
+	  SubPath, DesiredAccess, Attributes, OpenContext, &Locals->OpenedFile);
+    goto out;
 
-    /* If there is an existing file open request, wait for it to finish. */
+fs:
+    /* This is the filesystem file open case. If there is an existing file open
+     * request, wait for it to finish. */
     AWAIT_IF(FileObject->Fcb->Vcb && FileObject->Fcb->OpenInProgress, Status,
 	     KeWaitForSingleObject, State,
 	     &FileObject->Fcb->OpenCompleted.Header, FALSE, NULL);
@@ -237,8 +260,9 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
 	goto out;
     }
 
-    /* TODO: We need to handle related open which is used by NTFS to
-     * support multiple data streams of the same file. */
+    /* TODO: We need to handle related open which is needed for opening
+     * an existing directory file handle with a sub path or for NTFS to
+     * support multiple data streams of the same (non-directory) file. */
     if (SubPath[0]) {
 	Status = STATUS_NOT_IMPLEMENTED;
 	goto out;
@@ -310,7 +334,7 @@ NTSTATUS IopFileObjectOpenProc(IN ASYNC_STATE State,
     /* Note for the volume FCB, because it uses an internal name ($$Volume$$), we need to
      * open it using the empty path as the file system driver expects an empty file name
      * to identify an open of the volume itself. */
-    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject, FileObject,
+    AWAIT(Status, IopOpenDevice, State, FileObject->DeviceObject, FileObject, NULL,
 	  (FileObject->Fcb->Vcb && FileObject->Fcb == FileObject->Fcb->Vcb->VolumeFcb) ? "" :
 	  FileObject->Fcb->FileName, DesiredAccess, Attributes, OpenContext,
 	  &Locals->OpenedFile);

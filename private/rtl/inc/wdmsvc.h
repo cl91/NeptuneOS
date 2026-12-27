@@ -198,13 +198,15 @@ typedef struct _NAMED_PIPE_CREATE_PARAMETERS {
  */
 typedef struct _FILE_OBJECT_CREATE_PARAMETERS {
     ULONG64 AllocationSize;
+    ULONG Flags;
+    ULONG FileNameOffset; /* Offset to the NUL-terminated file name buffer, with
+			   * respect to the beginning of the IO_REQUEST_PARAMETERS. */
+    GLOBAL_HANDLE RelatedFileObject; /* Global handle of the related file object,
+				      * or zero for an unrelated open. */
     ACCESS_MASK DesiredAccess;
     BOOLEAN SharedRead;
     BOOLEAN SharedWrite;
     BOOLEAN SharedDelete;
-    ULONG Flags;
-    ULONG FileNameOffset; /* Offset to the NUL-terminated file name buffer, with
-			   * respect to the beginning of the IO_REQUEST_PARAMETERS. */
 } FILE_OBJECT_CREATE_PARAMETERS, *PFILE_OBJECT_CREATE_PARAMETERS;
 
 /*
