@@ -25,6 +25,7 @@
 
 typedef struct _DRIVER_SERVICE {
     PSTR ServiceName;
+    PSTR ImagePath;
     PSTR MatchString;		/* MULTI_SZ */
     BOOLEAN LoadIntoBusDriver;
     BOOLEAN LoadFailed;
@@ -52,6 +53,7 @@ typedef enum _DRIVER_INI_SECTION {
 
 typedef struct _DRIVER_INI_STATE {
     DRIVER_INI_SECTION Section;
+    HANDLE ServiceKey;
     HANDLE ParametersKey;
     PDRIVER_SERVICE Service;
     CLASS_DRIVER Class;
@@ -457,6 +459,7 @@ out:
 
 static NTSTATUS SmInitDriverService(IN PCSTR ServiceName,
 				    IN OPTIONAL PCSTR SystemRoot,
+				    OUT HANDLE *pServiceKey,
 				    OUT HANDLE *pParametersKey)
 {
     CHAR ServiceFullPath[256];
@@ -492,14 +495,16 @@ static NTSTATUS SmInitDriverService(IN PCSTR ServiceName,
 	return Status;
     }
     Status = SmSetRegKeyValue(ServiceKey, "ImagePath", REG_SZ, ImagePath, 0);
-    NtClose(ServiceKey);
     if (!NT_SUCCESS(Status)) {
+	NtClose(ServiceKey);
 	return Status;
     }
     Status = SmCreateRegistryKey(ParametersKeyPath, FALSE, &ParametersKey);
     if (!NT_SUCCESS(Status)) {
+	NtClose(ServiceKey);
 	return Status;
     }
+    *pServiceKey = ServiceKey;
     *pParametersKey = ParametersKey;
     return STATUS_SUCCESS;
 }
@@ -544,6 +549,17 @@ static NTSTATUS SmFinishDriverIniSection(IN OUT PDRIVER_INI_STATE State)
 {
     NTSTATUS Status = STATUS_SUCCESS;
     if (State->Section == DriverIniSectionService) {
+	if (State->Service->ImagePath) {
+	    Status = SmSetRegKeyValue(State->ServiceKey, "ImagePath", REG_SZ,
+				      State->Service->ImagePath,
+				      (ULONG)strlen(State->Service->ImagePath) + 1);
+	    SmFreePool(State->Service->ImagePath);
+	    State->Service->ImagePath = NULL;
+	}
+	if (State->ServiceKey) {
+	    NtClose(State->ServiceKey);
+	    State->ServiceKey = NULL;
+	}
 	if (State->ParametersKey) {
 	    NtClose(State->ParametersKey);
 	    State->ParametersKey = NULL;
@@ -590,7 +606,7 @@ static NTSTATUS SmProcessDriverIniEntry(IN PINI_ENTRY Entry, IN PVOID Context)
 		return Status;
 	    }
 	    Status = SmInitDriverService(ServiceName, State->SystemRoot,
-					 &State->ParametersKey);
+					 &State->ServiceKey, &State->ParametersKey);
 	    if (!NT_SUCCESS(Status)) {
 		return Status;
 	    }
@@ -641,6 +657,13 @@ static NTSTATUS SmProcessDriverIniEntry(IN PINI_ENTRY Entry, IN PVOID Context)
 	    SmFreePool(Value.Data);
 	    SmFreePool(ParameterName);
 	    return Status;
+	} else if (SmIniEquals(KeyStart, Entry->KeyLength, "ImagePath")) {
+	    if (State->Service->ImagePath) {
+		return STATUS_INVALID_PARAMETER;
+	    }
+	    SmIniUnquote(&ValueStart, &ValueEnd);
+	    return SmExpandSystemRoot(ValueStart, ValueEnd, State->SystemRoot,
+				      &State->Service->ImagePath);
 	} else if (SmIniEquals(KeyStart, Entry->KeyLength, "Match")) {
 	    if (State->Service->MatchString) {
 		return STATUS_INVALID_PARAMETER;
@@ -704,8 +727,15 @@ static NTSTATUS SmParseDriversIni(IN PCSTR Data, IN ULONG Length,
     if (NT_SUCCESS(Status) && State.Section != DriverIniSectionNone) {
 	Status = SmFinishDriverIniSection(&State);
     }
+    if (State.ServiceKey) {
+	NtClose(State.ServiceKey);
+    }
     if (State.ParametersKey) {
 	NtClose(State.ParametersKey);
+    }
+    if (State.Service && State.Service->ImagePath) {
+	SmFreePool(State.Service->ImagePath);
+	State.Service->ImagePath = NULL;
     }
     SmFreeClassDriver(&State.Class);
     return Status;

@@ -432,6 +432,7 @@ cat <<'EOF' > drivers.ini || build_failed
 ;
 ; [Service.<name>] declares a boot driver service whose image is
 ; \??\BootModules\<name>.sys.
+;   ImagePath         Optional image path (default \??\BootModules\<name>.sys).
 ;   Match             Comma-separated device instance, hardware, or compatible IDs.
 ;   LoadIntoBusDriver 0 or 1.
 ;   Parameter.<name>  REG_DWORD:<value>, REG_SZ:<value>, or
@@ -682,6 +683,7 @@ cat <<'EOF' > rootfs/NeptuneOS/config/drivers.ini || build_failed
 ;
 ; [Service.<name>] declares a driver service whose image is
 ; %SystemRoot%\drivers\<name>.sys.
+;   ImagePath         Optional image path (default %SystemRoot%\drivers\<name>.sys).
 ;   Match             Comma-separated device instance, hardware, or compatible IDs.
 ;   LoadIntoBusDriver 0 or 1.
 ;   Parameter.<name>  REG_DWORD:<value>, REG_SZ:<value>, or
@@ -695,6 +697,7 @@ cat <<'EOF' > rootfs/NeptuneOS/config/drivers.ini || build_failed
 [Service.beep]
 
 [Service.condrv]
+ImagePath = %SystemRoot%\win32\condrv.sys
 Parameter.AllowMultipleInstances = REG_DWORD:1
 
 [Service.mem]
