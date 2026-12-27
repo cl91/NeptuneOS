@@ -17,7 +17,7 @@
 #define DRIVERS_INI_PATH			L"\\??\\BootModules\\drivers.ini"
 #define SYSTEM_ROOT_DRIVERS_INI_PATH		L"\\SystemRoot\\config\\drivers.ini"
 #define CONFIG_INI_MAX_SIZE			(64UL * 1024)
-#define SYSTEM_ROOT_PATH			"\\SystemRoot"
+#define SYSTEM_ROOT_PATH_PREFIX			"\\??\\"
 #define SYSTEM_ROOT_VARIABLE			"%SystemRoot%"
 #define SERVICE_SECTION_PREFIX			"Service."
 #define CLASS_SECTION_PREFIX			"Class."
@@ -142,6 +142,36 @@ static NTSTATUS SmExpandSystemRoot(IN PCSTR Start, IN PCSTR End,
     PSTR Write = SmWriteExpandedString(Start, End, SystemRoot, Result);
     *Write = '\0';
     *pResult = Result;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SmGetSystemRootPath(OUT PSTR *pSystemRoot)
+{
+    UNICODE_STRING SystemRoot;
+    ANSI_STRING AnsiSystemRoot;
+    ULONG PrefixLength;
+    PSTR Result;
+    NTSTATUS Status;
+
+    *pSystemRoot = NULL;
+    RtlInitUnicodeString(&SystemRoot, SharedUserData->NtSystemRoot);
+    Status = RtlUnicodeStringToAnsiString(&AnsiSystemRoot, &SystemRoot, TRUE);
+    if (!NT_SUCCESS(Status)) {
+	return Status;
+    }
+
+    PrefixLength = sizeof(SYSTEM_ROOT_PATH_PREFIX) - 1;
+    Result = SmAllocatePool(PrefixLength + AnsiSystemRoot.Length + 1);
+    if (!Result) {
+	RtlFreeAnsiString(&AnsiSystemRoot);
+	return STATUS_NO_MEMORY;
+    }
+
+    RtlCopyMemory(Result, SYSTEM_ROOT_PATH_PREFIX, PrefixLength);
+    RtlCopyMemory(Result + PrefixLength, AnsiSystemRoot.Buffer, AnsiSystemRoot.Length);
+    Result[PrefixLength + AnsiSystemRoot.Length] = '\0';
+    RtlFreeAnsiString(&AnsiSystemRoot);
+    *pSystemRoot = Result;
     return STATUS_SUCCESS;
 }
 
@@ -1154,7 +1184,13 @@ NTSTATUS SmInitHardwareDatabase()
 
 NTSTATUS SmReinitHardware()
 {
-    RET_ERR(SmInitDriverConfigs(SYSTEM_ROOT_DRIVERS_INI_PATH, SYSTEM_ROOT_PATH));
+    PSTR SystemRootPath;
+    NTSTATUS Status;
+
+    RET_ERR(SmGetSystemRootPath(&SystemRootPath));
+    Status = SmInitDriverConfigs(SYSTEM_ROOT_DRIVERS_INI_PATH, SystemRootPath);
+    SmFreePool(SystemRootPath);
+    RET_ERR(Status);
     SmClearFailedDevices();
     RET_ERR(SmInitPnp("Re-enumerating"));
     return STATUS_SUCCESS;
