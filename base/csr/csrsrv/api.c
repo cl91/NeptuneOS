@@ -110,9 +110,9 @@ static VOID CsrpSetFiberContextReturnValue(IN PFIBER Fiber,
 #endif
 }
 
-static VOID CsrpSetMasterFiberReturnValue(IN BOOLEAN Reply)
+static VOID CsrpSetMasterFiberReturnValue(IN CSR_REPLY_CODE ReplyCode)
 {
-    CsrpSetFiberContextReturnValue(CsrpMasterFiber, Reply);
+    CsrpSetFiberContextReturnValue(CsrpMasterFiber, ReplyCode);
 }
 
 static VOID CsrpFiberEntryPoint(VOID)
@@ -128,12 +128,7 @@ static VOID CsrpFiberEntryPoint(VOID)
 	    Private->ServerDll->DispatchTable[Private->ApiId](CsrThread,
 							      &Private->CsrMsg,
 							      &ReplyCode);
-	BOOLEAN Reply = TRUE;
-	if (ReplyCode == CsrReplyAlreadySent || ReplyCode == CsrReplyDeadClient ||
-	    ReplyCode == CsrReplyPending) {
-	    Reply = FALSE;
-	}
-	CsrpSetMasterFiberReturnValue(Reply);
+	CsrpSetMasterFiberReturnValue(ReplyCode);
 	RtlSwitchToFiber(CsrpMasterFiber);
     }
 }
@@ -605,7 +600,7 @@ static NTAPI NTSTATUS CsrpAsyncYield(IN ULONG AsyncObjId)
     }
 wait:
     assert(Private->AsyncObjId == AsyncObjId);
-    CsrpSetMasterFiberReturnValue(FALSE);
+    CsrpSetMasterFiberReturnValue(CsrReplyPending);
     RtlSwitchToFiber(CsrpMasterFiber);
     NTSTATUS Status = NtAsyncContinue(AsyncObjId, FALSE);
     if (Status == STATUS_ASYNC_PENDING) {
@@ -653,14 +648,20 @@ static NTSTATUS CsrpResumePendingThreads(VOID)
     LoopOverList(Private, &CsrpResumedThreadList, CSR_THREAD_PRIVATE, ResumeListLink) {
 	RemoveEntryList(&Private->ResumeListLink);
 	assert(NtCurrentTeb()->NtTib.FiberData == CsrpMasterFiber);
-	BOOLEAN Reply = RtlSwitchToFiber(Private->Fiber);
-	CsrpCleanupAsyncObjForThread(Private->Fiber);
-	if (Reply) {
+	CSR_REPLY_CODE ReplyCode = RtlSwitchToFiber(Private->Fiber);
+	if (ReplyCode == CsrReplyImmediately || ReplyCode == CsrReplyDeadClient) {
+	    Private->CsrMsg.Header.Type = LPC_REPLY;
+	    Private->CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
 	    Status = NtReplyPort(Private->ReplyPort, &Private->CsrMsg.Header, NULL);
 	    Private->ReplyPort = 0;
-	    if (!NT_SUCCESS(Status)) {
+	}
+	CsrpCleanupAsyncObjForThread(Private->Fiber);
+	if (!NT_SUCCESS(Status)) {
+	    if (ReplyCode != CsrReplyDeadClient) {
 		return Status;
 	    }
+	    DPRINT1("CSRSS: Failed to reply to dead client: 0x%08x\n", Status);
+	    Status = STATUS_SUCCESS;
 	}
     }
     return Status;
@@ -768,7 +769,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	    return Status;
 	}
 
-	BOOLEAN Reply = TRUE;
+	CSR_REPLY_CODE ReplyCode = CsrReplyImmediately;
 	PPORT_MESSAGE ReplyMsg = &CsrMsg.Header;
 
 	/* Get the Message Type */
@@ -784,7 +785,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	/* We should always find the CSR thread object. */
 	assert(CsrThread);
 	if (!CsrThread) {
-	    Reply = FALSE;
+	    ReplyCode = CsrReplyAlreadySent;
 	    goto Reply;
 	}
 
@@ -864,24 +865,31 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 		Private->CsrMsg = CsrMsg;
 		ReplyMsg = &Private->CsrMsg.Header;
 		assert(NtCurrentTeb()->NtTib.FiberData == CsrpMasterFiber);
-		Reply = RtlSwitchToFiber(Private->Fiber);
+		ReplyCode = RtlSwitchToFiber(Private->Fiber);
 		CsrpCleanupAsyncObjForThread(Private->Fiber);
 	    } __except (CsrUnhandledExceptionFilter(GetExceptionInformation())) {
-		Reply = FALSE;
+		ReplyCode = CsrReplyAlreadySent;
 	    }
 	    if (CsrMsg.CsrCaptureData) {
 		CsrpReleaseCapturedArguments(&CsrMsg);
 	    }
 	    CsrMsg.CsrCaptureData = NULL;
-	    if (Reply) {
-		CsrMsg.Header.Type = LPC_REPLY;
-		CsrMsg.Header.TotalLength = sizeof(CSR_API_MESSAGE);
+	    if (ReplyCode == CsrReplyImmediately || ReplyCode == CsrReplyDeadClient) {
+		ReplyMsg->Type = LPC_REPLY;
+		ReplyMsg->TotalLength = sizeof(CSR_API_MESSAGE);
+	    }
+	    if (ReplyCode == CsrReplyDeadClient) {
+		NTSTATUS ReplyStatus = NtReplyPort(0, ReplyMsg, NULL);
+		if (!NT_SUCCESS(ReplyStatus)) {
+		    DPRINT1("CSRSS: Failed to reply to dead client: 0x%08x\n", ReplyStatus);
+		}
+		ReplyCode = CsrReplyAlreadySent;
 	    }
 	} else {
 	    /* Ignore unknown message types */
 	    DPRINT1("CSRSS: invalid port message type %d length %d, ignoring message\n",
 		    CsrMsg.Header.Type, CsrMsg.Header.TotalLength);
-	    Reply = FALSE;
+	    ReplyCode = CsrReplyAlreadySent;
 	}
 
     Done:
@@ -896,7 +904,7 @@ static NTAPI ULONG CsrpApiRequestThread(IN PVOID Parameter)
 	}
 
     Reply:
-	if (Reply) {
+	if (ReplyCode == CsrReplyImmediately) {
 	    Status = NtReplyWaitReceivePort(CsrSrv->CsrApiCommPort, ReplyMsg,
 					    &PortContext, &CsrMsg.Header, sizeof(CsrMsg),
 					    NULL);
@@ -1178,7 +1186,7 @@ NTAPI NTSTATUS CsrStartServer(VOID)
 	    case LPC_PORT_CLOSED:
 	    case LPC_CLIENT_DIED:
 		Status = CsrpHandleConnectionClose(&ClientId);
-		if (!NT_SUCCESS(Status)) {
+		if (!NT_SUCCESS(Status) && Status != STATUS_NOT_FOUND) {
 		    assert(FALSE);
 		    return Status;
 		}
