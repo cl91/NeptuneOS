@@ -512,7 +512,63 @@ NTSTATUS NtDuplicateObject(IN ASYNC_STATE State,
                            IN ULONG HandleAttributes,
                            IN ULONG Options)
 {
-    UNIMPLEMENTED;
+    NTSTATUS Status = STATUS_NTOS_BUG;
+
+    ASYNC_BEGIN(State, Thread, Locals, {
+	    PPROCESS SourceProcess;
+	    PPROCESS TargetProcess;
+	    POBJECT Object;
+	    PHANDLE_TABLE_ENTRY SourceEntry;
+	    BOOLEAN TargetProcessReferenced;
+	});
+
+    assert(Thread != NULL);
+    if (Options & ~(DUPLICATE_CLOSE_SOURCE | DUPLICATE_SAME_ACCESS)) {
+	Status = STATUS_INVALID_PARAMETER;
+	goto out;
+    }
+    IF_ERR_GOTO(out, Status,
+		ObReferenceObjectByHandle(Thread, SourceProcessHandle,
+					  PROCESS_DUP_HANDLE, OBJECT_TYPE_PROCESS,
+					  (POBJECT *)&Locals->SourceProcess, NULL));
+    if (TargetProcessHandle) {
+	IF_ERR_GOTO(out, Status,
+		    ObReferenceObjectByHandle(Thread, TargetProcessHandle,
+					      PROCESS_DUP_HANDLE, OBJECT_TYPE_PROCESS,
+					      (POBJECT *)&Locals->TargetProcess, NULL));
+	Locals->TargetProcessReferenced = TRUE;
+    } else {
+	Locals->TargetProcess = Locals->SourceProcess;
+	Locals->TargetProcessReferenced = FALSE;
+    }
+
+    IF_ERR_GOTO(out, Status,
+		ObpLookupObjectHandle(Locals->SourceProcess, SourceHandle,
+				      &Locals->Object, &Locals->SourceEntry));
+    if (Options & DUPLICATE_SAME_ACCESS) {
+	DesiredAccess = Locals->SourceEntry->GrantedAccess;
+    }
+    if (TargetHandle) {
+	IF_ERR_GOTO(out, Status,
+		    ObCreateHandle(Locals->TargetProcess, Locals->Object,
+				   DesiredAccess, HandleAttributes & OBJ_INHERIT,
+				   FALSE, TargetHandle, NULL));
+    }
+    AWAIT_IF(Options & DUPLICATE_CLOSE_SOURCE, Status, ObCloseHandle, State,
+	     Locals->SourceProcess, SourceHandle, FALSE);
+    if ((Options & DUPLICATE_CLOSE_SOURCE) && !NT_SUCCESS(Status)) {
+	goto out;
+    }
+    Status = STATUS_SUCCESS;
+
+out:
+    if (Locals->TargetProcessReferenced) {
+	ObDereferenceObject(Locals->TargetProcess);
+    }
+    if (Locals->SourceProcess) {
+	ObDereferenceObject(Locals->SourceProcess);
+    }
+    ASYNC_END(State, Status);
 }
 
 
