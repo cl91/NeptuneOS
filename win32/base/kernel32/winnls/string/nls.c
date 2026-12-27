@@ -205,6 +205,24 @@ VOID FASTCALL NlsUninit(VOID)
 }
 
 /**
+ * @brief
+ * Resolves a supported default code page alias.
+ *
+ * We always assume UTF-8 for the ANSI, OEM, and thread active code pages.
+ */
+static inline UINT IntResolveCodePage(UINT CodePage)
+{
+    switch (CodePage) {
+    case CP_ACP:
+    case CP_OEMCP:
+    case CP_THREAD_ACP:
+	return CP_UTF8;
+    default:
+	return CodePage;
+    }
+}
+
+/**
  * @name IntGetLoadedCodePageEntry
  *
  * Internal function to get structure containing a code page information
@@ -270,20 +288,9 @@ IntGetCodePageEntry(UINT CodePage)
     UINT FileNamePos;
     PCODEPAGE_ENTRY CodePageEntry;
 
-    if (CodePage == CP_ACP) {
-	return &AnsiCodePage;
-    } else if (CodePage == CP_OEMCP) {
-	return &OemCodePage;
-    } else if (CodePage == CP_THREAD_ACP) {
-	if (!GetLocaleInfoW(GetThreadLocale(),
-			    LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
-			    (WCHAR *)&CodePage, sizeof(CodePage) / sizeof(WCHAR))) {
-	    /* Last error is set by GetLocaleInfoW. */
-	    return NULL;
-	}
-	if (CodePage == 0)
-	    return &AnsiCodePage;
-    } else if (CodePage == CP_MACCP) {
+    CodePage = IntResolveCodePage(CodePage);
+
+    if (CodePage == CP_MACCP) {
 	if (!GetLocaleInfoW(LOCALE_SYSTEM_DEFAULT,
 			    LOCALE_IDEFAULTMACCODEPAGE | LOCALE_RETURN_NUMBER,
 			    (WCHAR *)&CodePage, sizeof(CodePage) / sizeof(WCHAR))) {
@@ -1556,6 +1563,8 @@ WINAPI INT MultiByteToWideChar(UINT CodePage, DWORD Flags, LPCSTR MultiByteStrin
 	MultiByteCount = lstrlenA(MultiByteString) + 1;
     }
 
+    CodePage = IntResolveCodePage(CodePage);
+
     switch (CodePage) {
     case CP_UTF8:
 	return IntMultiByteToWideCharUTF8(Flags, MultiByteString, MultiByteCount,
@@ -1935,6 +1944,8 @@ WINAPI INT WideCharToMultiByte(UINT CodePage, DWORD Flags, LPCWSTR WideCharStrin
     if (WideCharCount < 0) {
 	WideCharCount = lstrlenW(WideCharString) + 1;
     }
+
+    CodePage = IntResolveCodePage(CodePage);
 
     switch (CodePage) {
     case CP_UTF8:
