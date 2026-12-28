@@ -737,6 +737,22 @@ Required = Windows
 Windows = %SystemRoot%\base\csrss.exe ObjectDirectory=\Windows SharedSection=1024,12288,512 ServerDll=basesrv,1 SearchPath=%SystemRoot%\win32 SessionCommand=%SystemRoot%\win32\cmd.exe
 EOF
 
+echo
+echo "---- Preparing SDK ----"
+echo
+SDK_DIR="$PWD/sdk"
+rm -rf -- "$SDK_DIR" || build_failed
+mkdir -p "$SDK_DIR" || build_failed
+cp -r ../public "$SDK_DIR" || build_failed
+mkdir -p "$SDK_DIR/public/ndk/lib" "$SDK_DIR/public/ddk/lib" \
+      "$SDK_DIR/public/sdk/lib" || build_failed
+cp -r ndk_lib/. "$SDK_DIR/public/ndk/lib/" || build_failed
+cp -r ddk_lib/. "$SDK_DIR/public/ddk/lib/" || build_failed
+SDK_LIB_LIST='win32/base/kernel32/kernel32.lib'
+for i in ${SDK_LIB_LIST}; do
+    cp "$i" "$SDK_DIR/public/sdk/lib/" || build_failed
+done
+
 echo "Done."
 
 if (( $BUILD_FAILED )); then
