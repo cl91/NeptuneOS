@@ -97,6 +97,18 @@ fail:
 static VOID PspPopulateUserSharedData()
 {
     PKUSER_SHARED_DATA Data = (PKUSER_SHARED_DATA)PspUserSharedDataVad->AvlNode.Key;
+#ifdef _M_IX86
+    Data->ImageNumberLow = IMAGE_FILE_MACHINE_I386;
+    Data->ImageNumberHigh = IMAGE_FILE_MACHINE_I386;
+#elif defined(_M_AMD64)
+    Data->ImageNumberLow = IMAGE_FILE_MACHINE_I386;
+    Data->ImageNumberHigh = IMAGE_FILE_MACHINE_AMD64;
+#elif defined(_M_ARM64)
+    Data->ImageNumberLow = IMAGE_FILE_MACHINE_ARM64;
+    Data->ImageNumberHigh = IMAGE_FILE_MACHINE_ARM64;
+#else
+#error "Unsupported architecture"
+#endif
     RtlCopyMemory(Data->NtSystemRoot, INITIAL_SYSTEM_ROOT_U, sizeof(INITIAL_SYSTEM_ROOT_U));
     KePopulateConstantUserSharedTimeData(Data);
 }
