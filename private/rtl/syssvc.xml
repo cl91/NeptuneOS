@@ -926,7 +926,12 @@
 
   <svc name="NtLoadDriverEx">
     <parameter annotation="in" type="UnicodeString" name="DriverServiceName" />
-    <parameter annotation="out opt" type="ptr::ULONG" name="DriverInstanceId" />
+    <parameter annotation="in" type="ACCESS_MASK" name="DesiredAccess" />
+    <parameter annotation="out" type="ptr::HANDLE" name="DriverHandle" />
+  </svc>
+
+  <svc name="NtUnloadDriver">
+    <parameter annotation="in" type="HANDLE" name="DriverHandle" />
   </svc>
 
   <svc name="NtQueryInformationDriver">

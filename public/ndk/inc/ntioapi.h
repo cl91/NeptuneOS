@@ -1125,10 +1125,14 @@ NTAPI NTSYSAPI NTSTATUS NtLoadDriver(IN PCUNICODE_STRING DriverServiceName);
 NTAPI NTSYSAPI NTSTATUS NtLoadDriverA(IN PCSTR DriverServiceName);
 
 NTAPI NTSYSAPI NTSTATUS NtLoadDriverEx(IN PCUNICODE_STRING DriverServiceName,
-				       OUT OPTIONAL ULONG *DriverInstanceId);
+				       IN ACCESS_MASK DesiredAccess,
+				       OUT PHANDLE DriverHandle);
 
 NTAPI NTSYSAPI NTSTATUS NtLoadDriverExA(IN PCSTR DriverServiceName,
-					OUT OPTIONAL ULONG *DriverInstanceId);
+					IN ACCESS_MASK DesiredAccess,
+					OUT PHANDLE DriverHandle);
+
+NTAPI NTSYSAPI NTSTATUS NtUnloadDriver(IN HANDLE DriverHandle);
 
 NTAPI NTSYSAPI NTSTATUS NtQueryInformationDriver(IN HANDLE DriverHandle,
 						 IN DRIVER_INFORMATION_CLASS InfoClass,

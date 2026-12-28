@@ -604,13 +604,14 @@ NTSTATUS IopDriverObjectCreateProc(POBJECT Object,
 VOID IopDriverObjectDeleteProc(IN POBJECT Self);
 NTSTATUS IopLoadDriverEx(IN ASYNC_STATE State,
 			 IN PCSTR DriverServicePath,
-			 OUT OPTIONAL ULONG *pDriverInstanceId);
+			 IN ACCESS_MASK DesiredAccess,
+			 OUT OPTIONAL PHANDLE pDriverHandle);
 PIO_DRIVER_OBJECT IopGetDriverObject(IN PCSTR DriverName);
 
 FORCEINLINE NTSTATUS IopLoadDriver(IN ASYNC_STATE State,
 				   IN PCSTR DriverServicePath)
 {
-    return IopLoadDriverEx(State, DriverServicePath, NULL);
+    return IopLoadDriverEx(State, DriverServicePath, 0, NULL);
 }
 
 FORCEINLINE BOOLEAN IopThreadIsAtPassiveLevel(IN PTHREAD Thread)

@@ -340,7 +340,6 @@ PIO_DRIVER_OBJECT IoGetDriverObjectFromProcess(IN struct _PROCESS *Process);
 VOID IoUnlinkDriverFromServiceLoop(IN PIO_DRIVER_OBJECT DriverObject);
 NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
 			IN PIO_DRIVER_OBJECT DriverObject,
-			IN BOOLEAN NormalExit,
 			IN NTSTATUS ExitStatus);
 
 FORCEINLINE struct _PROCESS *IoDriverObjectToProcess(IN PIO_DRIVER_OBJECT DriverObject)

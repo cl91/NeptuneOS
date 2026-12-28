@@ -295,11 +295,12 @@ VOID IopDriverObjectDeleteProc(IN POBJECT Self)
 
 /*
  * Create the driver object specified by the driver service path. If the driver
- * object already exists, this routine does nothing.
+ * object already exists, return a handle to the existing object instead.
  */
 NTSTATUS IopLoadDriverEx(IN ASYNC_STATE State,
 			 IN PCSTR DriverServicePath,
-			 OUT OPTIONAL ULONG *pDriverInstanceId)
+			 IN ACCESS_MASK DesiredAccess,
+			 OUT OPTIONAL PHANDLE pDriverHandle)
 {
     NTSTATUS Status;
 
@@ -321,7 +322,13 @@ NTSTATUS IopLoadDriverEx(IN ASYNC_STATE State,
 	    ULONG DriverInstanceId;
 	    ULONG DefaultAllowMultipleInstances;
 	    CHAR DriverInstanceIdString[32];
+	    PPROCESS DriverProcess;
+	    BOOLEAN UnloadDriver;
+	    NTSTATUS CleanupStatus;
 	});
+    if (pDriverHandle) {
+	*pDriverHandle = NULL;
+    }
     Locals->AllowMultipleInstances = &Locals->DefaultAllowMultipleInstances;
 
     /* Get the object directory for all driver objects. Note on Windows
@@ -400,8 +407,12 @@ single:
 					 (POBJECT *)&DriverObject);
 	if (NT_SUCCESS(Status)) {
 	    assert(DriverObject);
-	    /* Loading an already loaded driver does NOT increase its reference
-	     * count, so decrease the reference count increased by the call above. */
+	    if (DriverObject->DriverUnloading) {
+		Status = STATUS_DELETE_PENDING;
+	    } else if (pDriverHandle) {
+		Status = ObCreateHandle(Thread->Process, DriverObject, DesiredAccess,
+					0, FALSE, pDriverHandle, NULL);
+	    }
 	    ObDereferenceObject(DriverObject);
 	    goto out;
 	}
@@ -531,29 +542,53 @@ check:
     ObReferenceObjectByPointer(DriverObject);
     AWAIT(Status, KeWaitForSingleObject, State,
 	  &Locals->DriverObject->InitializationDoneEvent.Header, FALSE, NULL);
+    if (Status == STATUS_ASYNC_CANCELED) {
+	goto out;
+    }
 
     /* If the driver initialization failed, inform the caller of the error status.
      * Otherwise return success (in case of success, MainEventLoopThread->ExitStatus
      * will contain STATUS_SUCCESS), or the async cancel status if our async ops
      * has been canceled. */
-    if (Status != STATUS_ASYNC_CANCELED) {
-	PPROCESS DriverProcess = IoDriverObjectToProcess(Locals->DriverObject);
-	PTHREAD MainEventLoopThread = DriverProcess ?
-	    PsGetProcessInitialThread(DriverProcess) : NULL;
-	if (MainEventLoopThread) {
-	    Status = MainEventLoopThread->ExitStatus;
-	} else {
-	    Status = STATUS_UNSUCCESSFUL;
+    PPROCESS DriverProcess = IoDriverObjectToProcess(Locals->DriverObject);
+    PTHREAD MainEventLoopThread = DriverProcess ?
+	PsGetProcessInitialThread(DriverProcess) : NULL;
+    if (MainEventLoopThread) {
+	Status = MainEventLoopThread->ExitStatus;
+    } else {
+	Status = STATUS_UNSUCCESSFUL;
+    }
+
+    /* Create the handle to the driver object if the driver initialization has
+     * completed successfully. */
+    if (NT_SUCCESS(Status) && pDriverHandle) {
+	Status = ObCreateHandle(Thread->Process, Locals->DriverObject, DesiredAccess,
+				0, FALSE, pDriverHandle, NULL);
+	if (!NT_SUCCESS(Status)) {
+	    Locals->UnloadDriver = TRUE;
+	    Locals->CleanupStatus = Status;
 	}
     }
-    ObDereferenceObject(Locals->DriverObject);
+    if (!Locals->UnloadDriver) {
+	goto out;
+    }
+    Locals->DriverProcess = IoDriverObjectToProcess(Locals->DriverObject);
+    assert(Locals->DriverProcess);
+    ObReferenceObjectByPointer(Locals->DriverProcess);
+    AWAIT(Status, PsTerminateProcess, State, Locals->DriverProcess,
+	  Locals->CleanupStatus);
+    ObDereferenceObject(Locals->DriverProcess);
+    Locals->DriverProcess = NULL;
+    if (Status != STATUS_ASYNC_CANCELED) {
+	Status = Locals->CleanupStatus;
+    }
 
 out:
-    if (NT_SUCCESS(Status) && pDriverInstanceId) {
-	*pDriverInstanceId = Locals->DriverInstanceId;
-    }
     /* Regardless of success or error, we need to dereference the objects
      * referenced above. */
+    if (Locals->DriverObject) {
+	ObDereferenceObject(Locals->DriverObject);
+    }
     if (Locals->DriverObjectDirectory) {
 	ObDereferenceObject(Locals->DriverObjectDirectory);
     }
@@ -594,20 +629,27 @@ PIO_DRIVER_OBJECT IopGetDriverObject(IN PCSTR DriverName)
 }
 
 /*
- * This routine dereferences the driver object that IopLoadDriver has created.
- *
- * At this point this routine is only called when the driver process has crashed.
+ * Unload a driver by completing outstanding I/O, removing all devices, and
+ * dropping the driver's lifetime reference (ie. the reference that IopLoadDriver
+ * has created and is held during the lifetime of the driver). Note if a client
+ * process has a handle to the driver object, it will remain alive until the
+ * client has dropped the handle (in other words client needs to call NtClose
+ * after NtUnloadDriver).
  */
 NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
 			IN PIO_DRIVER_OBJECT DriverObject,
-			IN BOOLEAN NormalExit,
 			IN NTSTATUS ExitStatus)
 {
     NTSTATUS Status;
     ASYNC_BEGIN(State, Thread);
 
-    DbgTrace("Unloading driver %p (%s)\n", DriverObject,
-	     KEDBG_PROCESS_TO_FILENAME(IoDriverObjectToProcess(DriverObject)));
+    DbgTrace("Unloading driver %p (%s) with exit status 0x%08x\n", DriverObject,
+	     KEDBG_PROCESS_TO_FILENAME(IoDriverObjectToProcess(DriverObject)),
+	     ExitStatus);
+
+    if (DriverObject->DriverUnloading) {
+	ASYNC_RETURN(State, STATUS_DELETE_PENDING);
+    }
 
     IoUnlinkDriverFromServiceLoop(DriverObject);
 
@@ -616,11 +658,6 @@ NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
 	HalDeleteFrameBuffer(FrameBuffer);
     }
     assert(IsListEmpty(&DriverObject->FrameBufferList));
-
-    if (NormalExit) {
-	assert(FALSE);
-	ASYNC_RETURN(State, STATUS_NOT_IMPLEMENTED);
-    }
 
     /* Move all IO packets in PendingIoPacketList back to the driver's IoPacketQueue. */
     LoopOverList(Irp, &DriverObject->PendingIoPacketList, IO_PACKET, IoPacketLink) {
@@ -673,9 +710,12 @@ NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
 	IopRemoveDevice(DevObj, TRUE);
     }
 
-    /* Dereference so when all its device object have been deleted, the driver object
-     * itself will be deleted. */
-    ObDereferenceObject(DriverObject);
+    /* Drop the driver's lifetime reference. The object remains alive while
+     * handles or other references still point to it. Note we need to check
+     * if the object is already marked temporary (usually by a client process). */
+    if (ObObjectIsPermanent(DriverObject)) {
+	ObMakeTemporaryObject(DriverObject);
+    }
 
     Status = STATUS_SUCCESS;
     ASYNC_END(State, Status);
@@ -689,9 +729,60 @@ NTSTATUS NtLoadDriver(IN ASYNC_STATE State,
 
 NTSTATUS NtLoadDriverEx(IN ASYNC_STATE State,
 			IN PCSTR DriverServicePath,
-			OUT OPTIONAL ULONG *DriverInstanceId)
+			IN ACCESS_MASK DesiredAccess,
+			OUT PHANDLE DriverHandle)
 {
-    return IopLoadDriverEx(State, DriverServicePath, DriverInstanceId);
+    if (!DriverHandle) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    return IopLoadDriverEx(State, DriverServicePath, DesiredAccess, DriverHandle);
+}
+
+NTSTATUS NtUnloadDriver(IN ASYNC_STATE State,
+			IN HANDLE DriverHandle)
+{
+    NTSTATUS Status;
+
+    ASYNC_BEGIN(State, Thread, Locals, {
+	    PIO_DRIVER_OBJECT DriverObject;
+	    PPROCESS DriverProcess;
+	});
+    Locals->DriverObject = NULL;
+    Locals->DriverProcess = NULL;
+
+    IF_ERR_GOTO(out, Status,
+		ObReferenceObjectByHandle(Thread, DriverHandle, DELETE,
+					  OBJECT_TYPE_DRIVER,
+					  (POBJECT *)&Locals->DriverObject, NULL));
+    if (Locals->DriverObject->DriverUnloading) {
+	Status = STATUS_DELETE_PENDING;
+	goto out;
+    }
+
+    Locals->DriverProcess = IoDriverObjectToProcess(Locals->DriverObject);
+    if (!Locals->DriverProcess || Locals->DriverProcess->Terminated) {
+	Locals->DriverProcess = NULL;
+	Status = STATUS_DELETE_PENDING;
+	goto out;
+    }
+
+    ObReferenceObjectByPointer(Locals->DriverProcess);
+    AWAIT(Status, PsTerminateProcess, State, Locals->DriverProcess, STATUS_SUCCESS);
+    if (Status == STATUS_ASYNC_CANCELED) {
+	goto out;
+    }
+    Status = STATUS_SUCCESS;
+
+out:
+    if (Locals->DriverProcess) {
+	ObDereferenceObject(Locals->DriverProcess);
+	Locals->DriverProcess = NULL;
+    }
+    if (Locals->DriverObject) {
+	ObDereferenceObject(Locals->DriverObject);
+	Locals->DriverObject = NULL;
+    }
+    ASYNC_END(State, Status);
 }
 
 NTSTATUS NtQueryInformationDriver(IN ASYNC_STATE State,

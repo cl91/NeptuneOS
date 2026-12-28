@@ -321,8 +321,7 @@ NTSTATUS PsTerminateProcess(IN ASYNC_STATE State,
     /* Keep the driver object alive until the process threads have been
      * terminated and their derived notifications destroyed. */
     ObReferenceObjectByPointer(Locals->DriverObject);
-    AWAIT(Status, IoUnloadDriver, State, Locals->DriverObject,
-	  FALSE, ExitStatus);
+    AWAIT(Status, IoUnloadDriver, State, Locals->DriverObject, ExitStatus);
     if (Status == STATUS_ASYNC_CANCELED) {
 	goto out;
     }
