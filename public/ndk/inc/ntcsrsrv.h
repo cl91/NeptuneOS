@@ -136,6 +136,7 @@ typedef VOID (NTAPI *PCSR_HARDERROR_CALLBACK)(IN PCSR_THREAD CsrThread,
 typedef ULONG (NTAPI *PCSR_SHUTDOWNPROCESS_CALLBACK)(IN PCSR_PROCESS CsrProcess,
 						     IN ULONG Flags,
 						     IN BOOLEAN FirstPhase);
+typedef VOID (NTAPI *PCSR_SHUTDOWN_CALLBACK)(VOID);
 
 // See http://redplait.blogspot.fr/2011/07/csrserverdll.html
 typedef struct _CSR_SERVER_DLL {
@@ -158,6 +159,7 @@ typedef struct _CSR_SERVER_DLL {
     PCSR_DISCONNECT_CALLBACK DisconnectCallback;
     PCSR_HARDERROR_CALLBACK HardErrorCallback;
     PCSR_SHUTDOWNPROCESS_CALLBACK ShutdownProcessCallback;
+    PCSR_SHUTDOWN_CALLBACK ShutdownCallback;
 } CSR_SERVER_DLL, *PCSR_SERVER_DLL;
 
 typedef NTSTATUS(NTAPI *PCSR_SERVER_DLL_INIT_CALLBACK)(IN PCSR_SERVER_DLL LoadedServerDll);

@@ -154,6 +154,7 @@ PCSR_THREAD CsrpLocateClientThreadByThreadId(OUT OPTIONAL PCSR_PROCESS *Process,
 
 /* server.c */
 NTSTATUS CsrpLoadServerDlls(VOID);
+VOID CsrpShutdownServerDlls(VOID);
 
 NTSTATUS CsrpAttachSharedSection(IN PCSR_PROCESS CsrProcess OPTIONAL,
 				 OUT PCSR_API_CONNECTINFO ConnectInfo);

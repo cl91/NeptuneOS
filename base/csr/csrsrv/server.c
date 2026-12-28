@@ -229,6 +229,16 @@ NTSTATUS CsrpLoadServerDlls(VOID)
     return STATUS_SUCCESS;
 }
 
+VOID CsrpShutdownServerDlls(VOID)
+{
+    for (ULONG i = 0; i < CSR_SERVER_DLL_MAX; i++) {
+	PCSR_SERVER_DLL ServerDll = CsrSrv->LoadedServerDll[i];
+	if (ServerDll && ServerDll->ShutdownCallback) {
+	    ServerDll->ShutdownCallback();
+	}
+    }
+}
+
 /*++
  * @name CsrpSrvCreateSharedSection
  *

@@ -392,6 +392,7 @@ static NTAPI ULONG CsrpSessionCommandMonitorThread(IN PVOID Parameter)
     }
 
     NtClose(ProcessHandle);
+    CsrpShutdownServerDlls();
     NtTerminateProcess(NtCurrentProcess(), Status);
     return Status;
 }
