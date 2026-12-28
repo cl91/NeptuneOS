@@ -1105,8 +1105,20 @@ typedef struct _PCI_SLOT_NUMBER {
 } PCI_SLOT_NUMBER, *PPCI_SLOT_NUMBER;
 
 /*
+ * Information class for NtQueryInformationDriver
+ */
+typedef enum _DRIVER_INFORMATION_CLASS {
+    DriverBasicInformation
+} DRIVER_INFORMATION_CLASS;
+
+typedef struct _DRIVER_BASIC_INFORMATION {
+    ULONG DriverInstanceId;
+} DRIVER_BASIC_INFORMATION, *PDRIVER_BASIC_INFORMATION;
+
+/*
  * System service interface of the IO manager.
  */
+
 #ifndef _NTOSKRNL_
 NTAPI NTSYSAPI NTSTATUS NtLoadDriver(IN PCUNICODE_STRING DriverServiceName);
 
@@ -1117,6 +1129,12 @@ NTAPI NTSYSAPI NTSTATUS NtLoadDriverEx(IN PCUNICODE_STRING DriverServiceName,
 
 NTAPI NTSYSAPI NTSTATUS NtLoadDriverExA(IN PCSTR DriverServiceName,
 					OUT OPTIONAL ULONG *DriverInstanceId);
+
+NTAPI NTSYSAPI NTSTATUS NtQueryInformationDriver(IN HANDLE DriverHandle,
+						 IN DRIVER_INFORMATION_CLASS InfoClass,
+						 OUT PVOID DriverInformationBuffer,
+						 IN ULONG DriverInformationLength,
+						 OUT OPTIONAL PULONG ReturnLength);
 
 NTAPI NTSYSAPI NTSTATUS NtCreateFile(OUT PHANDLE FileHandle,
 				     IN ACCESS_MASK DesiredAccess,

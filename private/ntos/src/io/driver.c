@@ -694,6 +694,45 @@ NTSTATUS NtLoadDriverEx(IN ASYNC_STATE State,
     return IopLoadDriverEx(State, DriverServicePath, DriverInstanceId);
 }
 
+NTSTATUS NtQueryInformationDriver(IN ASYNC_STATE State,
+				  IN HANDLE DriverHandle,
+				  IN DRIVER_INFORMATION_CLASS DriverInformationClass,
+				  OUT PVOID DriverInformationBuffer,
+				  IN ULONG DriverInformationLength,
+				  OUT OPTIONAL PULONG ReturnLength)
+{
+    PTHREAD Thread = State.AsyncContext->Thread;
+    PIO_DRIVER_OBJECT DriverObject = NULL;
+    NTSTATUS Status;
+
+    RET_ERR(ObReferenceObjectByHandle(Thread, DriverHandle, GENERIC_READ,
+				      OBJECT_TYPE_DRIVER,
+				      (POBJECT *)&DriverObject, NULL));
+
+    if (DriverInformationClass != DriverBasicInformation) {
+	Status = STATUS_INVALID_INFO_CLASS;
+	goto out;
+    }
+
+    if (DriverInformationLength != sizeof(DRIVER_BASIC_INFORMATION)) {
+	Status = STATUS_INFO_LENGTH_MISMATCH;
+	goto out;
+    }
+
+    PDRIVER_BASIC_INFORMATION BasicInfo = DriverInformationBuffer;
+    BasicInfo->DriverInstanceId = DriverObject->DriverInstanceId;
+    if (ReturnLength) {
+	*ReturnLength = sizeof(*BasicInfo);
+    }
+    Status = STATUS_SUCCESS;
+
+out:
+    if (DriverObject) {
+	ObDereferenceObject(DriverObject);
+    }
+    return Status;
+}
+
 NTSTATUS WdmCreateIoMutex(IN ASYNC_STATE AsyncState,
                           OUT MWORD *Cap)
 {

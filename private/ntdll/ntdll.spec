@@ -1,6 +1,7 @@
 @ stdcall NtDisplayString(ptr)
 @ stdcall NtLoadDriver(ptr)
 @ stdcall NtLoadDriverEx(ptr ptr)
+@ stdcall NtQueryInformationDriver(ptr long ptr long ptr)
 @ stdcall NtDisplayStringA(ptr)
 @ stdcall NtLoadDriverA(ptr)
 @ stdcall NtLoadDriverExA(ptr ptr)

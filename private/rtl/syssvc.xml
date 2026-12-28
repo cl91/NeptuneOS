@@ -929,6 +929,14 @@
     <parameter annotation="out opt" type="ptr::ULONG" name="DriverInstanceId" />
   </svc>
 
+  <svc name="NtQueryInformationDriver">
+    <parameter annotation="in" type="HANDLE" name="DriverHandle" />
+    <parameter annotation="in" type="DRIVER_INFORMATION_CLASS" name="DriverInformationClass" />
+    <parameter annotation="out" type="buf::Void" name="DriverInformationBuffer" />
+    <parameter annotation="in" type="bufsize::ULONG" name="DriverInformationLength" />
+    <parameter annotation="out opt" type="bufsize::ULONG" name="ReturnLength" />
+  </svc>
+
   <svc name="NtCreateTimer">
     <parameter annotation="out" type="ptr::HANDLE" name="Handle" />
     <parameter annotation="in" type="ACCESS_MASK" name="DesiredAccess" />
