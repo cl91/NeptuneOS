@@ -99,8 +99,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_FLUSH_BUFFERS] = FatBuildRequest;
     DriverObject->MajorFunction[IRP_MJ_PNP] = FatBuildRequest;
 
-    DriverObject->DriverUnload = NULL;
-
     /* Private lists */
     ExInitializeLookasideList(&FatGlobalData->FcbLookasideList,
 			      NULL, NULL, sizeof(FATFCB), TAG_FCB);

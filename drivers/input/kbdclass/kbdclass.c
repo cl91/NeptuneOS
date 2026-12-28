@@ -70,7 +70,6 @@
 #include <kbdmou.h>
 #include <debug.h>
 
-static DRIVER_UNLOAD DriverUnload;
 static DRIVER_DISPATCH ClassCreate;
 static DRIVER_DISPATCH ClassClose;
 static DRIVER_DISPATCH ClassCleanup;
@@ -78,11 +77,6 @@ static DRIVER_DISPATCH ClassRead;
 static DRIVER_DISPATCH ClassDeviceControl;
 static DRIVER_DISPATCH ClassPower;
 static DRIVER_ADD_DEVICE ClassAddDevice;
-
-static NTAPI VOID DriverUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    // nothing to do here yet
-}
 
 static NTAPI NTSTATUS ForwardIrpAndForget(IN PDEVICE_OBJECT DeviceObject,
 					  IN PIRP Irp)
@@ -872,7 +866,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     }
 
     DriverObject->AddDevice = ClassAddDevice;
-    DriverObject->DriverUnload = DriverUnload;
 
     DriverObject->MajorFunction[IRP_MJ_CREATE] = ClassCreate;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = ClassClose;

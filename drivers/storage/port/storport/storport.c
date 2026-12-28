@@ -44,25 +44,6 @@ static NTSTATUS PortAddDriverInitData(PDRIVER_OBJECT_EXTENSION DriverExtension,
     return STATUS_SUCCESS;
 }
 
-static VOID PortDeleteDriverInitData(PDRIVER_OBJECT_EXTENSION DriverExtension)
-{
-    PDRIVER_INIT_DATA InitData;
-    PLIST_ENTRY ListEntry;
-
-    DPRINT1("PortDeleteDriverInitData()\n");
-
-    ListEntry = DriverExtension->InitDataListHead.Flink;
-    while (ListEntry != &DriverExtension->InitDataListHead) {
-	InitData = CONTAINING_RECORD(ListEntry, DRIVER_INIT_DATA, Entry);
-
-	RemoveEntryList(&InitData->Entry);
-
-	ExFreePoolWithTag(InitData, TAG_INIT_DATA);
-
-	ListEntry = DriverExtension->InitDataListHead.Flink;
-    }
-}
-
 PHW_INITIALIZATION_DATA PortGetDriverInitData(PDRIVER_OBJECT_EXTENSION DriverExtension,
 					      INTERFACE_TYPE InterfaceType)
 {
@@ -263,18 +244,6 @@ static NTAPI NTSTATUS PortAddDevice(IN PDRIVER_OBJECT DriverObject,
     DPRINT1("PortAddDevice() done (Status 0x%08x)\n", Status);
 
     return Status;
-}
-
-static NTAPI VOID PortUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    PDRIVER_OBJECT_EXTENSION DriverExtension;
-
-    DPRINT1("PortUnload(%p)\n", DriverObject);
-
-    DriverExtension = IoGetDriverObjectExtension(DriverObject, (PVOID)DriverEntry);
-    if (DriverExtension != NULL) {
-	PortDeleteDriverInitData(DriverExtension);
-    }
 }
 
 static NTAPI NTSTATUS PortDispatchCreate(IN PDEVICE_OBJECT DeviceObject,
@@ -2011,7 +1980,6 @@ NTAPI ULONG StorPortInitialize(IN PVOID Argument1,
 
 	/* Set handlers */
 	DriverObject->AddDevice = PortAddDevice;
-	DriverObject->DriverUnload = PortUnload;
 	DriverObject->MajorFunction[IRP_MJ_CREATE] = PortDispatchCreate;
 	DriverObject->MajorFunction[IRP_MJ_CLOSE] = PortDispatchClose;
 	DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = PortDispatchDeviceControl;

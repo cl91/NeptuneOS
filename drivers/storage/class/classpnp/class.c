@@ -31,7 +31,6 @@ Revision History:
 
 IO_COMPLETION_ROUTINE ClassCheckVerifyComplete;
 
-ULONG ClassPnpAllowUnload = TRUE;
 ULONG ClassMaxInterleavePerCriticalIo = CLASS_MAX_INTERLEAVE_PER_CRITICAL_IO;
 CONST LARGE_INTEGER Magic10000 = { { 0xe219652c, 0xd1b71758 } };
 GUID StoragePredictFailureDPSGuid = WDI_STORAGE_PREDICT_FAILURE_DPS_GUID;
@@ -247,23 +246,6 @@ NTAPI ULONG ClassInitialize(IN PVOID Argument1,
     }
 
     //
-    // warn that unload is not supported
-    //
-    // ISSUE-2000/02/03-peterwie
-    // We should think about making this a fatal error.
-    //
-
-    if (InitializationData->ClassUnload == NULL) {
-	//
-	// This DebugPrint is to help third-party driver writers
-	//
-
-	TracePrint((TRACE_LEVEL_WARNING, TRACE_FLAG_INIT,
-		    "ClassInitialize: driver does not support unload %wZ\n",
-		    RegistryPath));
-    }
-
-    //
     // Create an extension for the driver object
     //
     status = IoAllocateDriverObjectExtension(DriverObject, CLASS_DRIVER_EXTENSION_KEY,
@@ -336,12 +318,6 @@ NTAPI ULONG ClassInitialize(IN PVOID Argument1,
 
     if (InitializationData->ClassStartIo) {
 	DriverObject->DriverStartIo = ClasspStartIo;
-    }
-
-    if ((InitializationData->ClassUnload) && (ClassPnpAllowUnload == TRUE)) {
-	DriverObject->DriverUnload = ClassUnload;
-    } else {
-	DriverObject->DriverUnload = NULL;
     }
 
     DriverObject->AddDevice = ClassAddDevice;
@@ -577,69 +553,6 @@ NTAPI ULONG ClassInitializeEx(IN PDRIVER_OBJECT DriverObject,
     return status;
 
 } // end ClassInitializeEx()
-
-/*++////////////////////////////////////////////////////////////////////////////
-
-ClassUnload()
-
-Routine Description:
-
-    called when there are no more references to the driver.  this allows
-    drivers to be updated without rebooting.
-
-Arguments:
-
-    DriverObject - a pointer to the driver object that is being unloaded
-
-Status:
-
---*/
-NTAPI VOID ClassUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    PCLASS_DRIVER_EXTENSION driverExtension;
-
-    driverExtension = IoGetDriverObjectExtension(DriverObject,
-						 CLASS_DRIVER_EXTENSION_KEY);
-
-    if (driverExtension == NULL) {
-	NT_ASSERT(FALSE);
-	return;
-    }
-
-    NT_ASSERT(driverExtension->RegistryPath.Buffer != NULL);
-    NT_ASSERT(driverExtension->InitData.ClassUnload != NULL);
-
-    TracePrint((TRACE_LEVEL_INFORMATION, TRACE_FLAG_INIT,
-		"ClassUnload: driver unloading %wZ\n", &driverExtension->RegistryPath));
-
-    //
-    // attempt to process the driver's unload routine first.
-    //
-
-    driverExtension->InitData.ClassUnload(DriverObject);
-
-    //
-    // free own allocated resources and return
-    //
-
-    FREE_POOL(driverExtension->WorkingSet);
-    FREE_POOL(driverExtension->InterpretSenseInfo);
-    FREE_POOL(driverExtension->RegistryPath.Buffer);
-    driverExtension->RegistryPath.Length = 0;
-    driverExtension->RegistryPath.MaximumLength = 0;
-
-    //
-    // Unregister ETW
-    //
-    if (driverExtension->EtwHandle != 0) {
-	EtwUnregister(driverExtension->EtwHandle);
-	driverExtension->EtwHandle = 0;
-
-	WPP_CLEANUP(DriverObject);
-    }
-
-    return;
-} // end ClassUnload()
 
 /*++////////////////////////////////////////////////////////////////////////////
 

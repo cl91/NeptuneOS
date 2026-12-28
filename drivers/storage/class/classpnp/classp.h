@@ -1116,8 +1116,6 @@ ULONG ClasspCalculateLogicalSectorSize(IN PDEVICE_OBJECT Fdo,
 
 DRIVER_INITIALIZE DriverEntry;
 
-DRIVER_UNLOAD ClassUnload;
-
 DRIVER_DISPATCH ClassCreateClose;
 
 NTSTATUS ClasspCreateClose(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp);

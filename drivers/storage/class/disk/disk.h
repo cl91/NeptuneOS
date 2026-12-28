@@ -443,8 +443,6 @@ extern const DISK_MEDIA_TYPES_LIST DiskMediaTypesExclude[];
 
 DRIVER_INITIALIZE DriverEntry;
 
-NTAPI VOID DiskUnload(IN PDRIVER_OBJECT DriverObject);
-
 NTAPI NTSTATUS DiskAddDevice(IN PDRIVER_OBJECT DriverObject, IN PDEVICE_OBJECT Pdo);
 
 NTAPI NTSTATUS DiskInitFdo(IN PDEVICE_OBJECT Fdo);

@@ -124,12 +124,6 @@ NTAPI NTSTATUS NullDispatch(IN PDEVICE_OBJECT DeviceObject,
     return Status;
 }
 
-NTAPI VOID NullUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    /* Delete the Null device */
-    IoDeleteDevice(GlobalDeviceObject);
-}
-
 NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
 			   IN PUNICODE_STRING RegistryPath)
 {
@@ -152,7 +146,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_READ] = NullDispatch;
     DriverObject->MajorFunction[IRP_MJ_LOCK_CONTROL] = NullDispatch;
     DriverObject->MajorFunction[IRP_MJ_QUERY_INFORMATION] = NullDispatch;
-    DriverObject->DriverUnload = NullUnload;
 
     /* Return success */
     return STATUS_SUCCESS;

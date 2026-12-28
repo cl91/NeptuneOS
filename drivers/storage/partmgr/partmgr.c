@@ -1240,14 +1240,9 @@ static NTAPI NTSTATUS PartMgrShutdownFlush(_In_ PDEVICE_OBJECT DeviceObject,
     return IoCallDriver(lowerDevice, Irp);
 }
 
-static NTAPI VOID PartMgrUnload(_In_ PDRIVER_OBJECT DriverObject)
-{
-}
-
 NTAPI NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject,
 			   _In_ PUNICODE_STRING RegistryPath)
 {
-    DriverObject->DriverUnload = PartMgrUnload;
     DriverObject->AddDevice = PartMgrAddDevice;
 
     /* We should always be loaded in someone else's address space so return

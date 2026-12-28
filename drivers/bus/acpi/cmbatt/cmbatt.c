@@ -224,26 +224,6 @@ VOID CmBattNotifyHandler(IN PCMBATT_DEVICE_EXTENSION DeviceExtension,
     DeviceExtension->ArFlag = 0;
 }
 
-NTAPI VOID CmBattUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    if (CmBattDebug & CMBATT_GENERIC_INFO)
-	DPRINT("CmBattUnload: \n");
-
-    /* TODO: Power callback */
-#if 0
-    /* Check if we have a registered power callback */
-    if (CmBattPowerCallBackObject) {
-	/* Get rid of it */
-	ExUnregisterCallback(CmBattPowerCallBackRegistration);
-	ObDereferenceObject(CmBattPowerCallBackObject);
-    }
-#endif
-
-    /* Free the registry buffer if it exists */
-    if (GlobalRegistryPath.Buffer)
-	ExFreePool(GlobalRegistryPath.Buffer);
-}
-
 NTSTATUS CmBattVerifyStaticInfo(PCMBATT_DEVICE_EXTENSION DeviceExtension,
 				ULONG BatteryTag)
 {
@@ -1111,9 +1091,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_POWER] = CmBattPowerDispatch;
     DriverObject->MajorFunction[IRP_MJ_PNP] = CmBattPnpDispatch;
     DriverObject->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = CmBattSystemControl;
-
-    /* And the unload routine */
-    DriverObject->DriverUnload = CmBattUnload;
 
     /* And the add device routine */
     DriverObject->AddDevice = CmBattAddDevice;

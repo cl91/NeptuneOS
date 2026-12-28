@@ -27,7 +27,6 @@
 #include "mntmgr.h"
 #include "ntddstor.h"
 
-static PDEVICE_OBJECT MountMgrDeviceObject;
 KEVENT UnloadEvent;
 LONG Unloading;
 
@@ -581,103 +580,6 @@ VOID MountMgrFreeSavedLink(IN PSAVED_LINK_INFORMATION SavedLinkInformation)
     /* And free unique ID & entry */
     FreePool(SavedLinkInformation->UniqueId);
     FreePool(SavedLinkInformation);
-}
-
-/*
- * @implemented
- */
-NTAPI VOID MountMgrUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    PLIST_ENTRY NextEntry;
-    PUNIQUE_ID_WORK_ITEM WorkItem;
-    PDEVICE_EXTENSION DeviceExtension;
-    PDEVICE_INFORMATION DeviceInformation;
-    PSAVED_LINK_INFORMATION SavedLinkInformation;
-
-    UNREFERENCED_PARAMETER(DriverObject);
-
-    /* Don't get notification any longer */
-    IoUnregisterShutdownNotification(MountMgrDeviceObject);
-
-    /* Free registry buffer */
-    DeviceExtension = MountMgrDeviceObject->DeviceExtension;
-    if (DeviceExtension->RegistryPath.Buffer) {
-	FreePool(DeviceExtension->RegistryPath.Buffer);
-	DeviceExtension->RegistryPath.Buffer = NULL;
-    }
-
-    Unloading = TRUE;
-
-    /* Wait for database reconciliation workers to finish */
-    if (!IsListEmpty(&DeviceExtension->WorkerQueueListHead)) {
-	KeWaitForSingleObject(&UnloadEvent, Executive, KernelMode, FALSE, NULL);
-    }
-
-    /* Don't get any notification any longer */
-    IoUnregisterPlugPlayNotification(DeviceExtension->NotificationEntry);
-
-    /* Acquire the driver exclusively */
-    KeWaitForSingleObject(&DeviceExtension->DeviceLock, Executive, KernelMode, FALSE,
-			  NULL);
-
-    /* Clear offline devices list */
-    while (!IsListEmpty(&DeviceExtension->OfflineDeviceListHead)) {
-	NextEntry = RemoveHeadList(&DeviceExtension->OfflineDeviceListHead);
-	DeviceInformation = CONTAINING_RECORD(NextEntry, DEVICE_INFORMATION,
-					      DeviceListEntry);
-	MountMgrFreeDeadDeviceInfo(DeviceInformation);
-    }
-
-    /* Clear offline devices list */
-    while (!IsListEmpty(&DeviceExtension->DeviceListHead)) {
-	NextEntry = RemoveHeadList(&DeviceExtension->DeviceListHead);
-	DeviceInformation = CONTAINING_RECORD(NextEntry, DEVICE_INFORMATION,
-					      DeviceListEntry);
-	MountMgrFreeMountedDeviceInfo(DeviceInformation);
-    }
-
-    /* Clear saved links list */
-    while (!IsListEmpty(&DeviceExtension->SavedLinksListHead)) {
-	NextEntry = RemoveHeadList(&DeviceExtension->SavedLinksListHead);
-	SavedLinkInformation = CONTAINING_RECORD(NextEntry, SAVED_LINK_INFORMATION,
-						 SavedLinksListEntry);
-	MountMgrFreeSavedLink(SavedLinkInformation);
-    }
-
-    /* Clear workers list */
-    while (!IsListEmpty(&DeviceExtension->UniqueIdWorkerItemListHead)) {
-	NextEntry = RemoveHeadList(&DeviceExtension->UniqueIdWorkerItemListHead);
-	WorkItem = CONTAINING_RECORD(NextEntry, UNIQUE_ID_WORK_ITEM,
-				     UniqueIdWorkerItemListEntry);
-
-	KeClearEvent(&UnloadEvent);
-	WorkItem->Event = &UnloadEvent;
-
-	KeSetEvent(&DeviceExtension->DeviceLock);
-
-	IoCancelIrp(WorkItem->Irp);
-	KeWaitForSingleObject(&UnloadEvent, Executive, KernelMode, FALSE, NULL);
-
-	IoFreeIrp(WorkItem->Irp);
-	FreePool(WorkItem->DeviceName.Buffer);
-	FreePool(WorkItem->IrpBuffer);
-	FreePool(WorkItem);
-
-	KeWaitForSingleObject(&DeviceExtension->DeviceLock, Executive, KernelMode,
-			      FALSE, NULL);
-    }
-
-    /* If we have drive letter data, release */
-    if (DeviceExtension->DriveLetterData) {
-	FreePool(DeviceExtension->DriveLetterData);
-	DeviceExtension->DriveLetterData = NULL;
-    }
-
-    /* Release driver & quit */
-    KeSetEvent(&DeviceExtension->DeviceLock);
-
-    GlobalDeleteSymbolicLink(&DosDevicesMount);
-    IoDeleteDevice(MountMgrDeviceObject);
 }
 
 /**
@@ -1482,8 +1384,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
 	return Status;
     }
 
-    DriverObject->DriverUnload = MountMgrUnload;
-
     DeviceExtension = DeviceObject->DeviceExtension;
     RtlZeroMemory(DeviceExtension, sizeof(DEVICE_EXTENSION));
     DeviceExtension->DeviceObject = DeviceObject;
@@ -1527,8 +1427,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = MountMgrDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_CLEANUP] = MountMgrCleanup;
     DriverObject->MajorFunction[IRP_MJ_SHUTDOWN] = MountMgrShutdown;
-
-    MountMgrDeviceObject = DeviceObject;
 
     Status = IoRegisterShutdownNotification(DeviceObject);
     if (!NT_SUCCESS(Status)) {

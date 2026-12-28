@@ -150,7 +150,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     InitData.FdoData.ClassWmiInfo.ClassWmiFunctionControl = DiskWmiFunctionControl;
 
     InitData.ClassAddDevice = DiskAddDevice;
-    InitData.ClassUnload = DiskUnload;
 
     //
     // Initialize regregistration data structures
@@ -192,23 +191,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     return status;
 
 } // end DriverEntry()
-
-NTAPI VOID DiskUnload(IN PDRIVER_OBJECT DriverObject)
-{
-#if defined(_M_IX86) || defined(_M_AMD64)
-    DiskCleanupDetectInfo(DriverObject);
-#else
-    // NB: Need to use UNREFERENCED_PARAMETER to prevent build error
-    //     DriverObject is not referenced below in WPP_CLEANUP.
-    //     WPP_CLEANUP is currently an "NOOP" marco.
-    UNREFERENCED_PARAMETER(DriverObject);
-#endif
-
-    //
-    // Cleans up tracing
-    //
-    WPP_CLEANUP(DriverObject);
-}
 
 /*++
 

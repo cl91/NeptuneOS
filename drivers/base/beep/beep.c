@@ -149,27 +149,6 @@ NTAPI NTSTATUS BeepDeviceControl(IN PDEVICE_OBJECT DeviceObject,
     return Status;
 }
 
-DRIVER_UNLOAD BeepUnload;
-NTAPI VOID BeepUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    PDEVICE_EXTENSION DeviceExtension;
-    /* Get DO and DE */
-    DeviceExtension = GlobalDeviceObject->DeviceExtension;
-
-    /* Check if the timer is active */
-    if (DeviceExtension->TimerActive) {
-	/* Cancel it */
-	if (KeCancelTimer(&DeviceExtension->Timer)) {
-	    /* All done */
-	    DeviceExtension->TimerActive = FALSE;
-	}
-    }
-
-    /* Delete the object */
-    IoDeleteDevice(GlobalDeviceObject);
-    GlobalDeviceObject = NULL;
-}
-
 DRIVER_STARTIO BeepStartIo;
 NTAPI VOID BeepStartIo(IN PDEVICE_OBJECT DeviceObject,
 		       IN PIRP Irp)
@@ -241,7 +220,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = BeepClose;
     DriverObject->MajorFunction[IRP_MJ_CLEANUP] = BeepCleanup;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = BeepDeviceControl;
-    DriverObject->DriverUnload = BeepUnload;
     DriverObject->DriverStartIo = BeepStartIo;
 
     /* Set up device extension */

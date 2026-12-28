@@ -359,8 +359,6 @@ typedef NTSTATUS (NTAPI *PCLASS_QUERY_ID)(IN PDEVICE_OBJECT DeviceObject,
 typedef NTSTATUS (NTAPI *PCLASS_REMOVE_DEVICE)(IN PDEVICE_OBJECT DeviceObject,
 					       IN UCHAR Type);
 
-typedef VOID (NTAPI *PCLASS_UNLOAD)(IN PDRIVER_OBJECT DriverObject);
-
 typedef NTSTATUS (NTAPI *PCLASS_QUERY_PNP_CAPABILITIES)(IN PDEVICE_OBJECT PhysicalDeviceObject,
 							IN PDEVICE_CAPABILITIES Capabilities);
 
@@ -481,7 +479,6 @@ struct _CLASS_INIT_DATA {
     PCLASS_ENUM_DEVICE ClassEnumerateDevice;
     PCLASS_QUERY_ID ClassQueryId;
     PDRIVER_STARTIO ClassStartIo;
-    PCLASS_UNLOAD ClassUnload;
     PCLASS_TICK ClassTick;
 };
 

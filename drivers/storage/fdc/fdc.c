@@ -71,11 +71,6 @@ static NTSTATUS NTAPI FdcAddDevice(IN PDRIVER_OBJECT DriverObject,
     return STATUS_SUCCESS;
 }
 
-static NTAPI VOID FdcDriverUnload(IN PDRIVER_OBJECT DriverObject)
-{
-    DPRINT("FdcDriverUnload()\n");
-}
-
 static NTAPI NTSTATUS FdcCreate(IN PDEVICE_OBJECT DeviceObject,
 				IN PIRP Irp)
 {
@@ -196,7 +191,6 @@ NTAPI NTSTATUS DriverEntry(IN PDRIVER_OBJECT DriverObject,
     DriverObject->MajorFunction[IRP_MJ_POWER] = FdcPower;
 
     DriverObject->AddDevice = FdcAddDevice;
-    DriverObject->DriverUnload = FdcDriverUnload;
 
     return STATUS_SUCCESS;
 }

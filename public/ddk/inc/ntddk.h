@@ -642,12 +642,6 @@ typedef VOID (NTAPI DRIVER_STARTIO)(IN OUT PDEVICE_OBJECT DeviceObject,
 typedef DRIVER_STARTIO *PDRIVER_STARTIO;
 
 /*
- * DriverUnload routine
- */
-typedef VOID (NTAPI DRIVER_UNLOAD)(IN struct _DRIVER_OBJECT *DriverObject);
-typedef DRIVER_UNLOAD *PDRIVER_UNLOAD;
-
-/*
  * Dispatch routines for the driver object
  */
 typedef NTSTATUS (NTAPI DRIVER_DISPATCH)(IN PDEVICE_OBJECT DeviceObject,
@@ -687,7 +681,6 @@ typedef struct _DRIVER_OBJECT {
     PDRIVER_INITIALIZE DriverInit;
     PDRIVER_STARTIO DriverStartIo;
     PDRIVER_ADD_DEVICE AddDevice;
-    PDRIVER_UNLOAD DriverUnload;
     PDRIVER_DISPATCH MajorFunction[IRP_MJ_MAXIMUM_FUNCTION + 1];
     LIST_ENTRY ListEntry;
 } DRIVER_OBJECT, *PDRIVER_OBJECT;
