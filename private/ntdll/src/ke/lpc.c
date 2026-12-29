@@ -111,9 +111,12 @@ NTAPI NTSTATUS NtReceivePort(IN LOCAL_HANDLE CommPort,
 NTAPI NTSTATUS NtSaveReplyPort(IN LOCAL_HANDLE ReplyPort)
 {
     assert(PsCapIsThreadPrivate(ReplyPort));
+    /* The service capability resolves to the private inner CNode through its
+     * slot-zero self-capability. The destination index and depth are therefore
+     * relative to that inner CNode, not the full guarded CPtr. */
+    MWORD Index = ReplyPort & ((1ULL << THREAD_INNER_CNODE_LOG2SIZE) - 1);
     int Error = seL4_CNode_SaveCaller(LOCAL_HANDLE_TO_CAP(PsGetCNodeOfLocalHandle(ReplyPort)),
-				      LOCAL_HANDLE_TO_CAP(ReplyPort),
-				      MWORD_BITS);
+				      Index, THREAD_INNER_CNODE_LOG2SIZE);
     if (Error != 0) {
 	KeDbgDumpIPCError(Error);
 	return SEL4_ERROR(Error);
