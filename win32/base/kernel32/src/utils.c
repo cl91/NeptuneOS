@@ -430,9 +430,9 @@ WINAPI VOID BaseInitializeContext(IN PCONTEXT Context, IN PVOID Parameter,
 	/* For Threads */
 	Context->Eip = (ULONG)BaseThreadStartupThunk;
     } else if (ContextType == 2) {
-	/* This is a fiber: make space for the return address */
-	Context->Esp -= sizeof(PVOID);
-	*((PVOID *)Context->Esp) = BaseFiberStartup;
+	/* For Fibers */
+	Context->Eip = (ULONG)BaseFiberStartup;
+	*((PULONG_PTR)Context->Esp) = 0;
 
 	/* Is FPU state required? */
 	Context->ContextFlags |= ContextFlags;
@@ -472,6 +472,8 @@ WINAPI VOID BaseInitializeContext(IN PCONTEXT Context, IN PVOID Parameter,
 	Context->Rip = (ULONG_PTR)BaseThreadStartup;
     } else if (ContextType == 2) {
 	/* For Fibers */
+	Context->Rsp -= sizeof(ULONG_PTR);
+	*(PULONG_PTR)Context->Rsp = 0;
 	Context->Rip = (ULONG_PTR)BaseFiberStartup;
     } else {
 	/* For first thread in a Process */
