@@ -107,8 +107,8 @@ FORCEINLINE BOOLEAN CsrpProcessStructureListLocked()
 
 FORCEINLINE PCSR_THREAD CsrpGetClientThread(VOID)
 {
-    /* TODO: Get the CSR_THREAD pointer from the fiber data */
-    return ((PCSR_THREAD)(NtCurrentTeb()->NtTib.FiberData));
+    PFIBER Fiber = NtCurrentTeb()->NtTib.FiberData;
+    return Fiber ? (PCSR_THREAD)Fiber->FiberData : NULL;
 }
 
 /* api.c */
