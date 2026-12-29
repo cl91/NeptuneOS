@@ -250,13 +250,97 @@ VOID MmDeallocateCap(IN PCNODE CNode,
 }
 
 /*
+ * If the given CNode is the thread-private inner CNode, we return its parent
+ * CNode, ie. the thread outer CNode into which this inner CNode is inserted.
+ * Otherwise the CNode's parent is assumed to be NT Executive's (single-level)
+ * CNode. In this case we return the specified CNode itself as the root CNode.
+ * Note the thread outer CNode is assumed to be inserted directly into the NT
+ * Executive's CNode. This routine will bugcheck the system if this is not
+ * followed. We also return the index and depth with which to address the given
+ * cap, starting from the returned root CNode.
+ */
+static VOID MiResolveCNodeSlot(IN PCNODE CNode,
+			       IN MWORD Cap,
+			       OUT PCNODE *pRootCNode,
+			       OUT MWORD *pRootCap,
+			       OUT ULONG *pRootDepth)
+{
+    assert(CNode != NULL);
+    assert(Cap < (1ULL << CNode->Log2Size));
+    PCNODE Parent = CNode->TreeNode.CNode;
+    assert(Parent != NULL);
+
+    seL4_CNode_CapData_t CapData = { .words[0] = CNode->TreeNode.Badge };
+    ULONG GuardBits = seL4_CNode_CapData_get_guardSize(CapData);
+    MWORD GuardValue = seL4_CNode_CapData_get_guard(CapData);
+    if (Parent == &MiNtosCNode) {
+	*pRootCNode = CNode;
+	*pRootCap = (GuardValue << CNode->Log2Size) | Cap;
+	*pRootDepth = GuardBits + CNode->Log2Size;
+	return;
+    }
+
+    if (Parent->TreeNode.CNode != &MiNtosCNode) {
+	KeBugCheckMsg("MiResolveCNodeSlot: CNode %p (cap 0x%zx) has parent %p (cap 0x%zx) "
+		      "whose own parent is %p, expected MiNtosCNode %p\n",
+		      CNode, CNode->TreeNode.Cap, Parent, Parent->TreeNode.Cap,
+		      Parent->TreeNode.CNode, &MiNtosCNode);
+    }
+    MiResolveCNodeSlot(Parent, CNode->TreeNode.Cap, pRootCNode, pRootCap,
+		       pRootDepth);
+    *pRootCap = (((*pRootCap << GuardBits) | GuardValue) << CNode->Log2Size) |
+	Cap;
+    *pRootDepth += GuardBits + CNode->Log2Size;
+}
+
+/*
+ * Delete the capability slot from the specified CNode. Note if the specified
+ * CNode is the thread-private inner CNode of a thread, we need to find its
+ * outer CNode and pass that to seL4_CNode_Delete, as seL4 requires that the
+ * CNode cap passed to seL4_CNode_Delete be directly addressed from the NT
+ * Executive's CSpace.
+ *
+ * Note if the given cap is a TCB or CNODE cap, this will delete all the caps
+ * in the given CNODE or TCB. Otherwise, it only delete the cap itself (but
+ * not any of its CDT children).
+ *
+ * Note also that this routine does not deallocate the cap slot in the usage
+ * bit mask of the specified CNode. You will need to call MmDeallocateCap to
+ * do so.
+ */
+NTSTATUS MmDeleteCap(IN PCNODE CNode,
+		     IN MWORD Cap)
+{
+    assert(CNode != NULL);
+    assert(Cap != 0);
+    PCNODE RootCNode = NULL;
+    MWORD RootCap = 0;
+    ULONG RootDepth = 0;
+    MiResolveCNodeSlot(CNode, Cap, &RootCNode, &RootCap, &RootDepth);
+    MmDbg("Deleting slot 0x%zx of CNode %p, root CNode %p (cap 0x%zx) idx 0x%zx depth %d\n",
+	  Cap, CNode, RootCNode, RootCNode->TreeNode.Cap, RootCap, RootDepth);
+    int Error = seL4_CNode_Delete(RootCNode->TreeNode.Cap, RootCap, RootDepth);
+    if (Error != 0) {
+	MmDbg("CNode_Delete(0x%zx, 0x%zx, %d) failed with error %d\n",
+	      CNode->TreeNode.Cap, RootCap, RootDepth, Error);
+	KeDbgDumpIPCError(Error);
+	return SEL4_ERROR(Error);
+    }
+    return STATUS_SUCCESS;
+}
+
+/*
  * Request a suitably sized untyped memory and retype it into a CNode
  * object, allocating the required book-keeping information on ExPool
  */
 NTSTATUS MmCreateCNode(IN ULONG Log2Size,
+		       IN OPTIONAL PCNODE CSpace,
 		       OUT PCNODE *pCNode)
 {
     assert(pCNode != NULL);
+    if (CSpace == NULL) {
+	CSpace = &MiNtosCNode;
+    }
 
     PUNTYPED Untyped = NULL;
     ULONG Log2SizeUntyped = Log2Size + LOG2SIZE_PER_CNODE_SLOT;
@@ -269,7 +353,7 @@ NTSTATUS MmCreateCNode(IN ULONG Log2Size,
 			MmReleaseUntyped(Untyped);
 			MiFreePool(CNode);
 		    });
-    MiInitializeCNode(CNode, 0, Log2Size, &MiNtosCNode, NULL, UsedMap, 0, 0);
+    MiInitializeCNode(CNode, 0, Log2Size, CSpace, NULL, UsedMap, 0, 0);
     RET_ERR_EX(MmRetypeIntoObject(Untyped, seL4_CapTableObject,
 				  Log2Size, &CNode->TreeNode),
 	       {
@@ -328,14 +412,24 @@ NTSTATUS MmCopyCap(IN PCNODE DestCNode,
     /* The destination cap can be zero since we copy the process shared CNode cap
      * into the zeroth slot of the thread-private CNode. */
     assert(SrcCap != 0);
-    int Error = seL4_CNode_Copy(DestCNode->TreeNode.Cap, DestCap, MmCNodeGetDepth(DestCNode),
-				SrcCNode->TreeNode.Cap, SrcCap, MmCNodeGetDepth(SrcCNode),
-				NewRights);
+    PCNODE DestRootCNode = NULL;
+    PCNODE SrcRootCNode = NULL;
+    MWORD DestRootCap = 0;
+    MWORD SrcRootCap = 0;
+    ULONG DestRootDepth = 0;
+    ULONG SrcRootDepth = 0;
+    MiResolveCNodeSlot(DestCNode, DestCap, &DestRootCNode, &DestRootCap,
+		       &DestRootDepth);
+    MiResolveCNodeSlot(SrcCNode, SrcCap, &SrcRootCNode, &SrcRootCap,
+		       &SrcRootDepth);
+    int Error = seL4_CNode_Copy(DestRootCNode->TreeNode.Cap, DestRootCap,
+				DestRootDepth, SrcRootCNode->TreeNode.Cap,
+				SrcRootCap, SrcRootDepth, NewRights);
 
     if (Error != 0) {
 	MmDbg("CNode_Copy(0x%zx, 0x%zx, %d, 0x%zx, 0x%zx, %d, 0x%zx) failed with error %d\n",
-	      DestCNode->TreeNode.Cap, DestCap, MmCNodeGetDepth(DestCNode),
-	      SrcCNode->TreeNode.Cap, SrcCap, MmCNodeGetDepth(SrcCNode),
+	      DestRootCNode->TreeNode.Cap, DestRootCap, DestRootDepth,
+	      SrcRootCNode->TreeNode.Cap, SrcRootCap, SrcRootDepth,
 	      NewRights.words[0], Error);
 	KeDbgDumpIPCError(Error);
 	return SEL4_ERROR(Error);
@@ -372,31 +466,6 @@ static NTSTATUS MiMintCap(IN PCNODE DestCNode,
 }
 
 /*
- * Invoke seL4_CNode_Delete on a cap node.
- *
- * Note: for a TCB or CNODE cap, this will delete all the caps in the CNODE
- * or TCB. Otherwise, it only delete the cap itself (but not its CDT children).
- */
-static NTSTATUS MiDeleteCap(IN PCAP_TREE_NODE Node)
-{
-    assert(Node != NULL);
-    assert(Node->CNode != NULL);
-    assert(Node->Cap);
-    PCNODE CNode = Node->CNode;
-    MmDbg("Deleting cap 0x%zx for cspace 0x%zx\n", Node->Cap, CNode->TreeNode.Cap);
-    int Error = seL4_CNode_Delete(CNode->TreeNode.Cap, Node->Cap, MmCNodeGetDepth(CNode));
-    if (Error != 0) {
-	MmDbg("CNode_Delete(0x%zx, 0x%zx, %d) failed with error %d\n",
-	      CNode->TreeNode.Cap, Node->Cap, MmCNodeGetDepth(CNode), Error);
-	KeDbgDumpIPCError(Error);
-	/* This should always succeed. On debug build we assert if it didn't. */
-	assert(FALSE);
-	return SEL4_ERROR(Error);
-    }
-    return STATUS_SUCCESS;
-}
-
-/*
  * Invoke seL4_CNode_Revoke on a cap node. This will recursively delete
  * all the derived capabilities of the given cap but not the cap itself.
  */
@@ -406,7 +475,11 @@ static NTSTATUS MiRevokeCap(IN PCAP_TREE_NODE Node)
     assert(Node->CNode != NULL);
     assert(Node->Cap);
     PCNODE CNode = Node->CNode;
-    int Error = seL4_CNode_Revoke(CNode->TreeNode.Cap, Node->Cap, MmCNodeGetDepth(CNode));
+    PCNODE RootCNode = NULL;
+    MWORD RootCap = 0;
+    ULONG RootDepth = 0;
+    MiResolveCNodeSlot(CNode, Node->Cap, &RootCNode, &RootCap, &RootDepth);
+    int Error = seL4_CNode_Revoke(RootCNode->TreeNode.Cap, RootCap, RootDepth);
     MmDbg("Revoking cap 0x%zx for cspace 0x%zx\n", Node->Cap, CNode->TreeNode.Cap);
     if (Error != 0) {
 	MmDbg("CNode_Revoke(0x%zx, 0x%zx, %d) failed with error %d\n",
@@ -440,7 +513,7 @@ VOID MmCapTreeDeleteNode(IN PCAP_TREE_NODE Node)
     } else {
 	MmDbgDumpCapTree(Node, 0);
     }
-    MiDeleteCap(Node);
+    MmDeleteCap(Node->CNode, Node->Cap);
     MmUninitializeCapTreeNode(Node);
     CapTreeLoopOverChildren(Child, Node) {
 	MiCapTreeRemoveFromParent(Child);

@@ -776,7 +776,10 @@ NTSTATUS MmAllocateCapRange(IN PCNODE CNode,
 			    IN LONG NumberRequested);
 VOID MmDeallocateCap(IN PCNODE CNode,
 		     IN MWORD Cap);
+NTSTATUS MmDeleteCap(IN PCNODE CNode,
+		     IN MWORD Cap);
 NTSTATUS MmCreateCNode(IN ULONG Log2Size,
+		       IN OPTIONAL PCNODE CSpace,
 		       OUT PCNODE *pCNode);
 VOID MmDeleteCNode(IN PCNODE CNode);
 NTSTATUS MmCopyCap(IN PCNODE DestCSpace,

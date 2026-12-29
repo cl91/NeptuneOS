@@ -184,8 +184,7 @@ static VOID EiDeletePortConnection(IN PLPC_PORT_CONNECTION Connection)
     if (Connection->ReplyPort.Cap) {
 	PCNODE CNode = Connection->ReplyPort.CNode;
 	/* This may fail, so we ignore its error. */
-	seL4_CNode_Delete(CNode->TreeNode.Cap,
-			  Connection->ReplyPort.Cap, MmCNodeGetDepth(CNode));
+	MmDeleteCap(CNode, Connection->ReplyPort.Cap);
 	MmDeallocateCap(CNode, Connection->ReplyPort.Cap);
 	MmUninitializeCapTreeNode(&Connection->ReplyPort);
     }

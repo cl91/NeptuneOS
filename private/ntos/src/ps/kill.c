@@ -104,6 +104,18 @@ VOID PspThreadObjectDeleteProc(IN POBJECT Object)
     /* If we are in the ready list, remove us from it. */
     KeRemoveThreadFromReadyList(Thread);
 
+    /* Delete any inner CNodes installed in the thread's outer CNode. */
+    if (Thread->PrivateCNodes != NULL) {
+	ULONG OuterCNodeSize = 1UL << THREAD_OUTER_CNODE_LOG2SIZE;
+	for (ULONG i = 1; i < OuterCNodeSize; i++) {
+	    if (Thread->PrivateCNodes[i] != NULL) {
+		MmDeleteCNode(Thread->PrivateCNodes[i]);
+	    }
+	}
+	PspFreePool(Thread->PrivateCNodes);
+	Thread->PrivateCNodes = NULL;
+    }
+
     /* Delete the thread-private CNode. This will revoke all caps within it. */
     MmDeleteCNode(Thread->CSpace);
 

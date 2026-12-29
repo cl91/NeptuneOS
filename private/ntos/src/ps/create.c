@@ -373,7 +373,7 @@ NTSTATUS PspThreadObjectCreateProc(IN POBJECT Object,
 				  seL4_TCBBits, &Thread->TreeNode),
 	       MmReleaseUntyped(TcbUntyped));
 
-    RET_ERR(MmCreateCNode(THREAD_OUTER_CNODE_LOG2SIZE, &Thread->CSpace));
+    RET_ERR(MmCreateCNode(THREAD_OUTER_CNODE_LOG2SIZE, NULL, &Thread->CSpace));
     /* Copy the process shared CNode into the zeroth slot of the thread private CNode.
      * Note we don't track the cap tree derivation of this cap in a CAP_TREE_NODE, since
      * it is only used as a pointer into the process-wide shared CNode. Deleting the
@@ -547,35 +547,39 @@ NTSTATUS PsRequestThreadPrivateCNode(IN PTHREAD Thread,
 	}
     }
     for (ULONG i = 1; i < OuterCNodeSize; i++) {
-	if (Thread->PrivateCNodes[i]) {
-	    if (!MmCNodeIsFull(Thread->PrivateCNodes[i])) {
-		*CNode = Thread->PrivateCNodes[i];
-	    } else {
-		continue;
-	    }
-	} else {
-	    RET_ERR(MmCreateCNode(THREAD_INNER_CNODE_LOG2SIZE, &Thread->PrivateCNodes[i]));
-	    /* We copy the cap to this CNode to the zeroth slot of this CNode, so client
-	     * can call seL4_SaveCaller and save the reply cap into it. Of course, client
-	     * is now granted the full rights to this CNode and can, for instance, delete
-	     * slots in it or revoke the entire CNode. This is considered OK because we
-	     * only put reply caps into these CNodes. */
-	    NTSTATUS Status = MmCopyCap(Thread->PrivateCNodes[i], 0,
-					Thread->PrivateCNodes[i]->TreeNode.CNode,
-					Thread->PrivateCNodes[i]->TreeNode.Cap,
-					seL4_AllRights);
-	    /* This should always succeed. */
-	    if (!NT_SUCCESS(Status)) {
-		assert(FALSE);
-		MmDeleteCNode(Thread->PrivateCNodes[i]);
-		Thread->PrivateCNodes[i] = NULL;
-		return Status;
-	    }
+	if (Thread->PrivateCNodes[i] != NULL &&
+	    !MmCNodeIsFull(Thread->PrivateCNodes[i])) {
 	    *CNode = Thread->PrivateCNodes[i];
 	    return STATUS_SUCCESS;
 	}
     }
-    return STATUS_INSUFFICIENT_RESOURCES;
+
+    PCNODE NewCNode = NULL;
+    RET_ERR(MmCreateCNode(THREAD_INNER_CNODE_LOG2SIZE, Thread->CSpace, &NewCNode));
+
+    /* The CNode cap was allocated in Thread->CSpace, so its cap index is the
+     * outer CNode index expected by PsThreadCNodeIndexToGuardedCap. */
+    MWORD OuterIndex = NewCNode->TreeNode.Cap;
+    assert(OuterIndex > 0);
+    assert(OuterIndex < OuterCNodeSize);
+    assert(Thread->PrivateCNodes[OuterIndex] == NULL);
+
+    /* We copy the cap to this CNode to the zeroth slot of this CNode, so client
+     * can call seL4_SaveCaller and save the reply cap into it. Of course, client
+     * is now granted the full rights to this CNode and can, for instance, delete
+     * slots in it or revoke the entire CNode. This is considered OK because we
+     * only put reply caps into these CNodes. */
+    NTSTATUS Status = MmCopyCap(NewCNode, 0, NewCNode->TreeNode.CNode,
+				NewCNode->TreeNode.Cap, seL4_AllRights);
+    /* This should always succeed. */
+    if (!NT_SUCCESS(Status)) {
+	assert(FALSE);
+	MmDeleteCNode(NewCNode);
+	return Status;
+    }
+    Thread->PrivateCNodes[OuterIndex] = NewCNode;
+    *CNode = NewCNode;
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -623,7 +627,7 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
     Process->ImageSection = Section;
     KeInitializeDispatcherHeader(&Process->Header, NotificationEvent, 1);
 
-    RET_ERR(MmCreateCNode(THREAD_INNER_CNODE_LOG2SIZE, &Process->SharedCNode));
+    RET_ERR(MmCreateCNode(THREAD_INNER_CNODE_LOG2SIZE, NULL, &Process->SharedCNode));
     RET_ERR(MmCreateVSpace(&Process->VSpace));
     /* Reserve the memory before THREAD_STACK_START so we can catch stack underflow. */
     RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, 0, THREAD_STACK_START,
