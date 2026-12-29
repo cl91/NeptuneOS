@@ -474,6 +474,12 @@ RepeatChainedInfo:
 
     /* Unwind is finished, pop new Rip from Stack */
     if (Context->Rsp != 0) {
+	if (!RtlpIsStackPtrOk((PVOID)Context->Rsp)) {
+	    /* We are outside valid stack now. Stop unwinding cleanly instead
+	     * of faulting on the stack boundary. */
+	    Context->Rip = 0;
+	    return NULL;
+	}
 	Context->Rip = *(PULONG64)Context->Rsp;
 	Context->Rsp += sizeof(ULONG64);
     }
