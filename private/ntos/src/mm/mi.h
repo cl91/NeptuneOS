@@ -215,6 +215,10 @@ NTSTATUS MiCreatePagingStructure(IN PAGING_STRUCTURE_TYPE Type,
 				 OUT PPAGING_STRUCTURE *pPaging);
 NTSTATUS MiVSpaceInsertPagingStructure(IN PVIRT_ADDR_SPACE VSpace,
 				       IN PPAGING_STRUCTURE Paging);
+NTSTATUS MiRemapPagingStructure(IN PPAGING_STRUCTURE Page,
+				IN PAGING_RIGHTS NewRights,
+				IN PAGING_ATTRIBUTES NewAttributes,
+				IN BOOLEAN GuardPage);
 PPAGING_STRUCTURE MiQueryVirtualAddress(IN PVIRT_ADDR_SPACE VSpace,
 					IN MWORD VirtAddr);
 MWORD MiGetPhysicalAddress(IN PPAGING_STRUCTURE Page);

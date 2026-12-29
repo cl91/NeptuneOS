@@ -554,8 +554,9 @@ typedef seL4_ARM_Page_GetAddress_t seL4_Page_GetAddress_t;
 
 typedef seL4_CapRights_t PAGING_RIGHTS;
 
-#define MM_RIGHTS_RW	(seL4_ReadWrite)
+#define MM_RIGHTS_NONE	(seL4_NoRights)
 #define MM_RIGHTS_RO	(seL4_CanRead)
+#define MM_RIGHTS_RW	(seL4_ReadWrite)
 
 /*
  * A paging structure represents a capability to either a page,
@@ -593,9 +594,14 @@ typedef struct _PAGING_STRUCTURE {
 				* the pages that were mapped into it, etc */
     MWORD VSpaceCap; /* Cap of the VSpace that this paging structure is mapped into */
     PAGING_STRUCTURE_TYPE Type;
-    BOOLEAN Mapped;
     PAGING_RIGHTS Rights;
     PAGING_ATTRIBUTES Attributes;
+    BOOLEAN GuardPage; /* If a page is marked as a guard page, the page is initially
+			* mapped with MM_RIGHTS_NONE. Accessing this page (either
+			* read or write) will generate a page fault, remap the page
+			* using the access rights specified above, and clear the guard
+			* state. Consequently, the next access will proceed normally. */
+    BOOLEAN Mapped;
 } PAGING_STRUCTURE, *PPAGING_STRUCTURE;
 
 #define AVL_NODE_TO_PAGING_STRUCTURE(Node)		\
@@ -614,7 +620,7 @@ FORCEINLINE BOOLEAN MmPagingRightsAreEqual(IN PAGING_RIGHTS Left,
 
 FORCEINLINE BOOLEAN MmPageIsWritable(IN PPAGING_STRUCTURE Page)
 {
-    return MmPagingRightsAreEqual(Page->Rights, MM_RIGHTS_RW);
+    return !Page->GuardPage && MmPagingRightsAreEqual(Page->Rights, MM_RIGHTS_RW);
 }
 
 /*
@@ -955,6 +961,11 @@ NTSTATUS MmReserveVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 				 IN MWORD StartAddr,
 				 IN MWORD WindowSize);
+NTSTATUS MmProtectVirtualMemory(IN PVIRT_ADDR_SPACE VSpace,
+				IN OUT MWORD *BaseAddress,
+				IN OUT MWORD *NumberOfBytesToProtect,
+				IN ULONG NewAccessProtection,
+				OUT OPTIONAL ULONG *OldAccessProtection);
 VOID MmUnmapWindowEx(IN PVIRT_ADDR_SPACE VSpace,
 		     IN MWORD StartAddr,
 		     IN MWORD WindowSize);

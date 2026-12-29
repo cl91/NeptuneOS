@@ -140,6 +140,88 @@ static inline PMMVAD MiVadGetPrevNode(IN PMMVAD Vad)
     return AVL_NODE_TO_VAD(AvlGetPrevNode(&Vad->AvlNode));
 }
 
+#define MI_PAGE_PROTECTION_MASK		(0xFFUL)
+#define MI_PAGE_PROTECTION_VALID_MASK					\
+    (MI_PAGE_PROTECTION_MASK | PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE)
+
+static BOOLEAN MiIsValidPageProtection(IN ULONG Protection)
+{
+    if (Protection & ~MI_PAGE_PROTECTION_VALID_MASK) {
+	return FALSE;
+    }
+    if ((Protection & PAGE_NOCACHE) && (Protection & PAGE_WRITECOMBINE)) {
+	return FALSE;
+    }
+    switch (Protection & MI_PAGE_PROTECTION_MASK) {
+    case PAGE_NOACCESS:
+    case PAGE_READONLY:
+    case PAGE_READWRITE:
+    case PAGE_WRITECOPY:
+    case PAGE_EXECUTE:
+    case PAGE_EXECUTE_READ:
+    case PAGE_EXECUTE_READWRITE:
+    case PAGE_EXECUTE_WRITECOPY:
+	return TRUE;
+    default:
+	return FALSE;
+    }
+}
+
+static PAGING_RIGHTS MiPagingRightsFromProtection(IN ULONG Protection)
+{
+    if ((Protection & MI_PAGE_PROTECTION_MASK) == PAGE_NOACCESS) {
+	return MM_RIGHTS_NONE;
+    }
+    switch (Protection & MI_PAGE_PROTECTION_MASK) {
+    case PAGE_READWRITE:
+    case PAGE_WRITECOPY:
+    case PAGE_EXECUTE_READWRITE:
+    case PAGE_EXECUTE_WRITECOPY:
+	return MM_RIGHTS_RW;
+    default:
+	return MM_RIGHTS_RO;
+    }
+}
+
+static ULONG MiPagingRightsToProtection(IN PAGING_RIGHTS Rights)
+{
+    if (MmPagingRightsAreEqual(Rights, MM_RIGHTS_NONE)) {
+	return PAGE_NOACCESS;
+    }
+    if (MmPagingRightsAreEqual(Rights, MM_RIGHTS_RO)) {
+	return PAGE_READONLY;
+    }
+    if (MmPagingRightsAreEqual(Rights, MM_RIGHTS_RW)) {
+	return PAGE_READWRITE;
+    }
+    return PAGE_NOACCESS;
+}
+
+static PAGING_ATTRIBUTES MiPagingAttributesFromProtection(IN ULONG Protection)
+{
+    PAGING_ATTRIBUTES Attributes = MM_ATTRIBUTES_DEFAULT;
+    if (Protection & PAGE_NOCACHE) {
+	MmApplyNoCacheAttribute(&Attributes);
+    } else if (Protection & PAGE_WRITECOMBINE) {
+	MmApplyWriteCombineAttribute(&Attributes);
+    }
+    return Attributes;
+}
+
+static ULONG MiVadProtection(IN PMMVAD Vad)
+{
+    if (Vad->Flags.NoAccess) {
+	return PAGE_NOACCESS;
+    }
+    if (Vad->Flags.ReadOnly) {
+	return PAGE_READONLY;
+    }
+    if (Vad->Section) {
+	return Vad->Section->PageProtection;
+    }
+    return PAGE_READWRITE;
+}
+
 /*
  * Search for an unused address window of given size within [StartAddr, EndAddr),
  * create a VAD of this address window and insert into the virtual address
@@ -772,7 +854,7 @@ PPAGING_STRUCTURE MmQueryPageEx(IN PVIRT_ADDR_SPACE VSpace,
     PPAGING_STRUCTURE Page = MiQueryVirtualAddress(VSpace, VirtAddr);
 
     if (Page == NULL) {
-	return FALSE;
+	return NULL;
     }
 
     if (LargePage) {
@@ -1308,12 +1390,34 @@ static NTSTATUS MiRemapVirtualMemory(IN PVIRT_ADDR_SPACE VSpace,
 				     IN MWORD WindowSize,
 				     IN PAGING_RIGHTS Rights)
 {
+    assert(VSpace != NULL);
     assert(IS_PAGE_ALIGNED(StartAddr));
     assert(IS_PAGE_ALIGNED(WindowSize));
-    UNIMPLEMENTED;
+    MWORD EndAddr = StartAddr + WindowSize;
+    for (MWORD Addr = StartAddr; Addr < EndAddr; ) {
+	PPAGING_STRUCTURE Page = MiQueryVirtualAddress(VSpace, Addr);
+	if (Page == NULL || !MiPagingTypeIsPageOrLargePage(Page->Type)) {
+	    Addr += PAGE_SIZE;
+	    continue;
+	}
+	MWORD PageEnd = Page->AvlNode.Key + MiPagingWindowSize(Page->Type);
+	if (Page->AvlNode.Key < StartAddr || PageEnd > EndAddr) {
+	    /* We cannot change the protection of only part of a large page. */
+	    return STATUS_INVALID_PARAMETER;
+	}
+	if (Page->GuardPage) {
+	    /* Do not disturb a guard page when remapping its neighbors. */
+	    Addr = PageEnd;
+	    continue;
+	}
+	RET_ERR(MiRemapPagingStructure(Page, Rights, Page->Attributes, FALSE));
+	Addr = PageEnd;
+    }
+    return STATUS_SUCCESS;
 }
 
 static VOID MiDispatchUserException(IN PTHREAD Thread,
+				    IN ULONG ExceptionCode,
 				    IN MWORD Addr,
 				    IN MWORD Ip,
 				    IN MWORD FaultStatusRegister)
@@ -1329,7 +1433,7 @@ static VOID MiDispatchUserException(IN PTHREAD Thread,
 	ExceptionType = EXCEPTION_WRITE_FAULT;
     }
     MWORD ExceptionParameters[] = { ExceptionType, Addr };
-    NTSTATUS Status = KeDispatchUserException(Thread, STATUS_ACCESS_VIOLATION, Ip,
+    NTSTATUS Status = KeDispatchUserException(Thread, ExceptionCode, Ip,
 					      ARRAYSIZE(ExceptionParameters),
 					      ExceptionParameters);
     if (!NT_SUCCESS(Status)) {
@@ -1376,7 +1480,8 @@ static VOID MiFileMapPinDataCallback(IN PIO_FILE_CONTROL_BLOCK Fcb,
 	goto out;
     }
 err:
-    MiDispatchUserException(Ctx->Thread, Ctx->Addr, Ctx->Ip, Ctx->FaultStatusRegister);
+    MiDispatchUserException(Ctx->Thread, STATUS_ACCESS_VIOLATION, Ctx->Addr,
+			    Ctx->Ip, Ctx->FaultStatusRegister);
 out:
     ObDereferenceObject(Ctx->Thread);
     ObDereferenceObject(Ctx->Section);
@@ -1404,6 +1509,21 @@ VOID MmHandleThreadVmFault(IN PTHREAD Thread,
     PMMVAD Vad = MiVSpaceFindVadNode(&Thread->Process->VSpace, Addr);
     if (Vad == NULL) {
 	goto err;
+    }
+
+    PPAGING_STRUCTURE FaultPage = MmQueryPageEx(&Thread->Process->VSpace, Addr, TRUE);
+    if (FaultPage != NULL && FaultPage->GuardPage) {
+	if (!MiIsPermissionFault(FaultStatusRegister)) {
+	    goto err;
+	}
+	NTSTATUS Status = MiRemapPagingStructure(FaultPage, FaultPage->Rights,
+						 FaultPage->Attributes, FALSE);
+	if (!NT_SUCCESS(Status)) {
+	    goto err;
+	}
+	MiDispatchUserException(Thread, (ULONG) STATUS_GUARD_PAGE_VIOLATION,
+				Addr, Ip, FaultStatusRegister);
+	return;
     }
 
     /* Vad is a view of a data section. For file-backed (including page-file-backed) data
@@ -1475,7 +1595,8 @@ VOID MmHandleThreadVmFault(IN PTHREAD Thread,
     }
     /* For unhandled VM fault, we dispatch user SEH. */
 err:
-    MiDispatchUserException(Thread, Addr, Ip, FaultStatusRegister);
+    MiDispatchUserException(Thread, STATUS_ACCESS_VIOLATION, Addr, Ip,
+			    FaultStatusRegister);
 }
 
 NTSTATUS MmMapIoSpaceEx(IN PVIRT_ADDR_SPACE VSpace,
@@ -1966,6 +2087,7 @@ NTSTATUS NtQueryVirtualMemory(IN ASYNC_STATE State,
     Info->BaseAddress = (PVOID)VirtualAddress;
 
     PMMVAD Vad = MiVSpaceFindVadNode(&Process->VSpace, VirtualAddress);
+    PPAGING_STRUCTURE Page = MmQueryPageEx(&Process->VSpace, VirtualAddress, TRUE);
     if (Vad == NULL) {
 	Info->RegionSize = PAGE_SIZE;
 	Info->State = MEM_FREE;
@@ -1980,24 +2102,21 @@ NTSTATUS NtQueryVirtualMemory(IN ASYNC_STATE State,
 	     !(Vad->Section->Attributes & SEC_RESERVE)) ||
 	    Vad->Flags.ImageMap || Vad->Flags.PhysicalMapping) {
 	    Info->State = MEM_COMMIT;
-	} else if (MmQueryPageEx(&Process->VSpace, VirtualAddress, FALSE) != NULL) {
+	} else if (Page != NULL) {
 	    Info->State = MEM_COMMIT;
 	} else {
 	    Info->State = MEM_RESERVE;
 	}
 
-	ULONG Protect = PAGE_NOACCESS;
-	if (!Vad->Flags.NoAccess) {
-	    if (Vad->Flags.ReadOnly) {
-		Protect = PAGE_READONLY;
-	    } else if (Vad->Section) {
-		Protect = Vad->Section->PageProtection;
-	    } else {
-		Protect = PAGE_READWRITE;
+	ULONG VadProtection = MiVadProtection(Vad);
+	Info->AllocationProtect = VadProtection;
+	Info->Protect = VadProtection;
+	if (Page != NULL) {
+	    Info->Protect = MiPagingRightsToProtection(Page->Rights);
+	    if (Page->GuardPage) {
+		Info->Protect |= PAGE_GUARD;
 	    }
 	}
-	Info->AllocationProtect = Protect;
-	Info->Protect = Protect;
 
 	if (Vad->Flags.ImageMap) {
 	    Info->Type = MEM_IMAGE;
@@ -2015,6 +2134,110 @@ NTSTATUS NtQueryVirtualMemory(IN ASYNC_STATE State,
     return STATUS_SUCCESS;
 }
 
+/*
+ * Return the page that span [Addr, EndAddr). You must specify the exact
+ * address for the start and end of the page. Otherwise this routine will
+ * return STATUS_INVALID_PARAMETER. If the underlying page is a large page,
+ * you cannot remap only a part of a it.
+ */
+static NTSTATUS MiGetPageForRemapping(IN PVIRT_ADDR_SPACE VSpace,
+				      IN MWORD Addr,
+				      IN MWORD EndAddr,
+				      OUT PPAGING_STRUCTURE *pPage)
+{
+    if (MiVSpaceFindVadNode(VSpace, Addr) == NULL) {
+	return STATUS_ACCESS_VIOLATION;
+    }
+    PPAGING_STRUCTURE Page = MiQueryVirtualAddress(VSpace, Addr);
+    if (Page == NULL || !MiPagingTypeIsPageOrLargePage(Page->Type)) {
+	return STATUS_NOT_COMMITTED;
+    }
+    if (Page->AvlNode.Key != Addr ||
+	Page->AvlNode.Key + MiPagingWindowSize(Page->Type) > EndAddr) {
+	/* We cannot change the protection of only part of a large page. */
+	return STATUS_INVALID_PARAMETER;
+    }
+    *pPage = Page;
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Change the protection of an already-committed address window. The caller is
+ * responsible for checking that the address window is in a valid address space.
+ */
+NTSTATUS MmProtectVirtualMemory(IN PVIRT_ADDR_SPACE VSpace,
+				IN OUT MWORD *BaseAddress,
+				IN OUT MWORD *NumberOfBytesToProtect,
+				IN ULONG NewAccessProtection,
+				OUT OPTIONAL ULONG *OldAccessProtection)
+{
+    assert(VSpace != NULL);
+    if (BaseAddress == NULL) {
+	return STATUS_INVALID_PARAMETER_2;
+    }
+    if (NumberOfBytesToProtect == NULL || *NumberOfBytesToProtect == 0) {
+	return STATUS_INVALID_PARAMETER_3;
+    }
+    if (!MiIsValidPageProtection(NewAccessProtection)) {
+	return STATUS_INVALID_PAGE_PROTECTION;
+    }
+
+    MWORD InputBase = *BaseAddress;
+    MWORD InputSize = *NumberOfBytesToProtect;
+    if (InputSize > ~(MWORD)0 - InputBase) {
+	return STATUS_INVALID_PARAMETER_3;
+    }
+    MWORD InputEnd = InputBase + InputSize;
+    if (InputEnd > ~(MWORD)0 - (PAGE_SIZE - 1)) {
+	return STATUS_INVALID_PARAMETER_3;
+    }
+    MWORD StartAddr = PAGE_ALIGN(InputBase);
+    MWORD EndAddr = PAGE_ALIGN_UP(InputEnd);
+
+    PAGING_RIGHTS Rights = MiPagingRightsFromProtection(NewAccessProtection);
+    PAGING_ATTRIBUTES Attributes = MiPagingAttributesFromProtection(NewAccessProtection);
+    BOOLEAN GuardPage = !!(NewAccessProtection & PAGE_GUARD);
+
+    /* Validate the entire window before changing any page. */
+    MWORD Addr = StartAddr;
+    ULONG OldProtection = 0;
+    while (Addr < EndAddr) {
+	PPAGING_STRUCTURE Page = NULL;
+	NTSTATUS Status = MiGetPageForRemapping(VSpace, Addr, EndAddr, &Page);
+	if (!NT_SUCCESS(Status)) {
+	    return Status;
+	}
+	if (Addr == StartAddr) {
+	    OldProtection = MiPagingRightsToProtection(Page->Rights);
+	    if (Page->GuardPage) {
+		OldProtection |= PAGE_GUARD;
+	    }
+	}
+	Addr += MiPagingWindowSize(Page->Type);
+    }
+
+    Addr = StartAddr;
+    while (Addr < EndAddr) {
+	PPAGING_STRUCTURE Page = NULL;
+	NTSTATUS Status = MiGetPageForRemapping(VSpace, Addr, EndAddr, &Page);
+	if (!NT_SUCCESS(Status)) {
+	    return Status;
+	}
+	Status = MiRemapPagingStructure(Page, Rights, Attributes, GuardPage);
+	if (!NT_SUCCESS(Status)) {
+	    return Status;
+	}
+	Addr += MiPagingWindowSize(Page->Type);
+    }
+
+    *BaseAddress = StartAddr;
+    *NumberOfBytesToProtect = EndAddr - StartAddr;
+    if (OldAccessProtection != NULL) {
+	*OldAccessProtection = OldProtection;
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NtProtectVirtualMemory(IN ASYNC_STATE State,
                                 IN HANDLE ProcessHandle,
                                 IN OUT PVOID *BaseAddress,
@@ -2022,7 +2245,47 @@ NTSTATUS NtProtectVirtualMemory(IN ASYNC_STATE State,
                                 IN ULONG NewAccessProtection,
                                 OUT OPTIONAL ULONG *OldAccessProtection)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    PTHREAD Thread = State.AsyncContext->Thread;
+    assert(Thread != NULL);
+    if (BaseAddress == NULL) {
+	return STATUS_INVALID_PARAMETER_2;
+    }
+    if (NumberOfBytesToProtect == NULL || *NumberOfBytesToProtect == 0) {
+	return STATUS_INVALID_PARAMETER_3;
+    }
+
+    PPROCESS Process = NULL;
+    RET_ERR(ObReferenceObjectByHandle(Thread, ProcessHandle,
+				      PROCESS_VM_OPERATION,
+				      OBJECT_TYPE_PROCESS, (POBJECT *)&Process,
+				      NULL));
+    assert(Process != NULL);
+
+    NTSTATUS Status = STATUS_SUCCESS;
+    MWORD Base = (MWORD)*BaseAddress;
+    MWORD Size = (MWORD)*NumberOfBytesToProtect;
+    if (Base > HIGHEST_USER_ADDRESS) {
+	Status = STATUS_INVALID_PARAMETER_2;
+	goto out;
+    }
+    if (Size > USER_ADDRESS_END - Base) {
+	Status = STATUS_INVALID_PARAMETER_3;
+	goto out;
+    }
+
+    MmDbg("Process %s VSpace cap 0x%zx base address %p size 0x%zx protection 0x%x\n",
+	  KEDBG_PROCESS_TO_FILENAME(Process), Process->VSpace.VSpaceCap,
+	  *BaseAddress, Size, NewAccessProtection);
+    Status = MmProtectVirtualMemory(&Process->VSpace, &Base, &Size,
+				    NewAccessProtection, OldAccessProtection);
+    if (NT_SUCCESS(Status)) {
+	*BaseAddress = (PVOID)Base;
+	*NumberOfBytesToProtect = (SIZE_T)Size;
+    }
+
+out:
+    ObDereferenceObject(Process);
+    return Status;
 }
 
 NTSTATUS NtFlushVirtualMemory(IN ASYNC_STATE AsyncState,

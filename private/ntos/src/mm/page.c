@@ -92,6 +92,7 @@ VOID MiInitializePagingStructure(IN PPAGING_STRUCTURE Page,
     AvlInitializeTree(&Page->SubStructureTree);
     Page->VSpaceCap = VSpaceCap;
     Page->Type = Type;
+    Page->GuardPage = FALSE;
     Page->Mapped = Mapped;
     Page->Rights = Rights;
     Page->Attributes = Attributes;
@@ -210,6 +211,11 @@ static VOID MiFreePagingStructure(PPAGING_STRUCTURE Page)
     MiFreePool(Page);
 }
 
+static inline PAGING_RIGHTS MiPagingEffectiveRights(IN PPAGING_STRUCTURE Page)
+{
+    return Page->GuardPage ? MM_RIGHTS_NONE : Page->Rights;
+}
+
 static NTSTATUS MiMapPagingStructure(PPAGING_STRUCTURE Page)
 {
     assert(Page != NULL);
@@ -239,7 +245,7 @@ static NTSTATUS MiMapPagingStructure(PPAGING_STRUCTURE Page)
 	Error = seL4_Page_Map(Page->TreeNode.Cap,
 			      Page->VSpaceCap,
 			      Page->AvlNode.Key,
-			      Page->Rights,
+			      MiPagingEffectiveRights(Page),
 			      Page->Attributes);
     } else if (Page->Type == PAGING_TYPE_PAGE_TABLE) {
 	MmDbg("Mapping page table cap 0x%zx into vspacecap 0x%zx at vaddr %p\n",
@@ -281,6 +287,75 @@ static NTSTATUS MiMapPagingStructure(PPAGING_STRUCTURE Page)
 	  "vspacecap 0x%zx at vaddr %p\n",
 	  Page->TreeNode.Cap, Page->TreeNode.Parent->Cap,
 	  Page->VSpaceCap, (PVOID) Page->AvlNode.Key);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Change the access rights and attributes of an already-mapped page. The page
+ * remains in the VSpace paging tree, but must be unmapped before remapping it
+ * because seL4 does not allow the same page capability to be mapped twice.
+ */
+NTSTATUS MiRemapPagingStructure(IN PPAGING_STRUCTURE Page,
+				IN PAGING_RIGHTS NewRights,
+				IN PAGING_ATTRIBUTES NewAttributes,
+				IN BOOLEAN GuardPage)
+{
+    assert(Page != NULL);
+
+    if (!MiPagingTypeIsPageOrLargePage(Page->Type)) {
+	return STATUS_INVALID_PARAMETER;
+    }
+    if (!Page->Mapped) {
+	assert(FALSE);
+	return STATUS_NTOS_BUG;
+    }
+
+    PAGING_RIGHTS OldEffectiveRights = MiPagingEffectiveRights(Page);
+    PAGING_RIGHTS NewEffectiveRights = GuardPage ? MM_RIGHTS_NONE : NewRights;
+    if (MmPagingRightsAreEqual(OldEffectiveRights, NewEffectiveRights) &&
+	Page->Attributes == NewAttributes) {
+	Page->Rights = NewRights;
+	Page->GuardPage = GuardPage;
+	return STATUS_SUCCESS;
+    }
+
+    MmDbg("Remapping cap 0x%zx into vspacecap 0x%zx at vaddr %p\n",
+	  Page->TreeNode.Cap, Page->VSpaceCap, (PVOID) Page->AvlNode.Key);
+    int Error = seL4_Page_Unmap(Page->TreeNode.Cap);
+    if (Error) {
+	MmDbg("Failed to unmap cap 0x%zx from vspacecap 0x%zx at vaddr %p\n",
+	      Page->TreeNode.Cap, Page->VSpaceCap, (PVOID) Page->AvlNode.Key);
+	return SEL4_ERROR(Error);
+    }
+
+    PAGING_RIGHTS OldRights = Page->Rights;
+    PAGING_ATTRIBUTES OldAttributes = Page->Attributes;
+    BOOLEAN OldGuardPage = Page->GuardPage;
+    Page->Rights = NewRights;
+    Page->Attributes = NewAttributes;
+    Page->GuardPage = GuardPage;
+    Error = seL4_Page_Map(Page->TreeNode.Cap,
+			  Page->VSpaceCap,
+			  Page->AvlNode.Key,
+			  NewEffectiveRights,
+			  Page->Attributes);
+    if (Error) {
+	MmDbg("Failed to remap cap 0x%zx into vspacecap 0x%zx at vaddr %p\n",
+	      Page->TreeNode.Cap, Page->VSpaceCap, (PVOID) Page->AvlNode.Key);
+	Page->Rights = OldRights;
+	Page->Attributes = OldAttributes;
+	Page->GuardPage = OldGuardPage;
+	int RestoreError = seL4_Page_Map(Page->TreeNode.Cap,
+					 Page->VSpaceCap,
+					 Page->AvlNode.Key,
+					 OldEffectiveRights,
+					 OldAttributes);
+	if (RestoreError) {
+	    MmDbg("Failed to restore mapping of cap 0x%zx at vaddr %p\n",
+		  Page->TreeNode.Cap, (PVOID) Page->AvlNode.Key);
+	}
+	return SEL4_ERROR(Error);
+    }
     return STATUS_SUCCESS;
 }
 

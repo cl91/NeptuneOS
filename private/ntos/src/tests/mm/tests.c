@@ -176,10 +176,111 @@ out:
     return Status;
 }
 
+static NTSTATUS TestMmProtectVirtualMemory(VOID)
+{
+    PSECTION Section = NULL;
+    NTSTATUS Status = MmCreateSection(NULL, 2 * PAGE_SIZE, PAGE_READWRITE, SEC_RESERVE,
+				      &Section);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmCreateSection failed: 0x%x\n", Status);
+	return Status;
+    }
+    assert(Section);
+
+    MWORD BaseAddress = 0;
+    MWORD ViewSize = 2 * PAGE_SIZE;
+    Status = MmMapViewOfSection(&MiNtosVaddrSpace, Section, &BaseAddress, NULL, &ViewSize,
+				0, 0, ViewUnmap, 0, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmMapViewOfSection failed: 0x%x\n", Status);
+	goto out;
+    }
+
+    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize);
+    if (!NT_SUCCESS(Status)) {
+	DbgTrace("MmCommitVirtualMemoryEx failed: 0x%x\n", Status);
+	goto out;
+    }
+
+    MWORD Address = BaseAddress;
+    MWORD Size = PAGE_SIZE;
+    ULONG OldProtection = 0;
+    Status = MmProtectVirtualMemory(&MiNtosVaddrSpace, &Address, &Size,
+				    PAGE_READONLY, &OldProtection);
+    if (!NT_SUCCESS(Status) || OldProtection != PAGE_READWRITE) {
+	DbgTrace("Setting read-only protection failed: 0x%x old 0x%x\n",
+		 Status, OldProtection);
+	goto out;
+    }
+    PPAGING_STRUCTURE Page = MmQueryPageEx(&MiNtosVaddrSpace, BaseAddress, FALSE);
+    if (!Page || MmPageIsWritable(Page)) {
+	DbgTrace("Page is still writable after setting read-only protection\n");
+	Status = STATUS_UNSUCCESSFUL;
+	goto out;
+    }
+
+    Address = BaseAddress;
+    Size = PAGE_SIZE;
+    Status = MmProtectVirtualMemory(&MiNtosVaddrSpace, &Address, &Size,
+				    PAGE_GUARD | PAGE_READWRITE, &OldProtection);
+    if (!NT_SUCCESS(Status) || OldProtection != PAGE_READONLY) {
+	DbgTrace("Setting guard protection failed: 0x%x old 0x%x\n",
+		 Status, OldProtection);
+	goto out;
+    }
+    Page = MmQueryPageEx(&MiNtosVaddrSpace, BaseAddress, FALSE);
+    if (!Page || !Page->GuardPage || MmPageIsWritable(Page) ||
+	!MmPagingRightsAreEqual(Page->Rights, MM_RIGHTS_RW)) {
+	DbgTrace("Guard page was not mapped as inaccessible\n");
+	Status = STATUS_UNSUCCESSFUL;
+	goto out;
+    }
+
+    Address = BaseAddress;
+    Size = PAGE_SIZE;
+    Status = MmProtectVirtualMemory(&MiNtosVaddrSpace, &Address, &Size,
+				    PAGE_READWRITE, &OldProtection);
+    if (!NT_SUCCESS(Status) || OldProtection != (PAGE_GUARD | PAGE_READWRITE)) {
+	DbgTrace("Clearing guard protection failed: 0x%x old 0x%x\n",
+		 Status, OldProtection);
+	goto out;
+    }
+    Page = MmQueryPageEx(&MiNtosVaddrSpace, BaseAddress, FALSE);
+    if (!Page || !MmPageIsWritable(Page) || Page->GuardPage) {
+	DbgTrace("Guard page was not restored to writable protection\n");
+	Status = STATUS_UNSUCCESSFUL;
+	goto out;
+    }
+
+    Address = BaseAddress;
+    Size = PAGE_SIZE;
+    Status = MmProtectVirtualMemory(&MiNtosVaddrSpace, &Address, &Size,
+				    PAGE_NOACCESS, &OldProtection);
+    if (!NT_SUCCESS(Status) || OldProtection != PAGE_READWRITE) {
+	DbgTrace("Setting no-access protection failed: 0x%x old 0x%x\n",
+		 Status, OldProtection);
+	goto out;
+    }
+    Page = MmQueryPageEx(&MiNtosVaddrSpace, BaseAddress, FALSE);
+    if (!Page || !MmPagingRightsAreEqual(Page->Rights, MM_RIGHTS_NONE)) {
+	DbgTrace("PAGE_NOACCESS was not mapped with no rights\n");
+	Status = STATUS_UNSUCCESSFUL;
+	goto out;
+    }
+
+out:
+    if (BaseAddress) {
+	MmUnmapViewOfSection(&MiNtosVaddrSpace, (PVOID)BaseAddress);
+    }
+    ObDereferenceObject(Section);
+    return Status;
+}
+
 VOID MmRunTests()
 {
 //    MmRunAvlTreeTests();
 //    MmRunUntypedTests();
     BUGCHECK_IF_ERR(TestMmCommitReservedPageFileView());
+    BUGCHECK_IF_ERR(TestMmProtectVirtualMemory());
     BUGCHECK_IF_ERR(MmRunPagingTests());
 }
