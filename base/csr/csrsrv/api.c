@@ -135,12 +135,18 @@ static VOID CsrpFiberEntryPoint(VOID)
 
 static VOID CsrpInitializeFiberContext(IN PFIBER Fiber)
 {
+#if defined(_M_IX86) || defined(_M_AMD64)
+    PULONG_PTR StackTop = Fiber->StackBase;
+    /* The fiber is entered with a jump instead of a call, so provide a NULL
+     * return address and the stack alignment expected at function entry. */
+    StackTop[-1] = 0;
+#endif
 #ifdef _M_IX86
     Fiber->FiberContext.Eip = (ULONG_PTR)CsrpFiberEntryPoint;
-    Fiber->FiberContext.Esp = (ULONG_PTR)Fiber->StackBase;
+    Fiber->FiberContext.Esp = (ULONG_PTR)&StackTop[-1];
 #elif defined(_M_AMD64)
     Fiber->FiberContext.Rip = (ULONG_PTR)CsrpFiberEntryPoint;
-    Fiber->FiberContext.Rsp = (ULONG_PTR)Fiber->StackBase;
+    Fiber->FiberContext.Rsp = (ULONG_PTR)&StackTop[-1];
 #elif defined(_M_ARM64)
     Fiber->FiberContext.Pc = (ULONG_PTR)CsrpFiberEntryPoint;
     Fiber->FiberContext.Sp = (ULONG_PTR)Fiber->StackBase;
