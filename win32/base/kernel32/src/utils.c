@@ -281,9 +281,8 @@ WINAPI NTSTATUS BaseCreateStack(_In_ HANDLE hProcess, _In_opt_ SIZE_T StackCommi
     NTSTATUS Status;
     PIMAGE_NT_HEADERS Headers;
     ULONG_PTR Stack;
-    BOOLEAN UseGuard;
-    ULONG PageSize, AllocationGranularity, Dummy;
-    SIZE_T MinimumStackCommit, GuardPageSize;
+    ULONG PageSize, AllocationGranularity;
+    SIZE_T MinimumStackCommit;
 
     DPRINT("BaseCreateStack(hProcess: 0x%p, Max: 0x%zx, Current: 0x%zx)\n", hProcess,
 	   StackReserve, StackCommit);
@@ -331,7 +330,7 @@ WINAPI NTSTATUS BaseCreateStack(_In_ HANDLE hProcess, _In_opt_ SIZE_T StackCommi
     /* Reserve memory for the stack */
     Stack = 0;
     Status = NtAllocateVirtualMemory(hProcess, (PVOID *)&Stack, 0, &StackReserve,
-				     MEM_RESERVE, PAGE_READWRITE);
+				     MEM_RESERVE | MEM_COMMIT_ON_DEMAND, PAGE_READWRITE);
     if (!NT_SUCCESS(Status)) {
 	DPRINT1("Failure to reserve stack: %x\n", Status);
 	return Status;
@@ -342,46 +341,8 @@ WINAPI NTSTATUS BaseCreateStack(_In_ HANDLE hProcess, _In_opt_ SIZE_T StackCommi
     InitialTeb->StackBase = (PVOID)(Stack + StackReserve);
     InitialTeb->PreviousStackBase = NULL;
     InitialTeb->PreviousStackLimit = NULL;
-
-    /* Update the stack position */
-    Stack += StackReserve - StackCommit;
-
-    /* Check if we can add a guard page */
-    if (StackReserve >= StackCommit + PageSize) {
-	Stack -= PageSize;
-	StackCommit += PageSize;
-	UseGuard = TRUE;
-    } else {
-	UseGuard = FALSE;
-    }
-
-    /* Allocate memory for the stack */
-    Status = NtAllocateVirtualMemory(hProcess, (PVOID *)&Stack, 0, &StackCommit,
-				     MEM_COMMIT, PAGE_READWRITE);
-    if (!NT_SUCCESS(Status)) {
-	DPRINT1("Failure to allocate stack\n");
-	GuardPageSize = 0;
-	NtFreeVirtualMemory(hProcess, (PVOID *)&Stack, &GuardPageSize, MEM_RELEASE);
-	return Status;
-    }
-
-    /* Now set the current Stack Limit */
+    /* Since the stack is commit-on-demand, StackLimit is the whole reservation. */
     InitialTeb->StackLimit = (PVOID)Stack;
-
-    /* Create a guard page if needed */
-    if (UseGuard) {
-	GuardPageSize = PageSize;
-	Status = NtProtectVirtualMemory(hProcess, (PVOID *)&Stack, &GuardPageSize,
-					PAGE_GUARD | PAGE_READWRITE, &Dummy);
-	if (!NT_SUCCESS(Status)) {
-	    DPRINT1("Failure to set guard page\n");
-	    return Status;
-	}
-
-	/* Update the Stack Limit keeping in mind the Guard Page */
-	InitialTeb->StackLimit = (PVOID)((ULONG_PTR)InitialTeb->StackLimit +
-					 GuardPageSize);
-    }
 
     /* We are done! */
     return STATUS_SUCCESS;
