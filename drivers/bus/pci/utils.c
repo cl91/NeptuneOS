@@ -87,11 +87,38 @@ static VOID PcipReadWriteConfig(IN volatile UCHAR *MappedCfg,
     }
 #endif
     MappedCfg += Offset;
-    for (ULONG i = 0; i < Length; i++) {
-	if (Read) {
-	    Buffer[i] = MappedCfg[i];
+    for (ULONG i = 0; i < Length;) {
+	ULONG CurrentOffset = Offset + i;
+	if (Length - i >= sizeof(ULONG) && !(CurrentOffset & (sizeof(ULONG) - 1))) {
+	    volatile ULONG *Mapped = (volatile ULONG *)(MappedCfg + i);
+	    if (Read) {
+		ULONG Value = *Mapped;
+		RtlCopyMemory(&Buffer[i], &Value, sizeof(Value));
+	    } else {
+		ULONG Value;
+		RtlCopyMemory(&Value, &Buffer[i], sizeof(Value));
+		*Mapped = Value;
+	    }
+	    i += sizeof(ULONG);
+	} else if (Length - i >= sizeof(USHORT) &&
+		   !(CurrentOffset & (sizeof(USHORT) - 1))) {
+	    volatile USHORT *Mapped = (volatile USHORT *)(MappedCfg + i);
+	    if (Read) {
+		USHORT Value = *Mapped;
+		RtlCopyMemory(&Buffer[i], &Value, sizeof(Value));
+	    } else {
+		USHORT Value;
+		RtlCopyMemory(&Value, &Buffer[i], sizeof(Value));
+		*Mapped = Value;
+	    }
+	    i += sizeof(USHORT);
 	} else {
-	    MappedCfg[i] = Buffer[i];
+	    if (Read) {
+		Buffer[i] = MappedCfg[i];
+	    } else {
+		MappedCfg[i] = Buffer[i];
+	    }
+	    i++;
 	}
     }
 #if DBG
