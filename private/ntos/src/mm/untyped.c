@@ -92,6 +92,9 @@ NTSTATUS MiSplitUntyped(IN PUNTYPED Src,
     assert(LeftChild != NULL);
     assert(RightChild != NULL);
     assert(Src->TreeNode.CNode != NULL);
+    if (Src->Locked) {
+	return STATUS_RESOURCE_IN_USE;
+    }
     assert(!MmCapTreeNodeHasChildren(&Src->TreeNode));
 
     MWORD NewCap = 0;
@@ -186,6 +189,21 @@ static PUNTYPED MiFindSmallestUntyped(IN PLIST_ENTRY ListHead,
 	}
     }
     return DesiredUntyped;
+}
+
+VOID MiLockUntyped(IN PUNTYPED Untyped)
+{
+    assert(Untyped->Locked >= 0);
+    Untyped->Locked++;
+}
+
+VOID MiUnlockUntyped(IN PUNTYPED Untyped)
+{
+    assert(Untyped->Locked > 0);
+    Untyped->Locked--;
+    if (!Untyped->Locked && !MmCapTreeNodeHasChildren(&Untyped->TreeNode)) {
+	MmReleaseUntyped(Untyped);
+    }
 }
 
 MM_MEM_PRESSURE MmQueryMemoryPressure()
@@ -339,6 +357,9 @@ NTSTATUS MiGetUntypedAtPhyAddr(IN PPHY_MEM_DESCRIPTOR PhyMem,
 	    *Untyped = Child1;
 	}
     }
+    if ((*Untyped)->Locked) {
+	return STATUS_RESOURCE_IN_USE;
+    }
 
     return STATUS_SUCCESS;
 }
@@ -375,6 +396,9 @@ NTSTATUS MiInsertRootUntyped(IN PPHY_MEM_DESCRIPTOR PhyMem,
  * from the cap tree, free their pool memory, and recursively call this
  * routine on the parent.
  *
+ * If the untyped is locked, this routine does nothing. Locked untyped
+ * will be released when its lock count goes back to zero.
+ *
  * IMPORTANT: The given Untyped must not have any derived cap. After
  * calling this routine, Untyped may have been freed and you should
  * NOT access it.
@@ -382,12 +406,16 @@ NTSTATUS MiInsertRootUntyped(IN PPHY_MEM_DESCRIPTOR PhyMem,
 VOID MmReleaseUntyped(IN PUNTYPED Untyped)
 {
     assert(Untyped != NULL);
-    MmDbg("Releasing untyped cap 0x%zx\n", Untyped->TreeNode.Cap);
+    MmDbg("Releasing untyped cap 0x%zx (lock count %d)\n",
+	  Untyped->TreeNode.Cap, Untyped->Locked);
     assert(Untyped->Requested);
     assert(!MmCapTreeNodeHasChildren(&Untyped->TreeNode));
     assert(MmCapTreeNodeSiblingCount(&Untyped->TreeNode) <= 2);
     assert(!MiUntypedIsInFreeLists(Untyped));
     MmDbgDumpCapTree(&Untyped->TreeNode, 0);
+    if (Untyped->Locked) {
+	return;
+    }
     /* It appears that we have to call Revoke on the untyped cap, regardless
      * of whether the children of the untyped have been deleted (we always
      * delete the children before releasing the untyped, but it seems that

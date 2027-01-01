@@ -296,11 +296,15 @@ typedef struct _UNTYPED {
 			 * not actually inserted into any AVL tree. */
     LIST_ENTRY FreeListEntry;	/* Applicable only for non-device untyped */
     LONG Log2Size;
+    LONG Locked;    /* If greater than 0, this untyped is locked to prevent Mm
+		     * from allocating pages out of it, due to an ongoing IO. */
     BOOLEAN IsDevice;
     BOOLEAN Requested; /* TRUE if the UNTYPED has been handed out by MmRequestUntyped.
 			* An UNTYPED with children must have Requested == TRUE, but the
 			* converse is not true. */
 } UNTYPED, *PUNTYPED;
+
+typedef IO_PINNED_BUFFER MM_PINNED_BUFFER, *PMM_PINNED_BUFFER;
 
 #define AVL_NODE_TO_UNTYPED(Node)					\
     ({									\
@@ -980,8 +984,11 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 			   IN MWORD TargetVaddrStart,
 			   IN MWORD TargetVaddrEnd,
 			   OUT MWORD *TargetStartAddr,
+			   OUT OPTIONAL PMM_PINNED_BUFFER PinnedBuffer,
 			   IN ULONG Flags,
 			   IN MEMORY_CACHING_TYPE CacheType);
+VOID MmPinBuffer(IN OUT PMM_PINNED_BUFFER PinnedBuffer);
+VOID MmUnpinBuffer(IN OUT PMM_PINNED_BUFFER PinnedBuffer);
 VOID MmUnmapRegion(IN PVIRT_ADDR_SPACE MappedVSpace,
 		   IN MWORD MappedRegionStart);
 NTSTATUS MmMapExecutivePages(IN MWORD ServerStartAddr,
@@ -1093,7 +1100,7 @@ FORCEINLINE NTSTATUS MmMapUserBufferSpecifyCache(IN PVIRT_ADDR_SPACE VSpace,
     extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
     return MmMapUserBufferEx(VSpace, BufferStart, BufferLength,
 			     &MiNtosVaddrSpace, EX_DYN_VSPACE_START,
-			     EX_DYN_VSPACE_END, (MWORD *)TargetStartAddr,
+			     EX_DYN_VSPACE_END, (MWORD *)TargetStartAddr, NULL,
 			     0, CacheType);
 }
 
@@ -1121,7 +1128,7 @@ FORCEINLINE NTSTATUS MmMapUserBufferRO(IN PVIRT_ADDR_SPACE VSpace,
     return MmMapUserBufferEx(VSpace, BufferStart, BufferLength,
 			     &MiNtosVaddrSpace, EX_DYN_VSPACE_START,
 			     EX_DYN_VSPACE_END, (MWORD *)TargetStartAddr,
-			     MM_MAP_USER_BUFFER_READ_ONLY, MmCached);
+			     NULL, MM_MAP_USER_BUFFER_READ_ONLY, MmCached);
 }
 
 /*

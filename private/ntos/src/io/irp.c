@@ -55,6 +55,8 @@ VOID IopAssignSignalGroupForDriver(IN PIO_DRIVER_OBJECT DriverObject)
 static VOID IopFreeIoPacket(IN PIO_PACKET IoPacket)
 {
     if (IoPacket->Type == IoPacketTypeRequest) {
+	MmUnpinBuffer(&IoPacket->Request.ServerPrivate.PinnedInputBuffer);
+	MmUnpinBuffer(&IoPacket->Request.ServerPrivate.PinnedOutputBuffer);
 	if (IoPacket->Request.InputBufferPfn) {
 	    IopFreePool((PVOID)IoPacket->Request.InputBufferPfn);
 	}
@@ -275,7 +277,8 @@ static NTSTATUS IopMapUserBuffer(IN PVIRT_ADDR_SPACE UserVSpace,
 				 IN MWORD UserBufferStart,
 				 IN MWORD UserBufferLength,
 				 OUT MWORD *DriverBufferStart,
-				 IN ULONG Flags)
+				 IN ULONG Flags,
+				 OUT OPTIONAL PMM_PINNED_BUFFER PinnedBuffer)
 {
     assert(UserVSpace != NULL);
     DbgTrace("Mapping user buffer %p from vspace cap 0x%zx into driver %s\n",
@@ -288,7 +291,10 @@ static NTSTATUS IopMapUserBuffer(IN PVIRT_ADDR_SPACE UserVSpace,
 				  UserBufferLength, DriverVSpace,
 				  USER_IMAGE_REGION_START,
 				  USER_ADDRESS_END,
-				  DriverBufferStart, Flags, MmCached));
+				  DriverBufferStart, PinnedBuffer, Flags, MmCached));
+	if (PinnedBuffer != NULL) {
+	    MmPinBuffer(PinnedBuffer);
+	}
 	DbgTrace("Mapped driver buffer for %s at %p, flags 0x%x\n",
 		 Driver->DriverImagePath, (PVOID)*DriverBufferStart, Flags);
     }
@@ -478,15 +484,20 @@ NTSTATUS IopMapIoBuffers(IN PPENDING_IRP PendingIrp)
     /* If InputBuffer is not an offset, map the input buffer if input IO type
      * is mapped IO. Otherwise, only reserve the virtual address range. */
     MWORD MappedInputBuffer = 0;
+    PMM_PINNED_BUFFER PinnedInputBuffer = NULL;
     if (InputBuffer >= PAGE_SIZE) {
 	/* The input buffer must not already have been mapped. */
 	assert(!PendingIrp->InputBuffer);
 	ULONG Flags = MM_MAP_USER_BUFFER_READ_ONLY;
 	if (!(InputIoType & MappedIo)) {
 	    Flags |= MM_MAP_USER_BUFFER_RESERVE_ONLY;
+	    if (!Irp->ServerPrivate.PinnedInputBuffer.Pinned) {
+		PinnedInputBuffer = &Irp->ServerPrivate.PinnedInputBuffer;
+	    }
 	}
 	RET_ERR(IopMapUserBuffer(RequestorVSpace, DriverObject, InputBuffer,
-				 InputBufferLength, &MappedInputBuffer, Flags));
+				 InputBufferLength, &MappedInputBuffer, Flags,
+				 PinnedInputBuffer));
 	assert(MappedInputBuffer != 0);
 	DbgTrace("Mapped input buffer %p into driver %s at %p\n", (PVOID)InputBuffer,
 		 DriverObject->DriverImagePath, (PVOID)MappedInputBuffer);
@@ -501,13 +512,17 @@ NTSTATUS IopMapIoBuffers(IN PPENDING_IRP PendingIrp)
 	/* The output buffer must not already have been mapped. */
 	assert(!PendingIrp->OutputBuffer);
 	ULONG Flags = OutputIsReadOnly ? MM_MAP_USER_BUFFER_READ_ONLY : 0;
+	PMM_PINNED_BUFFER PinnedOutputBuffer = NULL;
 	if (!(OutputIoType & MappedIo)) {
 	    Flags |= MM_MAP_USER_BUFFER_RESERVE_ONLY;
+	    if (!Irp->ServerPrivate.PinnedOutputBuffer.Pinned) {
+		PinnedOutputBuffer = &Irp->ServerPrivate.PinnedOutputBuffer;
+	    }
 	}
 	MWORD MappedOutputBuffer = 0;
 	RET_ERR_EX(IopMapUserBuffer(RequestorVSpace, DriverObject,
 				    OutputBuffer, OutputBufferLength,
-				    &MappedOutputBuffer, Flags),
+				    &MappedOutputBuffer, Flags, PinnedOutputBuffer),
 		   if (MappedInputBuffer) {
 		       IopUnmapUserBuffer(DriverObject, MappedInputBuffer);
 		   });
@@ -693,6 +708,8 @@ NTSTATUS IopCallDriverEx(IN PTHREAD Thread,
     RET_ERR(IopAllocateIoPacket(IoPacketTypeRequest, IoPacketSize, &IoPacket));
     assert(IoPacket);
     memcpy(&IoPacket->Request, Irp, sizeof(IO_REQUEST_PARAMETERS) + Irp->DataSize);
+    IoPacket->Request.ServerPrivate.PinnedInputBuffer = (IO_PINNED_BUFFER){};
+    IoPacket->Request.ServerPrivate.PinnedOutputBuffer = (IO_PINNED_BUFFER){};
     /* If the input data is short enough, the client-side stub function will copy
      * the input data to the service message area so we can avoid the overhead of
      * mapping the client buffer. In this case the input data is embedded in the
@@ -1244,6 +1261,8 @@ static NTSTATUS IopHandleIoRequestMessage(IN PIO_PACKET Src,
     IopAllocateIoPacket(IoPacketTypeRequest, Src->Size, &IoPacket);
     assert(IoPacket != NULL);
     memcpy(IoPacket, Src, Src->Size);
+    IoPacket->Request.ServerPrivate.PinnedInputBuffer = (IO_PINNED_BUFFER){};
+    IoPacket->Request.ServerPrivate.PinnedOutputBuffer = (IO_PINNED_BUFFER){};
     IoPacket->Request.Device.Object = DeviceObject;
     IoPacket->Request.File.Object = IopGetFileObject(DeviceObject, Src->Request.File.Handle);
     IoPacket->Request.OriginalRequestor = SERVER_OBJECT_TO_CLIENT_HANDLE(DriverObject);
@@ -1597,6 +1616,11 @@ static VOID IopSubmitIoPacketsToDriver(IN PIO_DRIVER_OBJECT DriverObject)
 	/* Massage the client-side copy of the IO packet so all server pointers are
 	 * replaced by the client-side GLOBAL_HANDLE. Copy the PFN database if any. */
 	if (Src->Type == IoPacketTypeRequest) {
+	    /* ServerPrivate contains pointers into the Executive pool, including
+	     * the pinned-buffer descriptors. None of it is valid in the driver
+	     * address space, so scrub it from the driver-visible copy. */
+	    RtlZeroMemory(&Dest->Request.ServerPrivate,
+			  sizeof(Dest->Request.ServerPrivate));
 	    assert(Src->Request.OriginalRequestor != 0);
 	    assert(Src->Request.MajorFunction == IRP_MJ_ADD_DEVICE ||
 		   Src->Request.Device.Object != NULL);

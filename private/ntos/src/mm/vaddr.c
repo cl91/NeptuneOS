@@ -1067,6 +1067,113 @@ VOID MmUnmapWindowEx(IN PVIRT_ADDR_SPACE VSpace,
     MiUnmapWindow(VSpace, &StartAddr, &WindowSize);
 }
 
+static PUNTYPED MiGetPageUntyped(IN PPAGING_STRUCTURE Page)
+{
+    assert(Page != NULL);
+    assert(MiPagingTypeIsPageOrLargePage(Page->Type));
+    PCAP_TREE_NODE Parent = Page->TreeNode.Parent;
+    while (Parent != NULL && Parent->Type != CAP_TREE_NODE_UNTYPED) {
+	Parent = Parent->Parent;
+    }
+    if (Parent == NULL) {
+	assert(Page->TreeNode.Cap >= MiInitInfo.UserImageFrameCapStart &&
+	       Page->TreeNode.Cap < MiInitInfo.UserImageFrameCapStart +
+	       MiInitInfo.NumUserImageFrames);
+    }
+    return Parent == NULL ? NULL : TREE_NODE_TO_UNTYPED(Parent);
+}
+
+/*
+ * Get the pinned buffer descriptor describing the untypeds backing the mapped
+ * pages in the given address window. The address window must already be aligned
+ * to lowest-level paging structures, as returned by MiEnsureWindowMapped. The
+ * caller will later call MmPinBuffer to pin this buffer descriptor.
+ */
+static NTSTATUS MiPrepareBufferForPinning(IN PVIRT_ADDR_SPACE VSpace,
+					  IN MWORD StartAddr,
+					  IN MWORD WindowSize,
+					  OUT PMM_PINNED_BUFFER PinnedBuffer)
+{
+    assert(VSpace != NULL);
+    assert(IS_PAGE_ALIGNED(StartAddr));
+    assert(IS_PAGE_ALIGNED(WindowSize));
+    assert(PinnedBuffer != NULL);
+    PinnedBuffer->Untyped = NULL;
+    PinnedBuffer->Count = 0;
+    PinnedBuffer->Pinned = FALSE;
+    MWORD EndAddr = StartAddr + WindowSize;
+    MWORD CurrentAddr = StartAddr;
+    PPAGING_STRUCTURE Page = MiQueryVirtualAddress(VSpace, StartAddr);
+    ULONG NumPinnedUntyped = 0;
+    while (CurrentAddr < EndAddr) {
+	assert(Page != NULL);
+	assert(MiPagingTypeIsPageOrLargePage(Page->Type));
+	assert(Page->AvlNode.Key <= CurrentAddr);
+	assert(Page->AvlNode.Key + MiPagingWindowSize(Page->Type) > CurrentAddr);
+	if (MiGetPageUntyped(Page) != NULL) {
+	    NumPinnedUntyped++;
+	}
+	CurrentAddr = Page->AvlNode.Key + MiPagingWindowSize(Page->Type);
+	if (CurrentAddr < EndAddr) {
+	    Page = MiGetNextPagingStructure(Page);
+	}
+    }
+    assert(CurrentAddr == EndAddr);
+    if (!NumPinnedUntyped) {
+	return STATUS_SUCCESS;
+    }
+
+    MiAllocateArray(PinnedUntyped, PUNTYPED, NumPinnedUntyped, {});
+    CurrentAddr = StartAddr;
+    Page = MiQueryVirtualAddress(VSpace, StartAddr);
+    ULONG Count = 0;
+    while (CurrentAddr < EndAddr) {
+	assert(Page != NULL);
+	PUNTYPED Untyped = MiGetPageUntyped(Page);
+	if (Untyped != NULL) {
+	    PinnedUntyped[Count++] = Untyped;
+	}
+	CurrentAddr = Page->AvlNode.Key + MiPagingWindowSize(Page->Type);
+	if (CurrentAddr < EndAddr) {
+	    Page = MiGetNextPagingStructure(Page);
+	}
+    }
+    assert(Count == NumPinnedUntyped);
+    PinnedBuffer->Untyped = (PVOID *)PinnedUntyped;
+    PinnedBuffer->Count = Count;
+    return STATUS_SUCCESS;
+}
+
+VOID MmPinBuffer(IN OUT PMM_PINNED_BUFFER PinnedBuffer)
+{
+    assert(PinnedBuffer != NULL);
+    assert(!PinnedBuffer->Pinned);
+    assert((PinnedBuffer->Untyped && PinnedBuffer->Count) ||
+	   (!PinnedBuffer->Untyped && !PinnedBuffer->Count));
+    for (ULONG i = 0; i < PinnedBuffer->Count; i++) {
+	MiLockUntyped(PinnedBuffer->Untyped[i]);
+    }
+    PinnedBuffer->Pinned = TRUE;
+}
+
+VOID MmUnpinBuffer(IN OUT PMM_PINNED_BUFFER PinnedBuffer)
+{
+    assert(PinnedBuffer != NULL);
+    assert((PinnedBuffer->Untyped && PinnedBuffer->Count) ||
+	   (!PinnedBuffer->Untyped && !PinnedBuffer->Count));
+    if (PinnedBuffer->Pinned) {
+	for (ULONG i = 0; i < PinnedBuffer->Count; i++) {
+	    MiUnlockUntyped(PinnedBuffer->Untyped[i]);
+	}
+    }
+    if (PinnedBuffer->Untyped != NULL) {
+	MiFreePool(PinnedBuffer->Untyped);
+    }
+    PinnedBuffer->Untyped = NULL;
+    PinnedBuffer->Count = 0;
+    PinnedBuffer->Pinned = FALSE;
+}
+
 /*
  * Maps the user buffer in the given virt addr space into another
  * virt addr space, returning the starting virtual address of the
@@ -1081,6 +1188,11 @@ VOID MmUnmapWindowEx(IN PVIRT_ADDR_SPACE VSpace,
  *
  * If ReserveOnly is TRUE, the target virtual address region will be
  * reserved, but no pages will actually be committed.
+ *
+ * If PinnedBuffer is given, a descriptor containing the untyped caps
+ * backing this buffer is given back to the caller. The caller can then
+ * call MmPinBuffer to pin the backing untyped caps to prevent them
+ * from being allocated while the IO is underway.
  */
 NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 			   IN MWORD BufferStart,
@@ -1089,6 +1201,7 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 			   IN MWORD TargetVaddrStart,
 			   IN MWORD TargetVaddrEnd,
 			   OUT MWORD *TargetStartAddr,
+			   OUT OPTIONAL PMM_PINNED_BUFFER PinnedBuffer,
 			   IN ULONG Flags,
 			   IN MEMORY_CACHING_TYPE CacheType)
 {
@@ -1099,7 +1212,12 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
     MWORD WindowSize = BufferLength;
     BOOLEAN ReadOnly = !!(Flags & MM_MAP_USER_BUFFER_READ_ONLY);
     BOOLEAN ReserveOnly = !!(Flags & MM_MAP_USER_BUFFER_RESERVE_ONLY);
-    if (!ReserveOnly) {
+    if (PinnedBuffer != NULL) {
+	PinnedBuffer->Untyped = NULL;
+	PinnedBuffer->Count = 0;
+	PinnedBuffer->Pinned = FALSE;
+    }
+    if (!ReserveOnly || PinnedBuffer != NULL) {
 	RET_ERR_EX(MiEnsureWindowMapped(VSpace, &UserWindowStart, &WindowSize, !ReadOnly),
 		   {
 		       MmDbg("User window not mapped [%p, %p)\n",
@@ -1130,6 +1248,11 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 				    TargetVad->AvlNode.Key, WindowSize,
 				    ReadOnly ? MM_RIGHTS_RO : MM_RIGHTS_RW,
 				    MiPagingAttributesFromCacheType(CacheType), FALSE),
+		   MmDeleteVad(TargetVad));
+    }
+    if (PinnedBuffer != NULL) {
+	RET_ERR_EX(MiPrepareBufferForPinning(VSpace, UserWindowStart, WindowSize,
+					     PinnedBuffer),
 		   MmDeleteVad(TargetVad));
     }
     *TargetStartAddr = BufferStart - UserWindowStart + TargetVad->AvlNode.Key;

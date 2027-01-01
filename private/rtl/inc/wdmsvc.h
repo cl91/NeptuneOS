@@ -245,6 +245,12 @@ DECLARE_POINTER_TYPE(IO_FILE_OBJECT);
 #define IOP_IRP_NOTIFY_COMPLETION		(1UL << 20)
 #define IOP_IRP_OVERRIDE_VERIFY			(1UL << 21)
 
+typedef struct _IO_PINNED_BUFFER {
+    PVOID *Untyped;
+    ULONG Count;
+    BOOLEAN Pinned;
+} IO_PINNED_BUFFER, *PIO_PINNED_BUFFER;
+
 /*
  * Parameters for an IO request.
  */
@@ -328,6 +334,8 @@ typedef struct POINTER_ALIGNMENT _IO_REQUEST_PARAMETERS {
     struct {
 	PVOID Callback;	/* Irp completion or interception callback. */
 	PVOID Context;	/* Context for the IRP callback function. */
+	IO_PINNED_BUFFER PinnedInputBuffer;
+	IO_PINNED_BUFFER PinnedOutputBuffer;
 	BOOLEAN MasterCompleted;
     } ServerPrivate;   /* These fields are only used by the server. The
 			* client side routines should not access them. */

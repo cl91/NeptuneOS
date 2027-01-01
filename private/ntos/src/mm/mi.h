@@ -184,6 +184,8 @@ NTSTATUS MiGetUntypedAtPhyAddr(IN PPHY_MEM_DESCRIPTOR PhyMem,
 			       OUT PUNTYPED *Untyped);
 NTSTATUS MiInsertRootUntyped(IN PPHY_MEM_DESCRIPTOR PhyMem,
 			     IN PUNTYPED RootUntyped);
+VOID MiLockUntyped(IN PUNTYPED Untyped);
+VOID MiUnlockUntyped(IN PUNTYPED Untyped);
 
 /* Returns TRUE if the untyped is in one of the free lists */
 static inline BOOLEAN MiUntypedIsInFreeLists(IN PUNTYPED Untyped)
