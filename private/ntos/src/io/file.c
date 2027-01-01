@@ -452,7 +452,9 @@ NTSTATUS IopFileObjectCloseProc(IN ASYNC_STATE State,
     } else {
 	Status = STATUS_SUCCESS;
     }
-    IopCleanupPendingIrp(Locals->PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
+    }
 
     /* For files with caching initialized, flush dirty data to disk. */
     if (!FileObj->Fcb || !FileObj->Fcb->SharedCacheMap) {
@@ -956,11 +958,13 @@ static NTSTATUS IopReadWriteFile(IN ASYNC_STATE State,
 	  &Locals->IoCompletionEvent->Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED && Locals->PendingIrp) {
 	IopCancelPendingIrp(Locals->PendingIrp);
+	Locals->IoStatus.Status = STATUS_CANCELLED;
+	Locals->IoStatus.Information = 0;
     } else {
 	Status = STATUS_SUCCESS;
+	Locals->IoStatus = Locals->Context ? Locals->Context->IoStatus :
+	    Locals->PendingIrp->IoResponseStatus;
     }
-    Locals->IoStatus = Locals->Context ? Locals->Context->IoStatus :
-	Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -1133,9 +1137,12 @@ static NTSTATUS IopDeviceIoControlFile(IN ASYNC_STATE State,
 	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = Locals->PendingIrp->IoResponseStatus.Status;
+	if (IoStatusBlock != NULL) {
+	    *IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
+	}
     }
-    if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
+    if (Status == STATUS_ASYNC_CANCELED && IoStatusBlock != NULL) {
+	*IoStatusBlock = (IO_STATUS_BLOCK){ .Status = STATUS_CANCELLED };
     }
     if (FsControl && ControlCode == FSCTL_DISMOUNT_VOLUME && NT_SUCCESS(Status)) {
 	assert(Locals->FileObject->DeviceObject);
@@ -1285,8 +1292,8 @@ NTSTATUS NtQueryDirectoryFile(IN ASYNC_STATE State,
 	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = STATUS_SUCCESS;
+	Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
     }
-    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -1427,10 +1434,11 @@ NTSTATUS NtQueryAttributesFile(IN ASYNC_STATE State,
 	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
 	IopCancelPendingIrp(Locals->PendingIrp);
+	Locals->IoStatus = (IO_STATUS_BLOCK){ .Status = STATUS_CANCELLED };
     } else {
 	Status = STATUS_SUCCESS;
+	Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
     }
-    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -1593,10 +1601,11 @@ NTSTATUS NtQueryInformationFile(IN ASYNC_STATE State,
 	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
 	IopCancelPendingIrp(Locals->PendingIrp);
+	Locals->IoStatus = (IO_STATUS_BLOCK){ .Status = STATUS_CANCELLED };
     } else {
 	Status = STATUS_SUCCESS;
+	Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
     }
-    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -1977,10 +1986,11 @@ NTSTATUS NtQueryVolumeInformationFile(IN ASYNC_STATE State,
 	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
     if (Status == STATUS_ASYNC_CANCELED) {
 	IopCancelPendingIrp(Locals->PendingIrp);
+	Locals->IoStatus = (IO_STATUS_BLOCK){ .Status = STATUS_CANCELLED };
     } else {
 	Status = STATUS_SUCCESS;
+	Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
     }
-    Locals->IoStatus = Locals->PendingIrp->IoResponseStatus;
 
 out:
     if (!NT_SUCCESS(Status)) {
@@ -2061,9 +2071,12 @@ NTSTATUS NtFlushBuffersFile(IN ASYNC_STATE State,
 	IopCancelPendingIrp(Locals->PendingIrp);
     } else {
 	Status = Locals->PendingIrp->IoResponseStatus.Status;
+	if (IoStatusBlock != NULL) {
+	    *IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
+	}
     }
-    if (IoStatusBlock != NULL) {
-	*IoStatusBlock = Locals->PendingIrp->IoResponseStatus;
+    if (Status == STATUS_ASYNC_CANCELED && IoStatusBlock != NULL) {
+	*IoStatusBlock = (IO_STATUS_BLOCK){ .Status = STATUS_CANCELLED };
     }
 
 out:

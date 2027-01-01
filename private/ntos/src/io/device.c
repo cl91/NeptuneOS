@@ -353,7 +353,7 @@ NTSTATUS IopOpenDevice(IN ASYNC_STATE State,
 	  &Locals->PendingIrp->IoCompletionEvent.Header, FALSE, NULL);
 
     /* This is the starting point when the function is resumed. Note if the driver
-     * crashed during handling of the IO packet, IopUnloadDriver will have manually
+     * crashed during handling of the IO packet, IoUnloadDriver will have manually
      * completed the IO request with an error. */
     assert(Locals->FileObject != NULL);
 
@@ -997,7 +997,9 @@ NTSTATUS IopShutdownDevice(IN ASYNC_STATE State,
 	Status = Locals->PendingIrp->IoResponseStatus.Status;
 	assert(NT_SUCCESS(Status));
     }
-    IopCleanupPendingIrp(Locals->PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
+    }
     ASYNC_END(State, Status);
 }
 

@@ -525,6 +525,8 @@ NTSTATUS IopMapIoBuffers(IN PPENDING_IRP PendingIrp)
 				    &MappedOutputBuffer, Flags, PinnedOutputBuffer),
 		   if (MappedInputBuffer) {
 		       IopUnmapUserBuffer(DriverObject, MappedInputBuffer);
+		       Irp->InputBuffer = InputBuffer;
+		       PendingIrp->InputBuffer = 0;
 		   });
 	assert(MappedOutputBuffer != 0);
 	DbgTrace("Mapped output buffer %p into driver %s at %p\n",
@@ -536,31 +538,76 @@ NTSTATUS IopMapIoBuffers(IN PPENDING_IRP PendingIrp)
     return STATUS_SUCCESS;
 }
 
-static VOID IopUnmapDriverIrpBuffers(IN PPENDING_IRP PendingIrp)
+/*
+ * Unmap the buffers associated with one level of a PENDING_IRP chain. The
+ * active lowest level uses the packet pointers directly, while every higher
+ * level's target address is saved in the next-lower-level PENDING_IRP. If
+ * RestoreRequestor is TRUE, restore the previous requestor's addresses into
+ * the IO packet.
+ */
+static VOID IopUnmapPendingIrpBuffers(IN PPENDING_IRP PendingIrp,
+				      IN BOOLEAN RestoreRequestor)
 {
     assert(PendingIrp != NULL);
     assert(PendingIrp->IoPacket != NULL);
-    /* We can only unmap the lowest-level PENDING_IRP because otherwise
-     * lower drivers will have their IO buffers unmapped before it has
-     * completed the IRP. */
-    assert(PendingIrp->ForwardedTo == NULL);
     PIO_REQUEST_PARAMETERS Irp = &PendingIrp->IoPacket->Request;
-    if (Irp->MajorFunction == IRP_MJ_ADD_DEVICE) {
+    if (Irp->MajorFunction == IRP_MJ_ADD_DEVICE ||
+	(!PendingIrp->InputBuffer && !PendingIrp->OutputBuffer)) {
 	return;
     }
-    PIO_DRIVER_OBJECT DriverObject = Irp->Device.Object->DriverObject;
+
+    PIO_DRIVER_OBJECT DriverObject = PendingIrp->TargetDriver;
+    assert(DriverObject != NULL);
+    MWORD InputBuffer;
+    MWORD OutputBuffer;
+    if (PendingIrp->ForwardedTo != NULL) {
+	PPENDING_IRP Lower = PendingIrp->ForwardedTo;
+	assert(!RestoreRequestor);
+	InputBuffer = Lower->InputBuffer;
+	OutputBuffer = Lower->OutputBuffer;
+    } else {
+	InputBuffer = Irp->InputBuffer;
+	OutputBuffer = Irp->OutputBuffer;
+    }
+
     if (PendingIrp->InputBuffer) {
-	assert(Irp->InputBuffer);
-	IopUnmapUserBuffer(DriverObject, Irp->InputBuffer);
-	Irp->InputBuffer = PendingIrp->InputBuffer;
+	assert(InputBuffer != 0);
+	IopUnmapUserBuffer(DriverObject, InputBuffer);
+	if (RestoreRequestor) {
+	    Irp->InputBuffer = PendingIrp->InputBuffer;
+	}
 	PendingIrp->InputBuffer = 0;
     }
     if (PendingIrp->OutputBuffer) {
-	assert(Irp->OutputBuffer);
-	IopUnmapUserBuffer(DriverObject, Irp->OutputBuffer);
-	Irp->OutputBuffer = PendingIrp->OutputBuffer;
+	assert(OutputBuffer != 0);
+	IopUnmapUserBuffer(DriverObject, OutputBuffer);
+	if (RestoreRequestor) {
+	    Irp->OutputBuffer = PendingIrp->OutputBuffer;
+	}
 	PendingIrp->OutputBuffer = 0;
     }
+}
+
+/*
+ * Unmap the buffers and release an IO_PACKET that was canceled after it had
+ * been sent to its target driver. Its PENDING_IRP has already been freed. This
+ * is where the lowest-level driver's buffers are unmapped after it replies.
+ */
+static VOID IopCleanupCanceledIoPacket(IN PIO_DRIVER_OBJECT DriverObject,
+				       IN PIO_PACKET IoPacket)
+{
+    assert(IoPacket != NULL);
+    assert(IoPacket->Type == IoPacketTypeRequest);
+    assert(IoPacket->Request.ServerPrivate.Canceled);
+    if (IoPacket->Request.MajorFunction != IRP_MJ_ADD_DEVICE) {
+	if (IoPacket->Request.InputBuffer) {
+	    IopUnmapUserBuffer(DriverObject, IoPacket->Request.InputBuffer);
+	}
+	if (IoPacket->Request.OutputBuffer != 0) {
+	    IopUnmapUserBuffer(DriverObject, IoPacket->Request.OutputBuffer);
+	}
+    }
+    IopFreeIoPacket(IoPacket);
 }
 
 VOID IopQueueIoPacketToDriver(IN PIO_DRIVER_OBJECT DriverObject,
@@ -596,6 +643,7 @@ static VOID IopQueueIoPacketEx(IN PPENDING_IRP PendingIrp,
 {
     assert(Thread == IOP_PAGING_IO_REQUESTOR || ObObjectIsType(Thread, OBJECT_TYPE_THREAD));
     /* Queue the IRP to the driver */
+    PendingIrp->TargetDriver = Driver;
     IopQueueIoPacketToDriver(Driver, PendingIrp->IoPacket);
     PIO_REQUEST_PARAMETERS Irp = &PendingIrp->IoPacket->Request;
     Irp->OriginalRequestor = SERVER_OBJECT_TO_CLIENT_HANDLE(Thread);
@@ -748,6 +796,36 @@ err:
 }
 
 /*
+ * Complete an IO_PACKET that is still queued to or pending on a driver object.
+ * If its original requestor is gone, unwind the forwarding chain instead of
+ * trying to notify the deleted original requestor.
+ */
+BOOLEAN IopCompletePendingIoPacket(IN PIO_DRIVER_OBJECT DriverObject,
+				   IN GLOBAL_HANDLE OriginalRequestor,
+				   IN PIO_PACKET IoPacket,
+				   IN IO_STATUS_BLOCK IoStatus)
+{
+    if (IoPacket->Request.ServerPrivate.Canceled) {
+	IopCleanupCanceledIoPacket(DriverObject, IoPacket);
+	return TRUE;
+    }
+    PPENDING_IRP PendingIrp = IopLocateIrpInOriginalRequestor(OriginalRequestor,
+							      IoPacket);
+    if (!PendingIrp) {
+	return FALSE;
+    }
+    assert(PendingIrp->IoPacket == IoPacket);
+    /* If an IO packet is in the driver's IO packet queue, the PENDING_IRP we need
+     * to complete is always the lowest-level PENDING_IRP, so locate that now. */
+    while (PendingIrp->ForwardedTo != NULL) {
+	PendingIrp = PendingIrp->ForwardedTo;
+	assert(PendingIrp->IoPacket == IoPacket);
+    }
+    IopCompletePendingIrp(PendingIrp, IoStatus, NULL, 0);
+    return TRUE;
+}
+
+/*
  * Complete the PENDING_IRP. If the original requestor is a DRIVER object,
  * the driver is replied to and the PENDING_IRP is cleaned up. If the original
  * requestor is a THREAD object, the response data are saved in the PENDING_IRP
@@ -760,7 +838,7 @@ VOID IopCompletePendingIrp(IN OUT PPENDING_IRP PendingIrp,
 			   IN ULONG ResponseDataSize)
 {
     /* Unmap the IO buffers mapped into the driver address space */
-    IopUnmapDriverIrpBuffers(PendingIrp);
+    IopUnmapPendingIrpBuffers(PendingIrp, TRUE);
     /* Find the THREAD or DRIVER object at this level */
     PIO_PACKET Irp = PendingIrp->IoPacket;
     POBJECT Requestor = PendingIrp->Requestor;
@@ -872,6 +950,9 @@ VOID IopCompletePendingIrp(IN OUT PPENDING_IRP PendingIrp,
 	    /* Otherwise, this is an intermediate requestor that set NotifyCompletion
 	     * to TRUE. Move the completed IRP to its pending IRP list so when it replies
 	     * we know that the identifier pair it supplied is valid. */
+	    assert(!IopLocateIrpInDriverPendingList(RequestorDriver,
+						    Irp->Request.OriginalRequestor,
+						    Irp->Request.Identifier));
 	    InsertTailList(&RequestorDriver->PendingIoPacketList, &Irp->IoPacketLink);
 	    /* Also restore the device object of the completed IRP to the previous
 	     * device object (before this IRP is forwarded to the DriverObject) */
@@ -903,17 +984,115 @@ VOID IopCompletePendingIrp(IN OUT PPENDING_IRP PendingIrp,
     }
 }
 
+/* Queue an asynchronous cancellation request to the current target driver. */
+static VOID IopQueueCancelIrpMsg(IN PIO_DRIVER_OBJECT DriverObject,
+				 IN PIO_PACKET Irp)
+{
+    if (DriverObject == NULL || DriverObject->DriverUnloading) {
+	return;
+    }
+
+    PIO_PACKET SrvMsg = NULL;
+    if (!NT_SUCCESS(IopAllocateIoPacket(IoPacketTypeServerMessage,
+					sizeof(IO_PACKET), &SrvMsg))) {
+	assert(FALSE);
+	return;
+    }
+    SrvMsg->ServerMsg.Type = IoSrvMsgCancelIrp;
+    SrvMsg->ServerMsg.CancelIrp.OriginalRequestor = Irp->Request.OriginalRequestor;
+    SrvMsg->ServerMsg.CancelIrp.Identifier = Irp->Request.Identifier;
+    IopQueueIoPacketToDriver(DriverObject, SrvMsg);
+}
+
 /*
  * This routine is called when the original requestor of the PENDING_IRP
  * has either requested to cancel the IRP or, in the case where the original
- * requestor has crashed, is forced to cancel all its pending IRPs. This
- * routine does NOT clean up the PENDING_IRP. The caller is required to
- * call IopCleanupPendingIrp after it is done with the IRP.
+ * requestor has crashed, is forced to cancel all its pending IRPs. Notify all
+ * drivers in the forwarding chain expect the lowest-level driver. For the
+ * lowest-level, remove the IO packet if it has not yet been sent to the driver,
+ * but queue a cancel message if it has. Free every forwarding level below the
+ * top-level PENDING_IRP. The caller remains responsible for cleaning up the
+ * top-level PENDING_IRP.
  */
 VOID IopCancelPendingIrp(IN PPENDING_IRP PendingIrp)
 {
-    /* TODO! */
-    assert(FALSE);
+    assert(PendingIrp != NULL);
+    assert(PendingIrp->IoPacket != NULL);
+    assert(PendingIrp->IoPacket->Type == IoPacketTypeRequest);
+    assert(PendingIrp->Link.Flink != NULL);
+    assert(PendingIrp->Link.Blink != NULL);
+
+    PPENDING_IRP Top = PendingIrp;
+    while (Top->ForwardedFrom != NULL) {
+	Top = Top->ForwardedFrom;
+    }
+    PIO_PACKET Irp = Top->IoPacket;
+    PPENDING_IRP Lowest = PendingIrp;
+    while (Lowest->ForwardedTo != NULL) {
+	Lowest = Lowest->ForwardedTo;
+    }
+
+    /* For every level of the forwarding chain except the lowest-level, queue
+     * a cancel message to the driver (these messages do not expect a reply).
+     * The lowest-level case is handled below. */
+    for (PPENDING_IRP Current = Top; Current->ForwardedTo != NULL;
+	 Current = Current->ForwardedTo) {
+	POBJECT Requestor = Current->ForwardedTo->Requestor;
+	assert(ObObjectIsType(Requestor, OBJECT_TYPE_DRIVER));
+	IopQueueCancelIrpMsg((PIO_DRIVER_OBJECT)Requestor, Irp);
+    }
+
+    /* Get the driver object corresponding to this level of PENDING_IRP.
+     * Note we cannot simply use the driver object of the device object
+     * of the IO_PACKET, because for ADD_DEVICE IRP the target driver is
+     * different (the device object in an ADD_DEVICE IRP is the PDO). */
+    PIO_DRIVER_OBJECT Driver = Lowest->TargetDriver;
+    assert(Driver != NULL);
+    BOOLEAN PacketInQueue = Driver != NULL &&
+	ListHasEntry(&Driver->IoPacketQueue, &Irp->IoPacketLink);
+    BOOLEAN PacketPending = Driver != NULL && !PacketInQueue &&
+	ListHasEntry(&Driver->PendingIoPacketList, &Irp->IoPacketLink);
+    assert(PacketInQueue || PacketPending);
+    if (PacketInQueue) {
+	/* The target driver has not seen this request. Detach the packet from
+	 * its send queue so it cannot be copied into the driver's incoming
+	 * buffer while we are unwinding the forwarding chain. */
+	RemoveEntryList(&Irp->IoPacketLink);
+	InitializeListHead(&Irp->IoPacketLink);
+    } else if (PacketPending) {
+	Irp->Request.ServerPrivate.Canceled = TRUE;
+	if (!Lowest->InputBuffer) {
+	    Irp->Request.InputBuffer = 0;
+	}
+	if (!Lowest->OutputBuffer) {
+	    Irp->Request.OutputBuffer = 0;
+	}
+	IopQueueCancelIrpMsg(Driver, Irp);
+    }
+
+    /* Unmap all inactive forwarding levels and free every PENDING_IRP below
+     * Top. If the packet is still pending at the target driver, keep the lowest
+     * level's buffers mapped until that driver replies and the IO packet is
+     * cleaned up. */
+    PPENDING_IRP Current = Top;
+    while (Current != NULL) {
+	PPENDING_IRP Next = Current->ForwardedTo;
+	if (Current != Lowest || !PacketPending) {
+	    IopUnmapPendingIrpBuffers(Current, FALSE);
+	}
+	if (Current != Top) {
+	    RemoveEntryList(&Current->Link);
+	    InitializeListHead(&Current->Link);
+	    IopFreePendingIrp(Current);
+	}
+	Current = Next;
+    }
+    Top->ForwardedTo = NULL;
+
+    if (!PacketPending) {
+	IopFreeIoPacket(Irp);
+    }
+    Top->IoPacket = NULL;
 }
 
 static NTSTATUS IopHandleIoCompleteClientMessage(IN PIO_PACKET Response,
@@ -936,6 +1115,10 @@ static NTSTATUS IopHandleIoCompleteClientMessage(IN PIO_PACKET Response,
      * driver's pending IO packet list. */
     RemoveEntryList(&CompletedIrp->IoPacketLink);
     InitializeListHead(&CompletedIrp->IoPacketLink);
+    if (CompletedIrp->Request.ServerPrivate.Canceled) {
+	IopCleanupCanceledIoPacket(DriverObject, CompletedIrp);
+	return STATUS_SUCCESS;
+    }
     PPENDING_IRP PendingIrp = IopLocateIrpInOriginalRequestor(OriginalRequestor,
 							      CompletedIrp);
     /* If the IRP identifier is valid, PendingIrp should never be NULL.
@@ -948,6 +1131,14 @@ static NTSTATUS IopHandleIoCompleteClientMessage(IN PIO_PACKET Response,
     /* Since the PENDING_IRP corresponds to the original requestor, it must be
      * top-most (ie. not forwarded from a higher-level driver). */
     assert(PendingIrp->ForwardedFrom == NULL);
+
+    /* Since the PendingIrp we have now corresponds to the original requestor, we need to
+     * locate the actual PENDING_IRP being completed, which is always the lowest-level one. */
+    while (PendingIrp->ForwardedTo != NULL) {
+	PendingIrp = PendingIrp->ForwardedTo;
+	assert(PendingIrp->IoPacket == CompletedIrp);
+    }
+
     /* AddDevice requests are special so we perform further sanity checks. */
     if (CompletedIrp->Request.MajorFunction == IRP_MJ_ADD_DEVICE) {
 	/* AddDevice requests cannot be forwarded so there should only
@@ -972,13 +1163,6 @@ static NTSTATUS IopHandleIoCompleteClientMessage(IN PIO_PACKET Response,
 	DbgTrace("Completed IRP device obj driver obj is %s, driverobj is %s\n",
 		 CompletedIrp->Request.Device.Object->DriverObject->DriverImagePath,
 		 DriverObject->DriverImagePath);
-    }
-
-    /* Since the PendingIrp we have now corresponds to the original requestor, we need to
-     * locate the actual PENDING_IRP being completed, which is always the lowest-level one. */
-    while (PendingIrp->ForwardedTo != NULL) {
-	PendingIrp = PendingIrp->ForwardedTo;
-	assert(PendingIrp->IoPacket == CompletedIrp);
     }
 
     IopCompletePendingIrp(PendingIrp, Response->ClientMsg.IoCompleted.IoStatus,
@@ -1009,6 +1193,12 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
 	IopDumpDriverPendingIoPacketList(SourceDriver, OriginalRequestor, IrpIdentifier);
 	assert(FALSE);
 	return STATUS_INVALID_PARAMETER;
+    }
+    if (Irp->Request.ServerPrivate.Canceled) {
+	RemoveEntryList(&Irp->IoPacketLink);
+	InitializeListHead(&Irp->IoPacketLink);
+	IopCleanupCanceledIoPacket(SourceDriver, Irp);
+	return STATUS_SUCCESS;
     }
     /* AddDevice requests cannot be forwarded */
     if (Irp->Request.MajorFunction == IRP_MJ_ADD_DEVICE) {
@@ -1050,6 +1240,7 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
     }
     RemoveEntryList(&Irp->IoPacketLink);
     InitializeListHead(&Irp->IoPacketLink);
+
     Irp->Request.AssociatedIrpCount += Msg->ClientMsg.ForwardIrp.AssociatedIrpCount;
 
     if (Irp->Request.File.Object && Irp->Request.File.Object->Fcb) {
@@ -1068,12 +1259,14 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
      * PENDING_IRP */
     PIO_DEVICE_OBJECT PreviousDeviceObject = Irp->Request.Device.Object;
     assert(PreviousDeviceObject != NULL);
+    BOOLEAN NotifyCompletion = Msg->ClientMsg.ForwardIrp.NotifyCompletion;
     NTSTATUS Status;
-    if (Msg->ClientMsg.ForwardIrp.NotifyCompletion) {
+    if (NotifyCompletion) {
 	PPENDING_IRP NewPendingIrp = NULL;
 	IF_ERR_GOTO(fail, Status,
 		    IopAllocatePendingIrp(Irp, SourceDriver, &NewPendingIrp));
 	NewPendingIrp->PreviousDeviceObject = PreviousDeviceObject;
+	NewPendingIrp->TargetDriver = PreviousDeviceObject->DriverObject;
 	NewPendingIrp->ForwardedFrom = PendingIrp;
 	PendingIrp->ForwardedTo = NewPendingIrp;
 	InsertTailList(&SourceDriver->ForwardedIrpList, &NewPendingIrp->Link);
@@ -1083,8 +1276,8 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
 		 PendingIrp->PreviousDeviceObject->DriverObject->DriverImagePath);
     } else {
 	/* Otherwise, we need to unmap the IO buffers that were mapped
-	 * into the source driver */
-	IopUnmapDriverIrpBuffers(PendingIrp);
+	 * into the source driver. */
+	IopUnmapPendingIrpBuffers(PendingIrp, TRUE);
     }
 
     /* For IRP_MJ_READ and IRP_MJ_WRITE, if the driver specified new offset and
@@ -1121,7 +1314,7 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
 	/* Restore the original device object in the IRP if error */
 	Irp->Request.Device.Object = PreviousDeviceObject;
 	/* Also undo the completion notification path above */
-	if (Msg->ClientMsg.ForwardIrp.NotifyCompletion) {
+	if (NotifyCompletion) {
 	    assert(PendingIrp->ForwardedFrom != NULL);
 	    PendingIrp = PendingIrp->ForwardedFrom;
 	    RemoveEntryList(&PendingIrp->ForwardedTo->Link);
@@ -1133,6 +1326,7 @@ static NTSTATUS IopHandleForwardIrpClientMessage(IN PIO_PACKET Msg,
 
     /* Move the original IO_PACKET from SourceDriver to ForwardedTo and wake the
      * target driver up */
+    PendingIrp->TargetDriver = ForwardedTo->DriverObject;
     IopQueueIoPacketToDriver(ForwardedTo->DriverObject, Irp);
     return STATUS_SUCCESS;
 
@@ -1282,6 +1476,7 @@ static NTSTATUS IopHandleIoRequestMessage(IN PIO_PACKET Src,
     RET_ERR_EX(IopAllocatePendingIrp(IoPacket, DriverObject, &PendingIrp),
 	       IopFreeIoPacket(IoPacket));
     assert(PendingIrp != NULL);
+    PendingIrp->TargetDriver = DeviceObject->DriverObject;
 
     /* If the device object is being removed, complete the IRP with error. */
     if (DeviceObject->Removed) {
@@ -1581,6 +1776,12 @@ static VOID IopSubmitIoPacketsToDriver(IN PIO_DRIVER_OBJECT DriverObject)
     PIO_PACKET Dest = (PVOID)(DriverObject->IncomingIoPacketsServerAddr + MASK_PTR(Head));
     LoopOverList(Src, &DriverObject->IoPacketQueue, IO_PACKET, IoPacketLink) {
 	assert(Src->Size >= sizeof(IO_PACKET));
+	if (Src->Type == IoPacketTypeRequest) {
+	    /* We cannot insert an IRP with the same identifier pair. */
+	    assert(!IopLocateIrpInDriverPendingList(DriverObject,
+						    Src->Request.OriginalRequestor,
+						    Src->Request.Identifier));
+	}
 	ULONG DestIoPacketSize = ALIGN_UP(Src->Size, MWORD);
 	assert(Src->Type != IoPacketTypeClientMessage);
 	if (Src->Type == IoPacketTypeRequest) {

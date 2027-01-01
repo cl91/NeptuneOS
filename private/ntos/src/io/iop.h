@@ -153,6 +153,12 @@ typedef struct _PENDING_IRP {
     struct _PENDING_IRP *ForwardedTo; /* Points to the driver object that this IRP
 				       * has been forwarded to. */
     struct _PENDING_IRP *ForwardedFrom; /* Back pointer for ForwardedTo. */
+    PIO_DRIVER_OBJECT TargetDriver; /* The driver object that is handling this level of
+				     * PENDING_IRP. For the lowest-level PENDING_IRP, this
+				     * driver object's queue or pending list contains the
+				     * IO_PACKET above. Note we do not need to reference
+				     * the driver object here, because the PENDING_IRP is
+				     * always cleaned up before its target driver is deleted. */
     MWORD InputBuffer; /* Pointer in the address space of the THREAD or DRIVER at this level */
     MWORD OutputBuffer;	/* Pointer in the address space of the THREAD or DRIVER at this level */
     BOOLEAN InterceptorCalled;	/* The IRP interception/completion callback can use this
@@ -463,6 +469,10 @@ NTSTATUS IopCallDriverEx(IN PTHREAD Thread,
 			 IN OPTIONAL PIO_DRIVER_OBJECT DriverObject,
 			 OUT PPENDING_IRP *pPendingIrp);
 VOID IopCleanupPendingIrp(IN PPENDING_IRP PendingIrp);
+BOOLEAN IopCompletePendingIoPacket(IN PIO_DRIVER_OBJECT DriverObject,
+				   IN GLOBAL_HANDLE OriginalRequestor,
+				   IN PIO_PACKET IoPacket,
+				   IN IO_STATUS_BLOCK IoStatus);
 VOID IopCompletePendingIrp(IN OUT PPENDING_IRP PendingIrp,
 			   IN IO_STATUS_BLOCK IoStatus,
 			   IN PVOID ResponseData,

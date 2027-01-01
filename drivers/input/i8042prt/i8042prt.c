@@ -421,6 +421,9 @@ static NTAPI VOID i8042CancelReadIrp(IN PDEVICE_OBJECT DeviceObject,
 
     assert(IrpIsInPendingReadQueue(Irp, DeviceExtension));
 
+    RemoveEntryList(&Irp->Tail.ListEntry);
+    Irp->CancelRoutine = NULL;
+
     Irp->IoStatus.Status = STATUS_CANCELLED;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);

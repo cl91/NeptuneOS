@@ -1580,6 +1580,10 @@ static NTSTATUS IopDeviceNodeStartDevice(IN ASYNC_STATE AsyncState,
     } else {
 	Status = Locals->PendingIrp->IoResponseStatus.Status;
     }
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
+    }
+    Locals->PendingIrp = NULL;
 
 end:
     if (!NT_SUCCESS(Status)) {
@@ -2333,7 +2337,9 @@ static NTSTATUS IopDeviceNodeSetPower(IN ASYNC_STATE State,
 	Status = Locals->PendingIrp->IoResponseStatus.Status;
 	assert(NT_SUCCESS(Status));
     }
-    IopCleanupPendingIrp(Locals->PendingIrp);
+    if (Locals->PendingIrp) {
+	IopCleanupPendingIrp(Locals->PendingIrp);
+    }
     Locals->PendingIrp = NULL;
 done:
     ASYNC_END(State, Status);

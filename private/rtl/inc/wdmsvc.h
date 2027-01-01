@@ -337,6 +337,8 @@ typedef struct POINTER_ALIGNMENT _IO_REQUEST_PARAMETERS {
 	IO_PINNED_BUFFER PinnedInputBuffer;
 	IO_PINNED_BUFFER PinnedOutputBuffer;
 	BOOLEAN MasterCompleted;
+	BOOLEAN Canceled; /* TRUE if the IRP was canceled while its packet is
+			   * pending on the target driver. */
     } ServerPrivate;   /* These fields are only used by the server. The
 			* client side routines should not access them. */
     union {
@@ -479,6 +481,7 @@ typedef enum _IO_SERVER_MESSAGE_TYPE {
     IoSrvMsgIoCompleted,
     IoSrvMsgLoadDriver,
     IoSrvMsgCacheFlushed,
+    IoSrvMsgCancelIrp,
     IoSrvMsgCloseFile,
     IoSrvMsgCloseDevice,
     IoSrvMsgForceDismount,
@@ -517,6 +520,10 @@ typedef struct _IO_PACKET_SERVER_MESSAGE {
 	    ULONG EndWidth;
 	    ULONG EndHeight;
 	} FrameBufferDamaged;
+	struct {
+	    GLOBAL_HANDLE OriginalRequestor;
+	    HANDLE Identifier;
+	} CancelIrp;
     };
 } IO_PACKET_SERVER_MESSAGE, *PIO_PACKET_SERVER_MESSAGE;
 
@@ -952,6 +959,11 @@ static inline VOID IoDbgDumpIoPacket(IN PIO_PACKET IoPacket,
 		     IoPacket->ServerMsg.FrameBufferDamaged.StartHeight,
 		     IoPacket->ServerMsg.FrameBufferDamaged.EndWidth,
 		     IoPacket->ServerMsg.FrameBufferDamaged.EndHeight);
+	    break;
+	case IoSrvMsgCancelIrp:
+	    DbgPrint("    SERVER-MSG CANCEL-IRP OriginalRequestor %p Identifier %p\n",
+		     (PVOID)IoPacket->ServerMsg.CancelIrp.OriginalRequestor,
+		     IoPacket->ServerMsg.CancelIrp.Identifier);
 	    break;
 	default:
 	    DbgPrint("    INVALID SERVER MESSAGE TYPE %d\n", IoPacket->ServerMsg.Type);

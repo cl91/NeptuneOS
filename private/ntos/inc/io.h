@@ -55,9 +55,8 @@ typedef struct _IO_DRIVER_OBJECT {
 				     * process's incoming IO packet buffer and are waiting
 				     * for response from the driver process. Note that the
 				     * driver may choose to save this IO packet to its
-				     * internal buffer and withhold the response until much
-				     * later (say, after several calls to IopRequestIrp).
-				     * Therefore this list does NOT in general correspond
+				     * internal queues and withhold the response until much
+				     * later. Therefore this list does NOT generally correspond
 				     * to the IO packets in the driver's incoming/outgoing
 				     * IO packet buffer. */
     LIST_ENTRY ForwardedIrpList; /* List of IRPs that the driver has forwarded via IoCallDriver.

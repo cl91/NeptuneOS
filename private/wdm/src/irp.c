@@ -2255,6 +2255,70 @@ static VOID IopHandleFrameBufferDamagedServerMessage(PIO_PACKET SrvMsg)
 			       SrvMsg->ServerMsg.FrameBufferDamaged.EndHeight);
 }
 
+static VOID IopCancelPendingIrp(IN PIRP Irp)
+{
+    assert(Irp != NULL);
+    assert(!Irp->Completed);
+    Irp->Cancel = TRUE;
+    /* This IRP is waiting for the server, not on its way to the server.
+     * Clear the original requestor so completing it does not generate an
+     * IoCompleted client message. */
+    Irp->Private.OriginalRequestor = 0;
+
+    PDRIVER_CANCEL CancelRoutine = Irp->CancelRoutine;
+    if (CancelRoutine != NULL) {
+	Irp->CancelRoutine = NULL;
+	PDEVICE_OBJECT DeviceObject = IoGetCurrentIrpStackLocation(Irp)->DeviceObject;
+	assert(DeviceObject != NULL);
+	CancelRoutine(DeviceObject, Irp);
+    } else {
+	Irp->IoStatus.Status = STATUS_CANCELLED;
+	Irp->IoStatus.Information = 0;
+	IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    }
+}
+
+static VOID IopHandleCancelIrpServerMessage(PIO_PACKET SrvMsg)
+{
+    assert(SrvMsg != NULL);
+    assert(SrvMsg->Type == IoPacketTypeServerMessage);
+    assert(SrvMsg->ServerMsg.Type == IoSrvMsgCancelIrp);
+    GLOBAL_HANDLE OriginalRequestor = SrvMsg->ServerMsg.CancelIrp.OriginalRequestor;
+    HANDLE Identifier = SrvMsg->ServerMsg.CancelIrp.Identifier;
+    LoopOverList(Irp, &IopIrpQueue, IRP, Private.Link) {
+	if (Irp->Private.OriginalRequestor == OriginalRequestor &&
+	    Irp->Private.Identifier == Identifier) {
+	    DbgTrace("Canceling local IRP %p (%p:%p)\n", Irp,
+		     (PVOID)OriginalRequestor, Identifier);
+	    /* The IRP has been sent to this driver, but its dispatch routine
+	     * has not been called yet. Complete it here without invoking a
+	     * driver cancel routine. */
+	    RemoveEntryList(&Irp->Private.Link);
+	    InitializeListHead(&Irp->Private.Link);
+	    Irp->Cancel = TRUE;
+	    Irp->IoStatus.Status = STATUS_CANCELLED;
+	    Irp->IoStatus.Information = 0;
+	    IopCompleteIrp(Irp);
+	    return;
+	}
+    }
+
+    LoopOverList(Irp, &IopPendingIrpList, IRP, Private.Link) {
+	if (Irp->Private.OriginalRequestor == OriginalRequestor &&
+	    Irp->Private.Identifier == Identifier) {
+	    DbgTrace("Canceling pending local IRP %p (%p:%p)\n", Irp,
+		     (PVOID)OriginalRequestor, Identifier);
+	    RemoveEntryList(&Irp->Private.Link);
+	    InitializeListHead(&Irp->Private.Link);
+	    IopCancelPendingIrp(Irp);
+	    return;
+	}
+    }
+
+    DbgTrace("Ignoring cancellation for executing or completed IRP (%p:%p)\n",
+	     (PVOID)OriginalRequestor, Identifier);
+}
+
 static VOID IopDispatchFcnExecEnvFinalizer(PIOP_EXEC_ENV Env, NTSTATUS Status)
 {
     assert(Status != STATUS_ASYNC_PENDING);
@@ -2510,6 +2574,8 @@ VOID IopProcessIoPackets(VOID)
 		IopHandleForceDismountServerMessage(SrvMsg);
 	    } else if (SrvMsg->ServerMsg.Type == IoSrvMsgFrameBufferDamaged) {
 		IopHandleFrameBufferDamagedServerMessage(SrvMsg);
+	    } else if (SrvMsg->ServerMsg.Type == IoSrvMsgCancelIrp) {
+		IopHandleCancelIrpServerMessage(SrvMsg);
 	    } else {
 		DbgPrint("Invalid server message type %d\n", SrvMsg->ServerMsg.Type);
 		assert(FALSE);

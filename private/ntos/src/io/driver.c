@@ -192,7 +192,7 @@ VOID IopDriverObjectDeleteProc(IN POBJECT Self)
     }
 
     /* Delete all IO packets in PendingIoPacketList and IoPacketQueue. Since all queued
-     * IO requests have been taken care of in IopUnloadDriver, the only IO packets remaining
+     * IO requests have been taken care of in IoUnloadDriver, the only IO packets remaining
      * are message packets. */
     LoopOverList(Irp, &Driver->PendingIoPacketList, IO_PACKET, IoPacketLink) {
 	assert(Irp->Type != IoPacketTypeRequest);
@@ -659,6 +659,21 @@ NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
     }
     assert(IsListEmpty(&DriverObject->FrameBufferList));
 
+    /* Cancel all pending IRPs that this driver has requested. The forwarding
+     * chain remains alive until the lower-level drivers complete their I/O.
+     * This allows the driver object to be deleted without waiting for an
+     * uncooperative or unresponsive lower-level driver. */
+    while (!IsListEmpty(&DriverObject->ForwardedIrpList)) {
+	PPENDING_IRP PendingIrp = CONTAINING_RECORD(DriverObject->ForwardedIrpList.Flink,
+						    PENDING_IRP, Link);
+	assert(PendingIrp->Requestor == DriverObject);
+	BOOLEAN TopLevel = PendingIrp->ForwardedFrom == NULL;
+	IopCancelPendingIrp(PendingIrp);
+	if (TopLevel) {
+	    IopCleanupPendingIrp(PendingIrp);
+	}
+    }
+
     /* Move all IO packets in PendingIoPacketList back to the driver's IoPacketQueue. */
     LoopOverList(Irp, &DriverObject->PendingIoPacketList, IO_PACKET, IoPacketLink) {
 	RemoveEntryList(&Irp->IoPacketLink);
@@ -672,22 +687,14 @@ NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
 	}
 	RemoveEntryList(&Irp->IoPacketLink);
 	InitializeListHead(&Irp->IoPacketLink);
-	PPENDING_IRP PendingIrp = IopLocateIrpInOriginalRequestor(Irp->Request.OriginalRequestor,
-								  Irp);
-	if (!PendingIrp) {
+	IO_STATUS_BLOCK IoStatus = { .Status = STATUS_DRIVER_PROCESS_TERMINATED };
+	if (!IopCompletePendingIoPacket(DriverObject, Irp->Request.OriginalRequestor,
+					Irp, IoStatus)) {
 	    /* If the PENDING_IRP is invalid, we must have a bug somewhere, so assert
 	     * in debug build and try to continue in release build. */
 	    assert(FALSE);
 	    IopFreePool(Irp);
-	    continue;
 	}
-	/* If an IO packet is in the driver's IO packet queue, the PENDING_IRP we need to
-	 * complete is always the lowest-level PENDING_IRP, so locate that now. */
-	while (PendingIrp->ForwardedTo != NULL) {
-	    PendingIrp = PendingIrp->ForwardedTo;
-	}
-	IO_STATUS_BLOCK IoStatus = { .Status = STATUS_DRIVER_PROCESS_TERMINATED };
-	IopCompletePendingIrp(PendingIrp, IoStatus, NULL, 0);
     }
 
     /* In the case of a driver forwarding an IRP to another driver, since we do not allow
@@ -697,12 +704,6 @@ NTSTATUS IoUnloadDriver(IN ASYNC_STATE State,
      * queue will no longer contain any IO requests (only server messages will remain). */
     LoopOverList(Irp, &DriverObject->IoPacketQueue, IO_PACKET, IoPacketLink) {
 	assert(Irp->Type != IoPacketTypeRequest);
-    }
-
-    /* Cancel and clean up all pending IRPs that this driver has requested. */
-    LoopOverList(PendingIrp, &DriverObject->ForwardedIrpList, PENDING_IRP, Link) {
-	IopCancelPendingIrp(PendingIrp);
-	IopCleanupPendingIrp(PendingIrp);
     }
 
     /* Forcibly remove all device objects that this driver has created. */
