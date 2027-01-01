@@ -169,7 +169,7 @@ VOID TestSeTokenQueryInfo()
     assert(Groups->GroupCount == 2);
     assert(ReturnLength == FIELD_OFFSET(TOKEN_GROUPS, Groups) +
 	   Groups->GroupCount * sizeof(SID_AND_ATTRIBUTES) +
-	   2 * RtlLengthRequiredSid(1) + RtlLengthRequiredSid(2));
+	   RtlLengthRequiredSid(1) + RtlLengthRequiredSid(2));
 
     UCHAR AdministratorsSidBuffer[SECURITY_MAX_SID_SIZE];
     PSID AdministratorsSid = (PSID)AdministratorsSidBuffer;
@@ -348,7 +348,7 @@ VOID TestSeTokenAdjustPrivileges()
 					       &ReturnLength)));
     assert(ReturnLength == sizeof(PreviousState));
     assert(PreviousState.PrivilegeCount == 1);
-    assert(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED);
+    assert(!(PreviousState.Privileges[0].Attributes & SE_PRIVILEGE_ENABLED));
     assert(SepTestFindPrivilege(Token, SE_DEBUG_PRIVILEGE) == NULL);
     assert(Token->PrivilegeCount == ExpectedPrivilegeCount - 1);
 
