@@ -18,7 +18,6 @@ VOID MiInitializeVSpace(IN PVIRT_ADDR_SPACE Self,
     Self->RootPagingStructure = RootPagingStructure;
     Self->ASIDPool = 0;
     AvlInitializeTree(&Self->VadTree);
-    InitializeListHead(&Self->ViewerList);
 }
 
 NTSTATUS MmCreateVSpace(IN PVIRT_ADDR_SPACE Self)
@@ -61,11 +60,6 @@ VOID MmDestroyVSpace(IN PVIRT_ADDR_SPACE Self)
     assert(!Self->RootPagingStructure->SubStructureTree.BalancedRoot);
     MiDeletePage(Self->RootPagingStructure);
     Self->RootPagingStructure = NULL;
-    /* Delete all VADs (in foreign VSpaces) mirroring (parts of) this VSpace. */
-    LoopOverList(Vad, &Self->ViewerList, MMVAD, MirroredMemory.ViewerLink) {
-	assert(Vad->Flags.MirroredMemory);
-	MmDeleteVad(Vad);
-    }
     Self->VSpaceCap = 0;
     /* ASID is automatically disassociated when the VSpace cap was deleted
      * (by MiDeletePage). */
@@ -258,25 +252,16 @@ NTSTATUS MmReserveVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 #ifdef CONFIG_DEBUG_BUILD
     assert(VSpace != NULL);
     assert(WindowSize != 0);
-    /* At least one flag must be set. */
-    assert(Flags);
     /* Thw following "reserve type" flags are mutually exclusive. */
     MWORD TypeFlags = MEM_RESERVE_IMAGE_MAP | MEM_RESERVE_FILE_MAP | MEM_RESERVE_CACHE_MAP
-	| MEM_RESERVE_PHYSICAL_MAPPING | MEM_RESERVE_BITMAP_MANAGED
-	| MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_MIRRORED_MEMORY;
+	| MEM_RESERVE_PHYSICAL_MAPPING | MEM_RESERVE_BITMAP_MANAGED;
     assert(IsPow2OrZero(Flags & TypeFlags));
-    /* Unless NO_ACCESS or NO_INSERT is set, at least one of the "reserve type"
-     * flags above must be set. */
-    assert((Flags & (MEM_RESERVE_NO_ACCESS | MEM_RESERVE_NO_INSERT))
-	   || (Flags & TypeFlags));
     /* NO_ACCESS and READ_ONLY are mutually exclusive. */
     assert(IsPow2OrZero(Flags & (MEM_RESERVE_NO_ACCESS | MEM_RESERVE_READ_ONLY)));
-    /* COMMIT_ON_DEMAND can only be set for OWNED_MEMORY */
-    assert(!(Flags & MEM_COMMIT_ON_DEMAND) || (Flags & MEM_RESERVE_OWNED_MEMORY));
 #endif
 
     if (Flags & (MEM_RESERVE_BITMAP_MANAGED | MEM_RESERVE_IMAGE_MAP
-		 | MEM_RESERVE_PHYSICAL_MAPPING)) {
+		 | MEM_RESERVE_PHYSICAL_MAPPING | MEM_RESERVE_PAGE_ALIGNED)) {
 	LowZeroBits = max(LowZeroBits, PAGE_LOG2SIZE);
     } else {
 	LowZeroBits = max(LowZeroBits, MM_MINIMUM_LOW_ZERO_BITS);
@@ -491,8 +476,6 @@ insert:
     VadFlags.PhysicalMapping = !!(Flags & MEM_RESERVE_PHYSICAL_MAPPING);
     VadFlags.BitmapManaged = !!(Flags & MEM_RESERVE_BITMAP_MANAGED);
     VadFlags.LargePages = !!(Flags & MEM_RESERVE_LARGE_PAGES) && TryLargePages;
-    VadFlags.OwnedMemory = !!(Flags & MEM_RESERVE_OWNED_MEMORY);
-    VadFlags.MirroredMemory = !!(Flags & MEM_RESERVE_MIRRORED_MEMORY);
     VadFlags.CommitOnDemand = !!(Flags & MEM_COMMIT_ON_DEMAND);
     MiInitializeVadNode(Vad, VSpace, VirtAddr, WindowSize, VadFlags);
     if (VadFlags.CommitOnDemand) {
@@ -507,8 +490,10 @@ insert:
 	return STATUS_SUCCESS;
     }
 
-    Vad->CommitmentStatus.Bitmap = Bitmap;
-    Vad->CommitmentStatus.LowZeroBits = LowZeroBits;
+    if (VadFlags.BitmapManaged) {
+	Vad->CommitmentStatus.Bitmap = Bitmap;
+	Vad->CommitmentStatus.LowZeroBits = LowZeroBits;
+    }
     AvlTreeInsertNode(&VSpace->VadTree, &Parent->AvlNode, &Vad->AvlNode);
 
     MmDbg("Successfully reserved [%p, %p) for vspacecap 0x%zx\n",
@@ -613,41 +598,6 @@ static VOID MiUnmarkCommittedSubregion(IN PMMVAD Vad, IN MWORD Addr)
 }
 
 /*
- * Add the mirrored memory VAD to the master vspace's viewer list. The mirrored
- * memory will map a memory window of the master vspace to the viewer vspace.
- * The start address of the master vspace memory window is given by StartAddr.
- * The window size of the Viewer VAD's window size.
- */
-VOID MmRegisterMirroredMemory(IN PMMVAD Viewer,
-			      IN PVIRT_ADDR_SPACE Master,
-			      IN MWORD StartAddr,
-			      IN MEMORY_CACHING_TYPE CacheType)
-{
-    assert(Viewer != NULL);
-    assert(Master != NULL);
-    assert(Viewer->Flags.MirroredMemory);
-    Viewer->MirroredMemory.Master = Master;
-    Viewer->MirroredMemory.StartAddr = StartAddr;
-    Viewer->MirroredMemory.CacheType = CacheType;
-    InsertTailList(&Master->ViewerList, &Viewer->MirroredMemory.ViewerLink);
-}
-
-/*
- * Register the viewer VAD to map the master VAD. The master VAD must have
- * the same window size as the viewer VAD.
- */
-VOID MmRegisterMirroredVad(IN PMMVAD Viewer,
-			   IN PMMVAD MasterVad,
-			   IN MEMORY_CACHING_TYPE CacheType)
-{
-    assert(Viewer != NULL);
-    assert(MasterVad != NULL);
-    assert(Viewer->WindowSize == MasterVad->WindowSize);
-    assert(MasterVad->VSpace != NULL);
-    MmRegisterMirroredMemory(Viewer, MasterVad->VSpace, MasterVad->AvlNode.Key, CacheType);
-}
-
-/*
  * This routine is called by MmHandleThreadVmFault and MmCommitVirtualMemory to map the
  * view range of the data file section. Prior to calling this routine, the relevant file
  * range of the data file must be paged into memory (via CcPinData or CcPinDataEx). For
@@ -687,9 +637,9 @@ static NTSTATUS MiMapFileVad(IN PMMVAD Vad,
 	assert(BufferLength);
 	assert(IS_PAGE_ALIGNED(BufferLength) ||
 	       BufferLength == (Fcb->FileSize - FileOffset - MappedSize));
-	RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace, (MWORD)Buffer, Vad->VSpace,
-				    StartAddr + MappedSize, PAGE_ALIGN_UP(BufferLength),
-				    Rights, MM_ATTRIBUTES_DEFAULT, TRUE));
+	RET_ERR(MmMapExecutivePages((MWORD)Buffer, Vad->VSpace, StartAddr + MappedSize,
+				    PAGE_ALIGN_UP(BufferLength), Rights,
+				    MM_ATTRIBUTES_DEFAULT, TRUE));
 	MappedSize += PAGE_ALIGN_UP(BufferLength);
     }
     return STATUS_SUCCESS;
@@ -705,7 +655,7 @@ static VOID MiPageFilePinDataCallback(IN PIO_FILE_CONTROL_BLOCK Fcb,
     *pStatus = Status;
 }
 
-FORCEINLINE PAGING_ATTRIBUTES MiGetPagingAttributesFromCacheType(MEMORY_CACHING_TYPE CacheType)
+FORCEINLINE PAGING_ATTRIBUTES MiPagingAttributesFromCacheType(MEMORY_CACHING_TYPE CacheType)
 {
     PAGING_ATTRIBUTES Attributes = MM_ATTRIBUTES_DEFAULT;
     if (CacheType == MmNonCached) {
@@ -720,14 +670,19 @@ FORCEINLINE PAGING_ATTRIBUTES MiGetPagingAttributesFromCacheType(MEMORY_CACHING_
 
 /*
  * Commit the virtual memory window [StartAddr, StartAddr + WindowSize). The
- * address window must have been already reserved and have not been committed
- * previously (ie. none of the memory pages within the address window is mapped).
+ * address window must have been already reserved.
  *
  * If unaligned, address window is expanded to align at page boundary.
+ *
+ * If IgnoreExisting is TRUE, for an already committed memory page within the
+ * specified address window, this routine does not change its mapping, nor
+ * does it report an error. Otherwise, STATUS_ALREADY_COMMITTED is returned
+ * and pages committed earlier during the same call are uncommitted.
  */
 NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 				 IN MWORD StartAddr,
-				 IN MWORD WindowSize)
+				 IN MWORD WindowSize,
+				 IN BOOLEAN IgnoreExisting)
 {
     assert(VSpace != NULL);
     assert(WindowSize > 0);
@@ -746,15 +701,6 @@ NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
     if (Vad->Flags.NoAccess) {
 	MmDbg("Error: Committing a NoAccess Vad.\n");
 	MmDbgDumpVSpace(VSpace);
-	return STATUS_INVALID_PARAMETER;
-    }
-
-    /* VADs marked as cache map are managed by the cache manager and you cannot
-     * call MmCommitVirtualMemory on it. */
-    if (Vad->Flags.CacheMap) {
-	MmDbg("Error: Cache map is managed by the cache manager.\n");
-	MmDbgDumpVSpace(VSpace);
-	assert(FALSE);
 	return STATUS_INVALID_PARAMETER;
     }
 
@@ -814,22 +760,9 @@ NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 
     PAGING_RIGHTS Rights = (Vad->Flags.ReadOnly) ? MM_RIGHTS_RO : MM_RIGHTS_RW;
 
-    if (Vad->Flags.MirroredMemory) {
-	assert(Vad->MirroredMemory.Master != NULL);
-	assert(IS_PAGE_ALIGNED(Vad->MirroredMemory.StartAddr));
-	PAGING_ATTRIBUTES Attrs =
-	    MiGetPagingAttributesFromCacheType(Vad->MirroredMemory.CacheType);
-	RET_ERR(MmMapMirroredMemory(Vad->MirroredMemory.Master, Vad->MirroredMemory.StartAddr,
-				    Vad->VSpace, StartAddr, WindowSize, Rights, Attrs, FALSE));
-    } else if (Vad->Flags.OwnedMemory) {
-	RET_ERR(MmCommitOwnedMemoryEx(Vad->VSpace, StartAddr, WindowSize, Rights,
-				      MM_ATTRIBUTES_DEFAULT, Vad->Flags.LargePages, NULL, 0));
-    } else {
-	/* Should never reach this */
-	MmDbgDumpVSpace(VSpace);
-	assert(FALSE);
-	return STATUS_NTOS_BUG;
-    }
+    RET_ERR(MiCommitPrivatePages(Vad->VSpace, StartAddr, WindowSize, Rights,
+				 MM_ATTRIBUTES_DEFAULT, Vad->Flags.LargePages, NULL, 0,
+				 IgnoreExisting));
 
     return STATUS_SUCCESS;
 }
@@ -1020,31 +953,6 @@ static NTSTATUS MiEnsureWindowMapped(IN PVIRT_ADDR_SPACE VSpace,
 }
 
 /*
- * Check if the specified address window [StartAddr, EndAddr) is committed
- * with read-write access. If not, try to commit the address window with
- * read-write access.
- */
-NTSTATUS MmTryCommitWindowRW(IN PVIRT_ADDR_SPACE VSpace,
-			     IN MWORD StartAddr,
-			     IN MWORD WindowSize)
-{
-    MWORD EndAddr = PAGE_ALIGN_UP(StartAddr + WindowSize);
-    StartAddr = PAGE_ALIGN(StartAddr);
-    assert(StartAddr < EndAddr);
-    MWORD CurrentAddr = StartAddr;
-    while (CurrentAddr < EndAddr) {
-	NTSTATUS Status = MmCommitVirtualMemoryEx(VSpace, CurrentAddr, PAGE_SIZE);
-	if (!NT_SUCCESS(Status) && (Status != STATUS_ALREADY_COMMITTED)) {
-	    return Status;
-	}
-	CurrentAddr += PAGE_SIZE;
-    }
-    /* We need to call MiEnsureWindowMapped because the memory committed
-     * above might be read-only. */
-    return MiEnsureWindowMapped(VSpace, &StartAddr, &WindowSize, TRUE);
-}
-
-/*
  * Unmap the given address window. The actual unmapped window is returned.
  * If there is no outstanding reference to the page, the page will be
  * de-committed and its parent untyped memory will be released (recursively).
@@ -1144,12 +1052,6 @@ VOID MmDeleteVad(IN PMMVAD Vad)
 	RemoveEntryList(&Vad->SectionLink);
 	ObDereferenceObject(Vad->Section);
     }
-    if (Vad->Flags.MirroredMemory) {
-	assert(Vad->MirroredMemory.ViewerLink.Flink != NULL);
-	assert(Vad->MirroredMemory.ViewerLink.Blink != NULL);
-	assert(!IsListEmpty(&Vad->MirroredMemory.ViewerLink));
-	RemoveEntryList(&Vad->MirroredMemory.ViewerLink);
-    }
     MiFreePool(Vad);
 }
 
@@ -1163,47 +1065,6 @@ VOID MmUnmapWindowEx(IN PVIRT_ADDR_SPACE VSpace,
 		     IN MWORD WindowSize)
 {
     MiUnmapWindow(VSpace, &StartAddr, &WindowSize);
-}
-
-/*
- * Search for a suitable address window in the specified region of the target
- * address space and map the source window into it (up to the specified commit
- * size), returning the resulting VAD in the target address space.
- *
- * If TargetCommitSize is zero, the region will be reserved but not committed.
- */
-static NTSTATUS MiMapSharedRegion(IN PVIRT_ADDR_SPACE SrcVSpace,
-				  IN MWORD SrcWindowStart,
-				  IN MWORD SrcWindowSize,
-				  IN PVIRT_ADDR_SPACE TargetVSpace,
-				  IN MWORD TargetVaddrStart,
-				  IN MWORD TargetVaddrEnd,
-				  IN MWORD TargetReserveFlag,
-				  IN MWORD TargetCommitSize,
-				  IN MEMORY_CACHING_TYPE CacheType,
-				  OUT PMMVAD *pTargetVad)
-{
-    assert(pTargetVad != NULL);
-    PMMVAD TargetVad = NULL;
-    RET_ERR(MmReserveVirtualMemoryEx(TargetVSpace,
-				     TargetVaddrStart,
-				     TargetVaddrEnd,
-				     SrcWindowSize,
-				     0, 0,
-				     MEM_RESERVE_MIRRORED_MEMORY | TargetReserveFlag,
-				     &TargetVad));
-    assert(TargetVad != NULL);
-    assert(TargetVad->WindowSize >= SrcWindowSize);
-
-    MmRegisterMirroredMemory(TargetVad, SrcVSpace, SrcWindowStart, CacheType);
-    if (TargetCommitSize) {
-	RET_ERR_EX(MmCommitVirtualMemoryEx(TargetVSpace, TargetVad->AvlNode.Key,
-					   TargetCommitSize),
-		   MmDeleteVad(TargetVad));
-    }
-
-    *pTargetVad = TargetVad;
-    return STATUS_SUCCESS;
 }
 
 /*
@@ -1238,24 +1099,40 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
     MWORD WindowSize = BufferLength;
     BOOLEAN ReadOnly = !!(Flags & MM_MAP_USER_BUFFER_READ_ONLY);
     BOOLEAN ReserveOnly = !!(Flags & MM_MAP_USER_BUFFER_RESERVE_ONLY);
-    RET_ERR_EX(MiEnsureWindowMapped(VSpace, &UserWindowStart, &WindowSize, !ReadOnly),
-	       {
-		   MmDbg("User window not mapped [%p, %p)\n",
-			 (PVOID)UserWindowStart, (PVOID)(UserWindowStart+WindowSize));
-		   MmDbgDumpVSpace(VSpace);
-	       });
+    if (!ReserveOnly) {
+	RET_ERR_EX(MiEnsureWindowMapped(VSpace, &UserWindowStart, &WindowSize, !ReadOnly),
+		   {
+		       MmDbg("User window not mapped [%p, %p)\n",
+			     (PVOID)UserWindowStart,
+			     (PVOID)(UserWindowStart+WindowSize));
+		       MmDbgDumpVSpace(VSpace);
+		   });
+    } else {
+	UserWindowStart = PAGE_ALIGN(BufferStart);
+	WindowSize = PAGE_ALIGN_UP(BufferStart + BufferLength) - UserWindowStart;
+	assert(WindowSize > 0);
+    }
 
-    PMMVAD TargetBufferVad = NULL;
+    PMMVAD TargetVad = NULL;
     /* We should always try reserving a large-page aligned window just in case
      * the original region is mapped using large pages. */
     ULONG ReserveFlags = MEM_RESERVE_LARGE_PAGES;
     if (ReadOnly) {
 	ReserveFlags |= MEM_RESERVE_READ_ONLY;
     }
-    RET_ERR(MiMapSharedRegion(VSpace, UserWindowStart, WindowSize, TargetVSpace,
-			      TargetVaddrStart, TargetVaddrEnd, ReserveFlags,
-			      ReserveOnly ? 0 : WindowSize, CacheType, &TargetBufferVad));
-    *TargetStartAddr = BufferStart - UserWindowStart + TargetBufferVad->AvlNode.Key;
+    RET_ERR(MmReserveVirtualMemoryEx(TargetVSpace, TargetVaddrStart, TargetVaddrEnd,
+				     WindowSize, 0, 0, ReserveFlags, &TargetVad));
+    assert(TargetVad != NULL);
+    assert(TargetVad->WindowSize >= WindowSize);
+
+    if (!ReserveOnly) {
+	RET_ERR_EX(MiMapSharedPages(VSpace, UserWindowStart, TargetVSpace,
+				    TargetVad->AvlNode.Key, WindowSize,
+				    ReadOnly ? MM_RIGHTS_RO : MM_RIGHTS_RW,
+				    MiPagingAttributesFromCacheType(CacheType), FALSE),
+		   MmDeleteVad(TargetVad));
+    }
+    *TargetStartAddr = BufferStart - UserWindowStart + TargetVad->AvlNode.Key;
     return STATUS_SUCCESS;
 }
 
@@ -1286,10 +1163,63 @@ VOID MmUnmapRegion(IN PVIRT_ADDR_SPACE VSpace,
 }
 
 /*
+ * Map an address window from the NT Executive VSpace to the viewer
+ * VSpace, possibly setting new access rights. If IgnoreExisting is
+ * TRUE, this routine will skip the region that has already been mapped.
+ *
+ * Note that the server start address, viewer start address, and window
+ * size must all match the underlying page or large page boundary.
+ */
+NTSTATUS MmMapExecutivePages(IN MWORD ServerStartAddr,
+			     IN PVIRT_ADDR_SPACE ViewerVSpace,
+			     IN MWORD ViewerStartAddr,
+			     IN MWORD WindowSize,
+			     IN PAGING_RIGHTS NewRights,
+			     IN PAGING_ATTRIBUTES NewAttributes,
+			     IN BOOLEAN IgnoreExisting)
+{
+#if DBG
+    /* In debug build we make sure the server and viewer regions are reserved
+     * and committed (for the server region) and that the access rights match
+     * the server and viewer VAD. */
+    MWORD AlignedServerStartAddr = ServerStartAddr;
+    MWORD AlignedWindowSize = WindowSize;
+    RET_ERR(MiEnsureWindowMapped(&MiNtosVaddrSpace, &AlignedServerStartAddr,
+				 &AlignedWindowSize,
+				 MmPagingRightsAreEqual(NewRights, MM_RIGHTS_RW)));
+    assert(AlignedServerStartAddr == ServerStartAddr);
+    assert(AlignedWindowSize == WindowSize);
+    PMMVAD Vad = MiVSpaceFindVadNode(ViewerVSpace, ViewerStartAddr);
+    if (Vad == NULL) {
+	MmDbg("Error: Must reserve address window before mapping.\n");
+	MmDbgDumpVSpace(ViewerVSpace);
+	assert(FALSE);
+    }
+    assert(ViewerStartAddr + WindowSize <= Vad->AvlNode.Key + Vad->WindowSize);
+    if (MmPagingRightsAreEqual(NewRights, MM_RIGHTS_RO)) {
+	assert(Vad->Flags.ReadOnly);
+    } else if (MmPagingRightsAreEqual(NewRights, MM_RIGHTS_NONE)) {
+	assert(Vad->Flags.NoAccess);
+    } else {
+	assert(MmPagingRightsAreEqual(NewRights, MM_RIGHTS_RW));
+	assert(!Vad->Flags.ReadOnly && !Vad->Flags.NoAccess);
+    }
+#endif
+    return MiMapSharedPages(&MiNtosVaddrSpace, ServerStartAddr, ViewerVSpace,
+			    ViewerStartAddr, WindowSize, NewRights, NewAttributes,
+			    IgnoreExisting);
+}
+
+/*
  * Map the client page at the specified address into the hyperspace
  * so the server can access it. If the page is a large page, the large
  * page hyperspace will be used. Otherwise the page is mapped at the
  * regular page (4K on x86) hyperspace.
+ *
+ * Note if you do an async AWAIT between this and the corresponding
+ * MmUnmapHyperspacePage to unmap the hyperspace pages, you must
+ * reference the client thread or process in order to prevent the
+ * client VSpace from going away during the wait.
  */
 NTSTATUS MmMapHyperspacePage(IN PVIRT_ADDR_SPACE VSpace,
 			     IN MWORD Address,
@@ -1310,10 +1240,10 @@ NTSTATUS MmMapHyperspacePage(IN PVIRT_ADDR_SPACE VSpace,
 	HYPERSPACE_4K_PAGE_START : HYPERSPACE_LARGE_PAGE_START;
     MWORD Offset = Address - Page->AvlNode.Key;
     assert(Offset < MiPagingWindowSize(Page->Type));
-    RET_ERR(MmMapMirroredMemory(VSpace, Page->AvlNode.Key, &MiNtosVaddrSpace,
-				HyperspaceAddr, MiPagingWindowSize(Page->Type),
-				Write ? MM_RIGHTS_RW : MM_RIGHTS_RO,
-				MM_ATTRIBUTES_DEFAULT, FALSE));
+    RET_ERR(MiMapSharedPages(VSpace, Page->AvlNode.Key, &MiNtosVaddrSpace,
+			     HyperspaceAddr, MiPagingWindowSize(Page->Type),
+			     Write ? MM_RIGHTS_RW : MM_RIGHTS_RO,
+			     MM_ATTRIBUTES_DEFAULT, FALSE));
     *MappedAddress = (PVOID)(HyperspaceAddr + Offset);
     *MappedLength = MiPagingWindowSize(Page->Type) - Offset;
     return STATUS_SUCCESS;
@@ -1587,7 +1517,7 @@ VOID MmHandleThreadVmFault(IN PTHREAD Thread,
     }
     if (Vad->Flags.CommitOnDemand) {
 	if (!NT_SUCCESS(MmCommitVirtualMemoryEx(&Thread->Process->VSpace,
-						PAGE_ALIGN(Addr), PAGE_SIZE))) {
+						PAGE_ALIGN(Addr), PAGE_SIZE, FALSE))) {
 	    goto err;
 	}
 	PsResumeThread(Thread);
@@ -1630,7 +1560,7 @@ retry:
 				     LowZeroBits, 0, ReserveFlags, &Vad));
     Vad->PhysicalSectionView.SectionOffset = 0;
 
-    PAGING_ATTRIBUTES Attributes = MiGetPagingAttributesFromCacheType(CacheType);
+    PAGING_ATTRIBUTES Attributes = MiPagingAttributesFromCacheType(CacheType);
     MWORD VirtAddr = Vad->AvlNode.Key;
     PAGING_RIGHTS PagingRights =
 	(Flags & MM_MAP_IO_SPACE_READ_ONLY) ? MM_RIGHTS_RO : MM_RIGHTS_RW;
@@ -1692,7 +1622,7 @@ NTSTATUS MmMapPhysicalMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 	BOOLEAN UseLargePage = (PfnDb[i] & MDL_PFN_ATTR_LARGE_PAGE) &&
 	    IS_LARGE_PAGE_ALIGNED(VirtAddr);
 	RET_ERR_EX(MiMapIoMemory(VSpace, PhyAddr, VirtAddr, WindowSize, PagingRights,
-				 MiGetPagingAttributesFromCacheType(MmGetPfnCacheType(PfnDb[i])),
+				 MiPagingAttributesFromCacheType(MmGetPfnCacheType(PfnDb[i])),
 				 UseLargePage),
 		   MmDeleteVad(Vad));
 	VirtAddr += WindowSize;
@@ -1872,7 +1802,7 @@ NTSTATUS NtAllocateVirtualMemory(IN ASYNC_STATE State,
 
     PMMVAD Vad = NULL;
     if ((AllocationType & MEM_RESERVE) || BaseAddress == NULL || *BaseAddress == NULL) {
-	MWORD Flags = MEM_RESERVE_OWNED_MEMORY;
+	MWORD Flags = 0;
 	if (AllocationType & MEM_LARGE_PAGES) {
 	    Flags |= MEM_RESERVE_LARGE_PAGES;
 	}
@@ -1893,7 +1823,7 @@ NTSTATUS NtAllocateVirtualMemory(IN ASYNC_STATE State,
 
     if (AllocationType & MEM_COMMIT) {
 	IF_ERR_GOTO(out, Status,
-		    MmCommitVirtualMemoryEx(VSpace, StartAddr, WindowSize));
+		    MmCommitVirtualMemoryEx(VSpace, StartAddr, WindowSize, TRUE));
     }
 
     if (BaseAddress != NULL) {
@@ -2122,7 +2052,7 @@ NTSTATUS NtQueryVirtualMemory(IN ASYNC_STATE State,
 	    Info->Type = MEM_IMAGE;
 	} else if (Vad->Flags.FileMap || Vad->Flags.PhysicalMapping) {
 	    Info->Type = MEM_MAPPED;
-	} else if (Vad->Flags.OwnedMemory || Vad->Flags.MirroredMemory) {
+	} else {
 	    Info->Type = MEM_PRIVATE;
 	}
     }
@@ -2426,7 +2356,7 @@ VOID MmDbgDumpVad(PMMVAD Vad)
     }
 
     MmDbgPrint("    vaddr start = %p  window size = 0x%zx\n"
-	       "   %s%s%s%s%s%s%s%s%s%s%s\n",
+	       "   %s%s%s%s%s%s%s%s%s\n",
 	       (PVOID) Vad->AvlNode.Key, Vad->WindowSize,
 	       Vad->Flags.NoAccess ? " no-access" : "",
 	       Vad->Flags.ReadOnly ? " read-only" : "",
@@ -2436,8 +2366,6 @@ VOID MmDbgDumpVad(PMMVAD Vad)
 	       Vad->Flags.PhysicalMapping ? " physical-mapping" : "",
 	       Vad->Flags.BitmapManaged ? " bitmap-managed" : "",
 	       Vad->Flags.LargePages ? " large-pages" : "",
-	       Vad->Flags.OwnedMemory ? " owned-memory" : "",
-	       Vad->Flags.MirroredMemory ? " mirrored-memory" : "",
 	       Vad->Flags.CommitOnDemand ? " commit-on-demand" : "");
     MmDbgPrint("    section = %p\n", Vad->Section);
     if (Vad->Flags.ImageMap) {
@@ -2448,10 +2376,6 @@ VOID MmDbgDumpVad(PMMVAD Vad)
     }
     if (Vad->Flags.PhysicalMapping) {
 	MmDbgPrint("    section offset = %p\n", (PVOID)Vad->PhysicalSectionView.SectionOffset);
-    }
-    if (Vad->Flags.MirroredMemory) {
-	MmDbgPrint("    master vspace = %p\n", Vad->MirroredMemory.Master);
-	MmDbgPrint("    start vaddr in master vspace = 0x%zx\n", Vad->MirroredMemory.StartAddr);
     }
     if (Vad->Flags.BitmapManaged) {
 	MmDbgPrint("    bitmap(s) = %p\n", Vad->CommitmentStatus.Bitmap);

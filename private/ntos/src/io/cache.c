@@ -844,8 +844,8 @@ static VOID CiFileRegionMappingCallback(IN PIO_FILE_CONTROL_BLOCK VolumeFcb,
 	    goto out;
 	}
 	ULONG ViewOffset = FileOffset - View->Node.Key;
-	Status = MmCommitOwnedMemory(View->MappedAddress + PAGE_ALIGN(ViewOffset),
-				     PAGE_SIZE, MM_RIGHTS_RW, FALSE);
+	Status = MmCommitVirtualMemory(View->MappedAddress + PAGE_ALIGN(ViewOffset),
+				       PAGE_SIZE);
 	if (!NT_SUCCESS(Status) && Status != STATUS_ALREADY_COMMITTED) {
 	    goto out;
 	} else {
@@ -917,18 +917,16 @@ static VOID CiFileRegionMappingCallback(IN PIO_FILE_CONTROL_BLOCK VolumeFcb,
 		assert(IS_PAGE_ALIGNED(WindowSize));
 		assert(Buffer);
 		IF_ERR_GOTO(out, Status,
-			    MmMapMirroredMemory(CiNtosCacheSpace.AddrSpace, (MWORD)Buffer,
-						CiNtosCacheSpace.AddrSpace, MappedAddress,
-						WindowSize, MM_RIGHTS_RW,
+			    MmMapExecutivePages((MWORD)Buffer, CiNtosCacheSpace.AddrSpace,
+						MappedAddress, WindowSize, MM_RIGHTS_RW,
 						MM_ATTRIBUTES_DEFAULT, FALSE));
 		MappedLength += WindowSize;
 	    }
 	    assert(MappedLength == LengthToMap);
 	} else {
 	    /* Otherwise, we need to create private pages. */
-	    IF_ERR_GOTO(out, Status,
-			MmCommitOwnedMemory(View->MappedAddress + ViewOffset,
-					    LengthToMap, MM_RIGHTS_RW, FALSE));
+	    IF_ERR_GOTO(out, Status, MmCommitVirtualMemory(View->MappedAddress + ViewOffset,
+							   LengthToMap));
 	}
 	CurrentOffset += LengthToMap;
     }
@@ -945,8 +943,7 @@ static VOID CiFileRegionMappingCallback(IN PIO_FILE_CONTROL_BLOCK VolumeFcb,
 	    goto out;
 	}
 	ULONG ViewOffset = AlignedEndOffset - View->Node.Key;
-	Status = MmCommitOwnedMemory(View->MappedAddress + ViewOffset,
-				     PAGE_SIZE, MM_RIGHTS_RW, FALSE);
+	Status = MmCommitVirtualMemory(View->MappedAddress + ViewOffset, PAGE_SIZE);
 	if (!NT_SUCCESS(Status) && Status != STATUS_ALREADY_COMMITTED) {
 	    goto out;
 	} else {
@@ -1255,8 +1252,7 @@ VOID CcPinDataEx(IN PIO_FILE_CONTROL_BLOCK Fcb,
 	/* For the volume device or purely in-memory file objects, if the view is not
 	 * mapped, we need to allocate private pages for the view. */
 	if (!Vcb || IsVolume) {
-	    Status = MmCommitOwnedMemory(View->MappedAddress, PAGE_ALIGN_UP(SizeToMap),
-					 MM_RIGHTS_RW, FALSE);
+	    Status = MmCommitVirtualMemory(View->MappedAddress, PAGE_ALIGN_UP(SizeToMap));
 	    if (!NT_SUCCESS(Status)) {
 		break;
 	    }
@@ -1821,10 +1817,9 @@ NTSTATUS CcMapDataEx(IN OPTIONAL PIO_DRIVER_OBJECT DriverObject,
 	}
 	assert(WindowSize == MappedViewSize);
 	extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
-	Status = MmMapMirroredMemory(&MiNtosVaddrSpace, (MWORD)Buffer,
-				     View->CacheMap->CacheSpace->AddrSpace,
-				     View->MappedAddress, MappedViewSize,
-				     MM_RIGHTS_RW, MM_ATTRIBUTES_DEFAULT, FALSE);
+	Status = MmMapExecutivePages((MWORD)Buffer, View->CacheMap->CacheSpace->AddrSpace,
+				     View->MappedAddress, MappedViewSize, MM_RIGHTS_RW,
+				     MM_ATTRIBUTES_DEFAULT, FALSE);
 	if (NT_SUCCESS(Status)) {
 	    View->MappedSize = MappedViewSize;
 	}

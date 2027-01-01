@@ -156,7 +156,7 @@ static NTSTATUS TestMmCommitReservedPageFileView(VOID)
 	goto out;
     }
 
-    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize);
+    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize, FALSE);
     if (!NT_SUCCESS(Status)) {
 	DbgTrace("MmCommitVirtualMemoryEx failed: 0x%x\n", Status);
 	goto out;
@@ -196,7 +196,7 @@ static NTSTATUS TestMmProtectVirtualMemory(VOID)
 	goto out;
     }
 
-    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize);
+    Status = MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, BaseAddress, ViewSize, FALSE);
     if (!NT_SUCCESS(Status)) {
 	DbgTrace("MmCommitVirtualMemoryEx failed: 0x%x\n", Status);
 	goto out;

@@ -89,8 +89,7 @@ static PVOID EiAllocateFromLargePool(IN MWORD NumberOfBytes)
     assert(NumberOfBytes > PAGE_SIZE);
     PMMVAD Vad = NULL;
     NTSTATUS Status = MmReserveVirtualMemory(EX_LARGE_POOL_START, EX_LARGE_POOL_END,
-					     NumberOfBytes, 0,
-					     MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_LARGE_PAGES,
+					     NumberOfBytes, 0, MEM_RESERVE_LARGE_PAGES,
 					     &Vad);
     if (!NT_SUCCESS(Status)) {
 	return NULL;

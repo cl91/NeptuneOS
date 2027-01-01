@@ -186,14 +186,11 @@ NTSTATUS PsCreateSystemThread(IN PSYSTEM_THREAD Thread,
 	Status = STATUS_INSUFFICIENT_RESOURCES;
 	goto Fail;
     }
-    IF_ERR_GOTO(Fail, Status, MmCommitOwnedMemory(StackStart,
-						  SYSTEM_THREAD_STACK_COMMIT,
-						  MM_RIGHTS_RW, FALSE));
+    IF_ERR_GOTO(Fail, Status, MmCommitVirtualMemory(StackStart, SYSTEM_THREAD_STACK_COMMIT));
     Thread->StackTop = (PVOID)(StackStart + SYSTEM_THREAD_STACK_COMMIT);
 
     MWORD IpcBuffer = StackStart + SYSTEM_THREAD_IPC_OFFSET;
-    IF_ERR_GOTO(Fail, Status, MmCommitOwnedMemory(IpcBuffer, PAGE_SIZE,
-						  MM_RIGHTS_RW, FALSE));
+    IF_ERR_GOTO(Fail, Status, MmCommitVirtualMemory(IpcBuffer, PAGE_SIZE));
     PPAGING_STRUCTURE IpcBufferPage = MmQueryPage(IpcBuffer);
     assert(IpcBufferPage != NULL);
     assert(IpcBufferPage->AvlNode.Key == IpcBuffer);
@@ -282,25 +279,20 @@ static NTSTATUS PspMapSharedRegion(IN PPROCESS ClientProcess,
 	    goto Fail;
 	}
     } else {
-	MWORD Flags = MEM_RESERVE_MIRRORED_MEMORY;
-	if (ClientReadOnly) {
-	    Flags |= MEM_RESERVE_READ_ONLY;
-	}
+	MWORD Flags = ClientReadOnly ? MEM_RESERVE_READ_ONLY : 0;
 	IF_ERR_GOTO(Fail, Status, MmReserveVirtualMemoryEx(&ClientProcess->VSpace,
 							   USER_IMAGE_REGION_START,
 							   USER_ADDRESS_END, ReserveSize,
 							   0, 0, Flags, &ClientVad));
 	DeleteClientVad = TRUE;
-	MmRegisterMirroredMemory(ClientVad, &MiNtosVaddrSpace, ReserveSize, MmCached);
 	ClientAddr = ClientVad->AvlNode.Key;
     }
     assert(ClientVad != NULL);
     assert(ClientAddr != 0);
 
-    IF_ERR_GOTO(Fail, Status, MmCommitOwnedMemory(ServerAddr + InitialCommitOffset,
-						  InitialCommitSize, MM_RIGHTS_RW, FALSE));
-    IF_ERR_GOTO(Fail, Status, MmMapMirroredMemory(&MiNtosVaddrSpace,
-						  ServerAddr + InitialCommitOffset,
+    IF_ERR_GOTO(Fail, Status, MmCommitVirtualMemory(ServerAddr + InitialCommitOffset,
+						    InitialCommitSize));
+    IF_ERR_GOTO(Fail, Status, MmMapExecutivePages(ServerAddr + InitialCommitOffset,
 						  &ClientProcess->VSpace,
 						  ClientAddr + InitialCommitOffset,
 						  InitialCommitSize,
@@ -313,6 +305,8 @@ static NTSTATUS PspMapSharedRegion(IN PPROCESS ClientProcess,
 Fail:
     if (DeleteClientVad) {
 	MmDeleteVad(ClientVad);
+    } else {
+	MmUnmapRegion(&ClientProcess->VSpace, ClientAddr);
     }
     MmUnmapServerRegion(ServerAddr);
     return Status;
@@ -420,10 +414,9 @@ NTSTATUS PspThreadObjectCreateProc(IN POBJECT Object,
 			       PsGetThreadId(Thread) >> EX_POOL_BLOCK_SHIFT));
 
     /* Allocate the subsystem-independent Thread Information Block for the client */
-    RET_ERR(MmCommitOwnedMemory(Thread->IpcBufferServerAddr + NT_TIB_OFFSET,
-				NT_TIB_COMMIT, MM_RIGHTS_RW, FALSE));
-    RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace,
-				Thread->IpcBufferServerAddr + NT_TIB_OFFSET,
+    RET_ERR(MmCommitVirtualMemory(Thread->IpcBufferServerAddr + NT_TIB_OFFSET,
+				  NT_TIB_COMMIT));
+    RET_ERR(MmMapExecutivePages(Thread->IpcBufferServerAddr + NT_TIB_OFFSET,
 				&Process->VSpace,
 				Thread->IpcBufferClientAddr + NT_TIB_OFFSET,
 				NT_TIB_COMMIT, MM_RIGHTS_RW,
@@ -445,14 +438,14 @@ NTSTATUS PspThreadObjectCreateProc(IN POBJECT Object,
 	PMMVAD StackVad = NULL;
 	RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, THREAD_STACK_START,
 					 HIGHEST_USER_ADDRESS, StackReserve, 0, 0,
-					 MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_LARGE_PAGES
-					 | MEM_COMMIT_ON_DEMAND, &StackVad));
+					 MEM_RESERVE_LARGE_PAGES | MEM_COMMIT_ON_DEMAND,
+					 &StackVad));
 	assert(StackVad != NULL);
 	Thread->InitInfo.StackTop = StackVad->AvlNode.Key + StackVad->WindowSize;
 	Thread->InitInfo.StackReserve = StackReserve;
 	RET_ERR_EX(MmCommitVirtualMemoryEx(&Process->VSpace,
 					   Thread->InitInfo.StackTop - StackCommit,
-					   StackCommit),
+					   StackCommit, FALSE),
 		   MmDeleteVad(StackVad));
     } else {
 	Thread->InitInfo.StackTop = (MWORD)Ctx->InitialTeb->StackBase;
@@ -510,8 +503,9 @@ NTSTATUS PspThreadObjectCreateProc(IN POBJECT Object,
 
     /* Map the stack top and write the parameter for LdrInitializeThunk. */
     MWORD *Params = NULL;
-    RET_ERR(MmTryCommitWindowRW(&Process->VSpace,
-				Thread->InitInfo.StackTop - PAGE_SIZE, PAGE_SIZE));
+    RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace,
+				    Thread->InitInfo.StackTop - PAGE_SIZE,
+				    PAGE_SIZE, TRUE));
     RET_ERR(MmMapUserBuffer(&Process->VSpace, Thread->InitInfo.StackTop - GCC_STACK_ALIGNMENT,
 			    GCC_STACK_ALIGNMENT, (PPVOID)&Params));
     assert(Params);
@@ -597,11 +591,11 @@ NTSTATUS PsMapDriverCoroutineStack(IN PPROCESS Process,
     PMMVAD Vad = NULL;
     RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, USER_IMAGE_REGION_START,
 				     USER_ADDRESS_END, DRIVER_COROUTINE_STACK_RESERVE,
-				     0, 0, MEM_RESERVE_OWNED_MEMORY, &Vad));
+				     0, 0, 0, &Vad));
     assert(Vad != NULL);
     RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace,
 				    Vad->AvlNode.Key + DRIVER_COROUTINE_STACK_GUARD,
-				    DRIVER_COROUTINE_STACK_COMMIT));
+				    DRIVER_COROUTINE_STACK_COMMIT, FALSE));
     *pStackTop = Vad->AvlNode.Key + DRIVER_COROUTINE_STACK_GUARD + DRIVER_COROUTINE_STACK_COMMIT;
     return STATUS_SUCCESS;
 }
@@ -676,11 +670,11 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
     PMMVAD LoaderHeapVad = NULL;
     RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, USER_IMAGE_REGION_START,
 				     USER_ADDRESS_END, NTDLL_LOADER_HEAP_RESERVE, 0, 0,
-				     MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_LARGE_PAGES,
+				     MEM_RESERVE_LARGE_PAGES,
 				     &LoaderHeapVad));
     assert(LoaderHeapVad != NULL);
     RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace, LoaderHeapVad->AvlNode.Key,
-				    NTDLL_LOADER_HEAP_COMMIT));
+				    NTDLL_LOADER_HEAP_COMMIT, FALSE));
     Process->InitInfo.LoaderHeapStart = LoaderHeapVad->AvlNode.Key;
 
     /* Reserve and commit the process heap if target is a PE image */
@@ -706,11 +700,10 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
 	PMMVAD ProcessHeapVad = NULL;
 	RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, USER_IMAGE_REGION_START,
 					 USER_ADDRESS_END, ProcessHeapReserve, 0, 0,
-					 MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_LARGE_PAGES,
-					 &ProcessHeapVad));
+					 MEM_RESERVE_LARGE_PAGES, &ProcessHeapVad));
 	assert(ProcessHeapVad != NULL);
 	RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace, ProcessHeapVad->AvlNode.Key,
-					ProcessHeapCommit));
+					ProcessHeapCommit, FALSE));
 	Process->InitInfo.ProcessHeapStart = ProcessHeapVad->AvlNode.Key;
 	Process->InitInfo.ProcessHeapReserve = ProcessHeapReserve;
 	Process->InitInfo.ProcessHeapCommit = ProcessHeapCommit;
@@ -720,11 +713,10 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
     PMMVAD PebVad = NULL;
     RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, USER_IMAGE_REGION_START,
 				     USER_ADDRESS_END, PEB_RESERVE, 0, 0,
-				     MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_TOP_DOWN,
-				     &PebVad));
+				     MEM_RESERVE_TOP_DOWN, &PebVad));
     assert(PebVad != NULL);
     RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace, PebVad->AvlNode.Key,
-				    PEB_COMMIT));
+				    PEB_COMMIT, FALSE));
     Process->InitInfo.PebAddress = PebVad->AvlNode.Key;
 
     /* Reserve the client address space dedicated for IPC buffers and TEBs. */
@@ -737,13 +729,12 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
     PMMVAD ClientSharedDataVad = NULL;
     RET_ERR(MmReserveVirtualMemoryEx(&Process->VSpace, USER_SHARED_DATA,
 				     0, sizeof(KUSER_SHARED_DATA), 0, 0,
-				     MEM_RESERVE_MIRRORED_MEMORY | MEM_RESERVE_READ_ONLY,
-				     &ClientSharedDataVad));
+				     MEM_RESERVE_READ_ONLY, &ClientSharedDataVad));
     assert(ClientSharedDataVad != NULL);
     assert(ClientSharedDataVad->AvlNode.Key == USER_SHARED_DATA);
-    MmRegisterMirroredVad(ClientSharedDataVad, PspUserSharedDataVad, MmCached);
-    RET_ERR(MmCommitVirtualMemoryEx(&Process->VSpace, USER_SHARED_DATA,
-				    sizeof(KUSER_SHARED_DATA)));
+    RET_ERR(MmMapExecutivePages(PspUserSharedDataVad->AvlNode.Key, &Process->VSpace,
+				USER_SHARED_DATA, PAGE_ALIGN_UP(sizeof(KUSER_SHARED_DATA)),
+				MM_RIGHTS_RO, MM_ATTRIBUTES_DEFAULT, FALSE));
 
     if (DriverObject) {
 	RET_ERR(PspMapSharedRegion(Process, PspDriverRegionServerVad, NULL,
@@ -751,15 +742,13 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
 				   DRIVER_IO_PACKET_BUFFER_COMMIT, TRUE,
 				   &DriverObject->IncomingIoPacketsServerAddr,
 				   &DriverObject->IncomingIoPacketsClientAddr));
-	RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace,
-				    DriverObject->IncomingIoPacketsServerAddr,
+	RET_ERR(MmMapExecutivePages(DriverObject->IncomingIoPacketsServerAddr,
 				    &MiNtosVaddrSpace,
 				    DriverObject->IncomingIoPacketsServerAddr +
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,
 				    MM_RIGHTS_RW, MM_ATTRIBUTES_DEFAULT, FALSE));
-	RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace,
-				    DriverObject->IncomingIoPacketsServerAddr,
+	RET_ERR(MmMapExecutivePages(DriverObject->IncomingIoPacketsServerAddr,
 				    &Process->VSpace,
 				    DriverObject->IncomingIoPacketsClientAddr +
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,
@@ -770,15 +759,13 @@ NTSTATUS PspProcessObjectCreateProc(IN POBJECT Object,
 				   DRIVER_IO_PACKET_BUFFER_COMMIT, FALSE,
 				   &DriverObject->OutgoingIoPacketsServerAddr,
 				   &DriverObject->OutgoingIoPacketsClientAddr));
-	RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace,
-				    DriverObject->OutgoingIoPacketsServerAddr,
+	RET_ERR(MmMapExecutivePages(DriverObject->OutgoingIoPacketsServerAddr,
 				    &MiNtosVaddrSpace,
 				    DriverObject->OutgoingIoPacketsServerAddr +
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,
 				    MM_RIGHTS_RW, MM_ATTRIBUTES_DEFAULT, FALSE));
-	RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace,
-				    DriverObject->OutgoingIoPacketsServerAddr,
+	RET_ERR(MmMapExecutivePages(DriverObject->OutgoingIoPacketsServerAddr,
 				    &Process->VSpace,
 				    DriverObject->OutgoingIoPacketsClientAddr +
 				    DRIVER_IO_PACKET_BUFFER_COMMIT,

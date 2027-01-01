@@ -1144,9 +1144,9 @@ NTSTATUS KeDispatchUserException(IN PTHREAD Thread,
     } else if (Status == STATUS_NOT_COMMITTED) {
 	/* If the user stack is reserved but not committed, try committing more
 	 * space, and then attempt to map the user buffer for a second time. */
-	RET_ERR(MmTryCommitWindowRW(&Thread->Process->VSpace,
-				    AlignedStackPointer - MinFreeUserStack,
-				    WindowSize));
+	RET_ERR(MmCommitVirtualMemoryEx(&Thread->Process->VSpace,
+					AlignedStackPointer - MinFreeUserStack,
+					WindowSize, TRUE));
 	RET_ERR(MmMapUserBuffer(&Thread->Process->VSpace,
 				AlignedStackPointer - MinFreeUserStack,
 				WindowSize,

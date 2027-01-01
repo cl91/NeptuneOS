@@ -169,8 +169,7 @@ static NTSTATUS MiInitAddUntypedAndLargePage(IN PMI_INIT_INFO InitInfo)
     assert(Page != NULL);
     RET_ERR(MiVSpaceInsertPagingStructure(&MiNtosVaddrSpace, Page));
     RET_ERR(MmReserveVirtualMemory(EX_POOL_START, 0, EX_POOL_MAX_SIZE, 0,
-				   MEM_RESERVE_OWNED_MEMORY | MEM_RESERVE_LARGE_PAGES,
-				   NULL));
+				   MEM_RESERVE_LARGE_PAGES, NULL));
 
     return STATUS_SUCCESS;
 }
@@ -212,8 +211,7 @@ static NTSTATUS MiInitAddUserImagePaging(IN PMI_INIT_INFO InitInfo,
 	RET_ERR(MiVSpaceInsertPagingStructure(&MiNtosVaddrSpace, Page));
     }
     RET_ERR(MmReserveVirtualMemory(InitInfo->UserImageStartVirtAddr, 0,
-				   InitInfo->NumUserImageFrames * PAGE_SIZE,
-				   0, MEM_RESERVE_OWNED_MEMORY, NULL));
+				   InitInfo->NumUserImageFrames * PAGE_SIZE, 0, 0, NULL));
 
     return STATUS_SUCCESS;
 }
@@ -301,6 +299,14 @@ static NTSTATUS MiInitializeRootTask(IN PMI_INIT_INFO InitInfo,
 
     /* Add the paging structures for the root task image. */
     RET_ERR(MiInitAddUserImagePaging(InitInfo, PageTableCapStart));
+
+    /* The initial thread's IPC buffer is mapped by the kernel but is not
+     * represented in the paging structure tree. Reserve its address so MM
+     * does not allocate a VAD over it. */
+    assert(IS_PAGE_ALIGNED(BootInfo->ipcBuffer));
+    RET_ERR(MmReserveVirtualMemory((MWORD)BootInfo->ipcBuffer, 0, PAGE_SIZE, 0,
+				   MEM_RESERVE_NO_ACCESS | MEM_RESERVE_PAGE_ALIGNED,
+				   NULL));
 
     return STATUS_SUCCESS;
 }

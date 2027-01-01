@@ -885,9 +885,9 @@ NTSTATUS MmSectionInitialization()
      * at starting addresses for 4K page hyperspace and large page hyperspace
      * will be mapped on-demand. */
     RET_ERR(MmReserveVirtualMemory(HYPERSPACE_4K_PAGE_START, 0, LARGE_PAGE_SIZE,
-				   0, MEM_RESERVE_MIRRORED_MEMORY, NULL));
+				   0, 0, NULL));
     RET_ERR(MmReserveVirtualMemory(HYPERSPACE_LARGE_PAGE_START, 0, LARGE_PAGE_SIZE,
-				   0, MEM_RESERVE_MIRRORED_MEMORY, NULL));
+				   0, 0, NULL));
 
     /* Create the singleton physical section. */
     SECTION_OBJ_CREATE_CONTEXT Ctx = {
@@ -1033,14 +1033,13 @@ static NTSTATUS MiCommitImageVad(IN PMMVAD Vad)
 	}
 
 	if (UsePrivatePages) {
-	    RET_ERR(MmCommitOwnedMemoryEx(Vad->VSpace, Vad->AvlNode.Key + BytesMapped,
-					  CommitmentSize, Rights, MM_ATTRIBUTES_DEFAULT,
-					  Vad->Flags.LargePages, Buffer, BufferLength));
+	    RET_ERR(MiCommitPrivatePages(Vad->VSpace, Vad->AvlNode.Key + BytesMapped,
+					 CommitmentSize, Rights, MM_ATTRIBUTES_DEFAULT,
+					 Vad->Flags.LargePages, Buffer, BufferLength, FALSE));
 	} else {
-	    RET_ERR(MmMapMirroredMemory(&MiNtosVaddrSpace, (MWORD)Buffer,
-					Vad->VSpace, Vad->AvlNode.Key + BytesMapped,
-					CommitmentSize, Rights,
-					MM_ATTRIBUTES_DEFAULT, FALSE));
+	    RET_ERR(MmMapExecutivePages((MWORD)Buffer, Vad->VSpace,
+					Vad->AvlNode.Key + BytesMapped, CommitmentSize,
+					Rights, MM_ATTRIBUTES_DEFAULT, FALSE));
 	}
 	BytesMapped += CommitmentSize;
     }

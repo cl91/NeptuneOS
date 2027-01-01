@@ -124,12 +124,8 @@ PKUSER_SHARED_DATA PsGetUserSharedData()
 NTSTATUS PspMapUserSharedData()
 {
     PMMVAD Vad = NULL;
-    RET_ERR(MmReserveVirtualMemory(EX_DYN_VSPACE_START,
-				   EX_DYN_VSPACE_END,
-				   sizeof(KUSER_SHARED_DATA),
-				   0,
-				   MEM_RESERVE_OWNED_MEMORY,
-				   &Vad));
+    RET_ERR(MmReserveVirtualMemory(EX_DYN_VSPACE_START, EX_DYN_VSPACE_END,
+				   sizeof(KUSER_SHARED_DATA), 0, 0, &Vad));
     assert(Vad != NULL);
     RET_ERR(MmCommitVirtualMemory(Vad->AvlNode.Key,
 				  sizeof(KUSER_SHARED_DATA)));

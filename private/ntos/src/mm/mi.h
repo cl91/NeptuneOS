@@ -232,6 +232,23 @@ NTSTATUS MiMapIoMemory(IN PVIRT_ADDR_SPACE VSpace,
 		       IN PAGING_ATTRIBUTES Attributes,
 		       IN BOOLEAN LargePage);
 VOID MiDeletePage(IN PPAGING_STRUCTURE Page);
+NTSTATUS MiCommitPrivatePages(IN PVIRT_ADDR_SPACE VSpace,
+			      IN MWORD StartAddr,
+			      IN MWORD WindowSize,
+			      IN PAGING_RIGHTS Rights,
+			      IN PAGING_ATTRIBUTES Attributes,
+			      IN BOOLEAN UseLargePages,
+			      IN OPTIONAL PVOID DataBuffer,
+			      IN OPTIONAL MWORD BufferSize,
+			      IN BOOLEAN IgnoreExisting);
+NTSTATUS MiMapSharedPages(IN PVIRT_ADDR_SPACE OwnerVSpace,
+			  IN MWORD OwnerStartAddr,
+			  IN PVIRT_ADDR_SPACE ViewerVSpace,
+			  IN MWORD ViewerStartAddr,
+			  IN MWORD WindowSize,
+			  IN PAGING_RIGHTS NewRights,
+			  IN PAGING_ATTRIBUTES NewAttributes,
+			  IN BOOLEAN IgnoreExisting);
 
 static inline BOOLEAN MiPagingTypeIsRoot(IN PAGING_STRUCTURE_TYPE Type)
 {

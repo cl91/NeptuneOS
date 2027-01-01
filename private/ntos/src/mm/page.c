@@ -735,10 +735,11 @@ static NTSTATUS MiCommitPrivatePage(IN PVIRT_ADDR_SPACE VSpace,
     assert(!LargePage || IS_LARGE_PAGE_ALIGNED(VirtAddr));
 
     PPAGING_STRUCTURE SuperStructure = MiQueryVirtualAddress(VSpace, VirtAddr);
-    if (MiPagingTypeIsPageOrLargePage(SuperStructure->Type)) {
-	return STATUS_ALREADY_COMMITTED;
+    if (LargePage && (SuperStructure->Type == PAGING_TYPE_PAGE_TABLE ||
+		      SuperStructure->Type == PAGING_TYPE_PAGE)) {
+	return STATUS_CONFLICTING_ADDRESSES;
     }
-    if (LargePage && (SuperStructure->Type == PAGING_TYPE_PAGE_TABLE)) {
+    if (MiPagingTypeIsPageOrLargePage(SuperStructure->Type)) {
 	return STATUS_ALREADY_COMMITTED;
     }
 
@@ -750,7 +751,7 @@ static NTSTATUS MiCommitPrivatePage(IN PVIRT_ADDR_SPACE VSpace,
 
     PPAGING_STRUCTURE Page = NULL;
     if ((DataBuffer != NULL) && (DataSize != 0)) {
-	/* If we are mapping a owned page with initial data (for instance, from
+	/* If we are mapping a private page with initial data (for instance, from
 	 * a .data PE image section), first map the page to the "hyperspace" of
 	 * the NTOS root task, and copy the data over */
 	RET_ERR_EX(MiCreateInitializedPage(Type, Untyped, SuperStructure, VirtAddr,
@@ -773,20 +774,21 @@ static NTSTATUS MiCommitPrivatePage(IN PVIRT_ADDR_SPACE VSpace,
     return STATUS_SUCCESS;
 }
 
-NTSTATUS MmCommitOwnedMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
-			       IN MWORD StartAddr,
-			       IN MWORD WindowSize,
-			       IN PAGING_RIGHTS Rights,
-			       IN PAGING_ATTRIBUTES Attributes,
-			       IN BOOLEAN UseLargePages,
-			       IN OPTIONAL PVOID DataBuffer,
-			       IN OPTIONAL MWORD BufferSize)
+NTSTATUS MiCommitPrivatePages(IN PVIRT_ADDR_SPACE VSpace,
+			      IN MWORD StartAddr,
+			      IN MWORD WindowSize,
+			      IN PAGING_RIGHTS Rights,
+			      IN PAGING_ATTRIBUTES Attributes,
+			      IN BOOLEAN UseLargePages,
+			      IN OPTIONAL PVOID DataBuffer,
+			      IN OPTIONAL MWORD BufferSize,
+			      IN BOOLEAN IgnoreExisting)
 {
     assert(IS_PAGE_ALIGNED(StartAddr));
     assert(IS_PAGE_ALIGNED(WindowSize));
     assert(StartAddr + WindowSize > StartAddr);
     assert((DataBuffer == NULL) || (BufferSize != 0));
-    MmDbg("Committing owned memory [%p, %p) for vaddrcap 0x%zx"
+    MmDbg("Committing private memory [%p, %p) for vaddrcap 0x%zx"
 	  " (data buffer = %p, data size = 0x%zx)\n",
 	  (PVOID)StartAddr, (PVOID)(StartAddr+WindowSize), VSpace->VSpaceCap,
 	  DataBuffer, BufferSize);
@@ -811,7 +813,8 @@ NTSTATUS MmCommitOwnedMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 	}
 	Status = MiCommitPrivatePage(VSpace, CurVaddr, Rights, Attributes,
 				     LargePage, (PVOID)DataStart, DataSize);
-	if (!NT_SUCCESS(Status)) {
+	if (!NT_SUCCESS(Status) &&
+	    !(IgnoreExisting && Status == STATUS_ALREADY_COMMITTED)) {
 	    goto err;
 	}
 	DataStart += DataSize;
@@ -849,6 +852,9 @@ static NTSTATUS MiMapSharedPage(IN PVIRT_ADDR_SPACE OwnerVSpace,
 
     PPAGING_STRUCTURE ViewerPage = MiQueryVirtualAddress(ViewerVSpace, ViewerAddr);
     if (ViewerPage != NULL && MiPagingTypeIsPageOrLargePage(ViewerPage->Type)) {
+	if (pNewPage) {
+	    *pNewPage = ViewerPage;
+	}
 	return STATUS_CONFLICTING_ADDRESSES;
     }
 
@@ -868,19 +874,14 @@ static NTSTATUS MiMapSharedPage(IN PVIRT_ADDR_SPACE OwnerVSpace,
     return STATUS_SUCCESS;
 }
 
-/*
- * Map an address window from the owner VSpace to the viewer VSpace,
- * possibly setting new access rights. If IgnoreExisting is TRUE,
- * this routine will skip the region that has already been mapped.
- */
-NTSTATUS MmMapMirroredMemory(IN PVIRT_ADDR_SPACE OwnerVSpace,
-			     IN MWORD OwnerStartAddr,
-			     IN PVIRT_ADDR_SPACE ViewerVSpace,
-			     IN MWORD ViewerStartAddr,
-			     IN MWORD WindowSize,
-			     IN PAGING_RIGHTS NewRights,
-			     IN PAGING_ATTRIBUTES NewAttributes,
-			     IN BOOLEAN IgnoreExisting)
+NTSTATUS MiMapSharedPages(IN PVIRT_ADDR_SPACE OwnerVSpace,
+			  IN MWORD OwnerStartAddr,
+			  IN PVIRT_ADDR_SPACE ViewerVSpace,
+			  IN MWORD ViewerStartAddr,
+			  IN MWORD WindowSize,
+			  IN PAGING_RIGHTS NewRights,
+			  IN PAGING_ATTRIBUTES NewAttributes,
+			  IN BOOLEAN IgnoreExisting)
 {
     assert(OwnerVSpace != NULL);
     assert(ViewerVSpace != NULL);

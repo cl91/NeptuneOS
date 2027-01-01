@@ -315,24 +315,15 @@ typedef struct _UNTYPED {
  * the client process's virtual address space that have the same access rights,
  * attributes, and that belong to the same view of a section (or subsection).
  *
- * In terms of ownership of the memory pages within the VAD, there are two types
- * of VADs, owned memory region and mirrored memory region. Owned memory regions
- * allocate the pages by retyping untyped memories, while mirrored memory region
- * maps other owned memory regions via seL4_CNode_Copy, possibly with different
- * access rights.
+ * To use a virtual address region within a VSpace, you need to first reserve
+ * the memory region using MmReserveVirtualMemory or MmReserveVirtualMemoryEx.
+ * You can then call MmCommitVirtualMemory or MmCommitVirtualMemoryEx to commit
+ * the memory pages in the memory region.
  *
  * A VAD node does not in general track the commitment status of individual pages.
  * Callers of MMVAD routines must manage this themselves. An example here is the
  * cache manager that tracks the individual page commitment status via a multilevel
  * table structure (see CC_VIEW_TABLE, CC_VIEW, and relevant routines in Cc).
- *
- * A MirroredMemory is a type of VADs that map another OwnedMemory VAD (typically
- * within another VSpace) into a VSpace, possibly with a different WindowSize
- * and access rights. The commitment status of the MirroredMemory VAD is kept
- * in sync with the owned memory (within the address window of the mirrored VAD),
- * meaning that when the pages of the owned VAD are committed, the mirrored VAD
- * will have the corresponding pages mirrored as well, if these pages are within
- * the address window of the mirrored VAD.
  */
 typedef union _MMVAD_FLAGS {
     struct {
@@ -344,8 +335,6 @@ typedef union _MMVAD_FLAGS {
 	ULONG PhysicalMapping : 1; /* Node is a view of the physical memory */
 	ULONG BitmapManaged : 1; /* Commitment status of node is managed by bitmaps */
 	ULONG LargePages : 1; /* Use large pages when possible */
-	ULONG OwnedMemory : 1; /* True if pages are owned by this VSpace */
-	ULONG MirroredMemory : 1; /* True if this VAD is a mirror of another VAD */
 	ULONG CommitOnDemand : 1; /* Memory will be committed as they are accessed */
     };
     ULONG Word;
@@ -358,24 +347,24 @@ typedef union _MMVAD_FLAGS {
  * PHYSICAL_MAPPING. VADs for cache view will be marked as CACHE_MAP. VADs marked
  * with BITMAP_MANAGED will have their commitment status managed by bitmaps. VADs
  * for memory allocated by NtAllocateVirtualMemory and related internal Mm routines
- * will be marked as either "owned memory" or "mirrored memory". */
+ * need no reservation-type flag. */
 #define MEM_RESERVE_IMAGE_MAP		(0x1UL << 2)
 #define MEM_RESERVE_FILE_MAP		(0x1UL << 3)
 #define MEM_RESERVE_CACHE_MAP		(0x1UL << 4)
 #define MEM_RESERVE_PHYSICAL_MAPPING	(0x1UL << 5)
 #define MEM_RESERVE_BITMAP_MANAGED	(0x1UL << 6)
-/* Memory pages are owned by this VSpace */
-#define MEM_RESERVE_OWNED_MEMORY	(0x1UL << 7)
-/* Memory pages are derived from pages in other VSpace via seL4_CNode_Copy */
-#define MEM_RESERVE_MIRRORED_MEMORY	(0x1UL << 8)
 /* If set, Mm will try to reserve an address window aligned by the large page size
  * and commit large pages when available. */
-#define MEM_RESERVE_LARGE_PAGES		(0x1UL << 9)
+#define MEM_RESERVE_LARGE_PAGES		(0x1UL << 7)
 /* Search from higher address to lower address */
-#define MEM_RESERVE_TOP_DOWN		(0x1UL << 10)
+#define MEM_RESERVE_TOP_DOWN		(0x1UL << 8)
 /* Find unused address window only. Do not actually insert the VAD into the
  * process address space */
-#define MEM_RESERVE_NO_INSERT		(0x1UL << 11)
+#define MEM_RESERVE_NO_INSERT		(0x1UL << 9)
+/* Align the address window to a page boundary instead of the normal allocation
+ * granularity. Note this is implied for image map, physical mapping, and bitmap
+ * managed VADs. */
+#define MEM_RESERVE_PAGE_ALIGNED	(0x1UL << 10)
 
 typedef struct _MMVAD {
     AVL_NODE AvlNode; /* Starting virtual address of the node, page aligned */
@@ -398,8 +387,7 @@ typedef struct _MMVAD {
 				  * Zero if no SECTION object is associated (this
 				  * can happen when the VAD is mapped using
 				  * MmMapIoSpace or MmMapVirtualMemory). */
-	} PhysicalSectionView;	/* Note that physical section is neither owned
-				 * nor mirrored memory */
+	} PhysicalSectionView;
 	struct {
 	    union {
 		MWORD *Bitmap;	 /* Bitmap tracking the commitment status. */
@@ -407,13 +395,6 @@ typedef struct _MMVAD {
 	    };
 	    ULONG LowZeroBits;	/* Allocation granularity. */
 	} CommitmentStatus;
-	struct {
-	    struct _VIRT_ADDR_SPACE *Master; /* The VSpace that is been mapped
-					      * into this VSpace */
-	    MWORD StartAddr; /* Starting virtual address in the master vspace */
-	    LIST_ENTRY ViewerLink;	/* List entry for master VSpace's ViewerList */
-	    MEMORY_CACHING_TYPE CacheType; /* Mapping attributes of the viewer */
-	} MirroredMemory;
     };
 } MMVAD, *PMMVAD;
 
@@ -635,7 +616,6 @@ typedef struct _VIRT_ADDR_SPACE {
     MWORD ASIDPool;
     AVL_TREE VadTree;
     PPAGING_STRUCTURE RootPagingStructure;
-    LIST_ENTRY ViewerList;	/* List of all VADs that mirror pages in this VSpace */
 } VIRT_ADDR_SPACE, *PVIRT_ADDR_SPACE;
 
 /*
@@ -894,32 +874,6 @@ FORCEINLINE NTSTATUS MmRequestUntyped(IN LONG Log2Size,
 
 /* page.c */
 MM_MEM_PRESSURE MmQueryMemoryPressure();
-NTSTATUS MmCommitOwnedMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
-			       IN MWORD StartAddr,
-			       IN MWORD WindowSize,
-			       IN PAGING_RIGHTS Rights,
-			       IN PAGING_ATTRIBUTES Attributes,
-			       IN BOOLEAN UseLargePages,
-			       IN OPTIONAL PVOID DataBuffer,
-			       IN OPTIONAL MWORD BufferSize);
-NTSTATUS MmMapMirroredMemory(IN PVIRT_ADDR_SPACE OwnerVSpace,
-			     IN MWORD OwnerStartAddr,
-			     IN PVIRT_ADDR_SPACE ViewerVSpace,
-			     IN MWORD ViewerStartAddr,
-			     IN MWORD WindowSize,
-			     IN PAGING_RIGHTS NewRights,
-			     IN PAGING_ATTRIBUTES NewAttributes,
-			     IN BOOLEAN IgnoreExisting);
-
-FORCEINLINE NTSTATUS MmCommitOwnedMemory(IN MWORD StartAddr,
-					 IN MWORD WindowSize,
-					 IN PAGING_RIGHTS Rights,
-					 IN BOOLEAN UseLargePages)
-{
-    extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
-    return MmCommitOwnedMemoryEx(&MiNtosVaddrSpace, StartAddr, WindowSize, Rights,
-				 MM_ATTRIBUTES_DEFAULT, UseLargePages, NULL, 0);
-}
 
 /* section.c */
 NTSTATUS MmSectionInitialization();
@@ -963,7 +917,8 @@ NTSTATUS MmReserveVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 				  OUT OPTIONAL PMMVAD *pVad);
 NTSTATUS MmCommitVirtualMemoryEx(IN PVIRT_ADDR_SPACE VSpace,
 				 IN MWORD StartAddr,
-				 IN MWORD WindowSize);
+				 IN MWORD WindowSize,
+				 IN BOOLEAN IgnoreExisting);
 NTSTATUS MmProtectVirtualMemory(IN PVIRT_ADDR_SPACE VSpace,
 				IN OUT MWORD *BaseAddress,
 				IN OUT MWORD *NumberOfBytesToProtect,
@@ -1006,9 +961,6 @@ NTSTATUS MmFreePhysicallyContiguousMemory(IN PVIRT_ADDR_SPACE VSpace,
 					  IN MWORD VirtAddr,
 					  IN MWORD Length,
 					  IN MEMORY_CACHING_TYPE CacheType);
-NTSTATUS MmTryCommitWindowRW(IN PVIRT_ADDR_SPACE VSpace,
-			     IN MWORD StartAddr,
-			     IN MWORD WindowSize);
 PPAGING_STRUCTURE MmQueryPageEx(IN PVIRT_ADDR_SPACE VSpace,
 				IN MWORD VirtAddr,
 				IN BOOLEAN LargePage);
@@ -1020,13 +972,6 @@ BOOLEAN MmGeneratePageFrameDatabase(IN OPTIONAL PULONG_PTR PfnDb,
 				    IN MWORD BufferLength,
 				    IN MEMORY_CACHING_TYPE CacheType,
 				    OUT OPTIONAL ULONG *pPfnCount);
-VOID MmRegisterMirroredVad(IN PMMVAD Viewer,
-			   IN PMMVAD MasterVad,
-			   IN MEMORY_CACHING_TYPE CacheType);
-VOID MmRegisterMirroredMemory(IN PMMVAD Viewer,
-			      IN PVIRT_ADDR_SPACE Master,
-			      IN MWORD StartAddr,
-			      IN MEMORY_CACHING_TYPE CacheType);
 VOID MmDeleteVad(IN PMMVAD Vad);
 NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 			   IN MWORD BufferStart,
@@ -1039,6 +984,13 @@ NTSTATUS MmMapUserBufferEx(IN PVIRT_ADDR_SPACE VSpace,
 			   IN MEMORY_CACHING_TYPE CacheType);
 VOID MmUnmapRegion(IN PVIRT_ADDR_SPACE MappedVSpace,
 		   IN MWORD MappedRegionStart);
+NTSTATUS MmMapExecutivePages(IN MWORD ServerStartAddr,
+			     IN PVIRT_ADDR_SPACE ViewerVSpace,
+			     IN MWORD ViewerStartAddr,
+			     IN MWORD WindowSize,
+			     IN PAGING_RIGHTS NewRights,
+			     IN PAGING_ATTRIBUTES NewAttributes,
+			     IN BOOLEAN IgnoreExisting);
 NTSTATUS MmMapHyperspacePage(IN PVIRT_ADDR_SPACE VSpace,
 			     IN MWORD Address,
 			     IN BOOLEAN Write,
@@ -1066,7 +1018,7 @@ FORCEINLINE NTSTATUS MmCommitVirtualMemory(IN MWORD StartAddr,
 					   IN MWORD WindowSize)
 {
     extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
-    return MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, StartAddr, WindowSize);
+    return MmCommitVirtualMemoryEx(&MiNtosVaddrSpace, StartAddr, WindowSize, FALSE);
 }
 
 FORCEINLINE VOID MmUnmapWindow(IN MWORD StartAddr,
@@ -1141,7 +1093,8 @@ FORCEINLINE NTSTATUS MmMapUserBufferSpecifyCache(IN PVIRT_ADDR_SPACE VSpace,
     extern VIRT_ADDR_SPACE MiNtosVaddrSpace;
     return MmMapUserBufferEx(VSpace, BufferStart, BufferLength,
 			     &MiNtosVaddrSpace, EX_DYN_VSPACE_START,
-			     EX_DYN_VSPACE_END, (MWORD *)TargetStartAddr, 0, CacheType);
+			     EX_DYN_VSPACE_END, (MWORD *)TargetStartAddr,
+			     0, CacheType);
 }
 
 FORCEINLINE NTSTATUS MmMapUserBuffer(IN PVIRT_ADDR_SPACE VSpace,
