@@ -27,6 +27,7 @@ typedef struct {
     int anArgs[30];
     unsigned int uFlags;
     int nNumber;
+    unsigned nLine;
     unsigned nStartVersion;
     unsigned nEndVersion;
     int bVersionIncluded;
@@ -68,6 +69,7 @@ int gbImportLib = 0;
 int gbImportAliases = 0;
 int gbThunkImports = 0;
 int gbForwardResolution = 0;
+int gbCheckForwarders = 0;
 int gbNotPrivateNoWarn = 0;
 int gbTracing = 0;
 int giArch = ARCH_X86;
@@ -1124,6 +1126,281 @@ void Fatal(const char *filename, unsigned nLine, const char *pcLine, const char 
     va_end(argptr);
 }
 
+typedef struct {
+    const char *pszFileName;
+    char *pszSource;
+    char *pszModuleName;
+    EXPORT *pexports;
+    unsigned cExports;
+} SPEC_MODULE;
+
+EXPORT *ParseFile(char *pcStart, unsigned *cExports);
+int ApplyOrdinals(EXPORT *pexports, unsigned cExports);
+
+static char *LoadSpecFile(const char *pszFileName, size_t *pnFileSize)
+{
+    FILE *file;
+    long nFileSize;
+    char *pszSource;
+
+    file = fopen(pszFileName, "r");
+    if (!file) {
+	fprintf(stderr, "error: could not open file %s\n", pszFileName);
+	return NULL;
+    }
+
+    fseek(file, 0, SEEK_END);
+    nFileSize = ftell(file);
+    if (nFileSize < 0) {
+	fprintf(stderr, "error: could not determine size of file %s\n", pszFileName);
+	fclose(file);
+	return NULL;
+    }
+    rewind(file);
+
+    pszSource = malloc((size_t)nFileSize + 1);
+    if (!pszSource) {
+	fprintf(stderr, "error: failed to allocate memory for file %s\n", pszFileName);
+	fclose(file);
+	return NULL;
+    }
+
+    *pnFileSize = fread(pszSource, 1, (size_t)nFileSize, file);
+    fclose(file);
+    pszSource[*pnFileSize] = '\0';
+    return pszSource;
+}
+
+static char *GetSpecModuleName(const char *pszFileName)
+{
+    const char *pszBase = pszFileName;
+    const char *pszCursor;
+    const char *pszDot;
+    size_t nLength;
+    char *pszModuleName;
+
+    for (pszCursor = pszFileName; *pszCursor; pszCursor++) {
+	if ((*pszCursor == '/') || (*pszCursor == '\\'))
+	    pszBase = pszCursor + 1;
+    }
+
+    pszDot = strrchr(pszBase, '.');
+    nLength = pszDot ? (size_t)(pszDot - pszBase) : strlen(pszBase);
+    pszModuleName = malloc(nLength + 1);
+    if (!pszModuleName)
+	return NULL;
+
+    memcpy(pszModuleName, pszBase, nLength);
+    pszModuleName[nLength] = '\0';
+    return pszModuleName;
+}
+
+static SPEC_MODULE *FindSpecModule(SPEC_MODULE *pmodules, unsigned cModules,
+				   const char *pszModuleName, size_t nModuleNameLength)
+{
+    unsigned i;
+
+    for (i = 0; i < cModules; i++) {
+	if ((strlen(pmodules[i].pszModuleName) == nModuleNameLength) &&
+	    !strncasecmp(pmodules[i].pszModuleName, pszModuleName, nModuleNameLength))
+	    return &pmodules[i];
+    }
+
+    return NULL;
+}
+
+static int IsExportPresent(EXPORT *pexp)
+{
+    return pexp->bVersionIncluded && !(pexp->uFlags & FL_IMPSYM);
+}
+
+static int SpecExportsName(SPEC_MODULE *pmodule, const char *pszName, size_t nNameLength)
+{
+    unsigned i;
+
+    for (i = 0; i < pmodule->cExports; i++) {
+	EXPORT *pexp = &pmodule->pexports[i];
+	STRING *pstrName;
+
+	if (!IsExportPresent(pexp) || (pexp->uFlags & FL_NONAME))
+	    continue;
+
+	pstrName = pexp->strExportName.len ? &pexp->strExportName : &pexp->strName;
+	if ((pstrName->len == (int)nNameLength) &&
+	    !memcmp(pstrName->buf, pszName, nNameLength))
+	    return 1;
+    }
+
+    return 0;
+}
+
+static int SpecExportsOrdinal(SPEC_MODULE *pmodule, unsigned nOrdinal)
+{
+    unsigned i;
+
+    for (i = 0; i < pmodule->cExports; i++) {
+	EXPORT *pexp = &pmodule->pexports[i];
+
+	if (IsExportPresent(pexp) && (pexp->nOrdinal == (int)nOrdinal))
+	    return 1;
+    }
+
+    return 0;
+}
+
+static int ParseForwardOrdinal(const char *pszTarget, size_t nTargetLength,
+			       unsigned *pnOrdinal)
+{
+    unsigned nOrdinal = 0;
+    size_t i;
+
+    if ((nTargetLength == 0) || (pszTarget[0] != '#'))
+	return 0;
+    if (nTargetLength < 2)
+	return -1;
+
+    for (i = 1; i < nTargetLength; i++) {
+	unsigned nDigit;
+
+	if ((pszTarget[i] < '0') || (pszTarget[i] > '9'))
+	    return -1;
+	nDigit = (unsigned)(pszTarget[i] - '0');
+	if (nOrdinal > (0xFFFF - nDigit) / 10)
+	    return -1;
+	nOrdinal = nOrdinal * 10 + nDigit;
+    }
+
+    *pnOrdinal = nOrdinal;
+    return 1;
+}
+
+static int CheckForwarders(int argc, char *argv[])
+{
+    SPEC_MODULE *pmodules;
+    unsigned cModules = 0;
+    unsigned cErrors = 0;
+    unsigned i;
+    int nResult = 0;
+
+    pmodules = calloc((size_t)argc, sizeof(*pmodules));
+    if (!pmodules) {
+	fprintf(stderr, "error: failed to allocate module table\n");
+	return -1;
+    }
+
+    for (i = 0; i < (unsigned)argc; i++) {
+	size_t nFileSize;
+	char *pszSource;
+
+	pszSourceFileName = argv[i];
+	pszSource = LoadSpecFile(argv[i], &nFileSize);
+	if (!pszSource) {
+	    nResult = -1;
+	    goto Cleanup;
+	}
+
+	pmodules[i].pszFileName = argv[i];
+	pmodules[i].pszSource = pszSource;
+	pmodules[i].pszModuleName = GetSpecModuleName(argv[i]);
+	if (!pmodules[i].pszModuleName) {
+	    fprintf(stderr, "error: failed to allocate module name for %s\n", argv[i]);
+	    nResult = -1;
+	    goto Cleanup;
+	}
+
+	pmodules[i].pexports = ParseFile(pszSource, &pmodules[i].cExports);
+	if (!pmodules[i].pexports) {
+	    fprintf(stderr, "error: could not parse file %s\n", argv[i]);
+	    nResult = -1;
+	    goto Cleanup;
+	}
+	cModules++;
+
+	if (ApplyOrdinals(pmodules[i].pexports, pmodules[i].cExports) < 0) {
+	    fprintf(stderr, "error: could not apply ordinals for %s\n", argv[i]);
+	    nResult = -1;
+	    goto Cleanup;
+	}
+    }
+
+    for (i = 0; i < pmodules[0].cExports; i++) {
+	EXPORT *pexp = &pmodules[0].pexports[i];
+	const char *pszTarget = pexp->strTarget.buf;
+	const char *pszDot;
+	const char *pszForwardName;
+	size_t nModuleLength;
+	size_t nForwardLength;
+	SPEC_MODULE *ptarget;
+	unsigned nOrdinal;
+	int nOrdinalResult;
+
+	if (!IsExportPresent(pexp) || !pszTarget)
+	    continue;
+
+	pszDot = memchr(pszTarget, '.', (size_t)pexp->strTarget.len);
+	if (!pszDot)
+	    continue;
+
+	nModuleLength = (size_t)(pszDot - pszTarget);
+	pszForwardName = pszDot + 1;
+	nForwardLength = (size_t)(pszTarget + pexp->strTarget.len - pszForwardName);
+	ptarget = FindSpecModule(pmodules, cModules, pszTarget, nModuleLength);
+
+	if (!ptarget) {
+	    fprintf(stderr,
+		    "ERROR: %s:%u: export '%.*s' forwards to '%.*s', but no spec "
+		    "for module '%.*s' was found\n",
+		    pmodules[0].pszFileName, pexp->nLine, pexp->strName.len,
+		    pexp->strName.buf, pexp->strTarget.len, pszTarget, (int)nModuleLength,
+		    pszTarget);
+	    cErrors++;
+	    continue;
+	}
+
+	nOrdinalResult = ParseForwardOrdinal(pszForwardName, nForwardLength,
+					     &nOrdinal);
+	if (nOrdinalResult < 0) {
+	    fprintf(stderr, "ERROR: %s:%u: malformed forwarder target '%.*s'\n",
+		    pmodules[0].pszFileName, pexp->nLine, pexp->strTarget.len,
+		    pszTarget);
+	    cErrors++;
+	} else if (nOrdinalResult > 0) {
+	    if (!SpecExportsOrdinal(ptarget, nOrdinal)) {
+		fprintf(stderr,
+			"ERROR: %s:%u: export '%.*s' forwards to '%.*s', but %s "
+			"does not export ordinal %u\n",
+			pmodules[0].pszFileName, pexp->nLine, pexp->strName.len,
+			pexp->strName.buf, pexp->strTarget.len, pszTarget,
+			ptarget->pszFileName, nOrdinal);
+		cErrors++;
+	    }
+	} else if (!SpecExportsName(ptarget, pszForwardName, nForwardLength)) {
+	    fprintf(stderr,
+		    "ERROR: %s:%u: export '%.*s' forwards to '%.*s', but %s does "
+		    "not export it\n",
+		    pmodules[0].pszFileName, pexp->nLine, pexp->strName.len,
+		    pexp->strName.buf, pexp->strTarget.len, pszTarget,
+		    ptarget->pszFileName);
+	    cErrors++;
+	}
+    }
+
+    if (cErrors) {
+	fprintf(stderr, "ERROR: %u unresolved export forwarder(s)\n", cErrors);
+	nResult = 1;
+    }
+
+Cleanup:
+    for (i = 0; i < cModules; i++) {
+	free(pmodules[i].pszModuleName);
+	free(pmodules[i].pexports);
+    }
+    for (i = 0; i < (unsigned)argc; i++)
+	free(pmodules[i].pszSource);
+    free(pmodules);
+    return nResult;
+}
+
 EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 {
     EXPORT *pexports;
@@ -1165,6 +1442,7 @@ EXPORT *ParseFile(char *pcStart, unsigned *cExports)
 	exp.nArgCount = 0;
 	exp.uFlags = 0;
 	exp.nNumber++;
+	exp.nLine = nLine;
 	exp.nStartVersion = 0;
 	exp.nEndVersion = 0xFFFFFFFF;
 	exp.bVersionIncluded = 1;
@@ -1677,6 +1955,8 @@ void usage(void)
 	   "exports of other DLLs import\n"
 	   "  --forward-resolution    with --implib, list only the private and data "
 	   "exports, as code\n"
+	   "  --check-forwarders      validate export forwarders in the first spec "
+	   "against all supplied specs\n"
 	   "  --no-private-warnings   suppress warnings about symbols that should be "
 	   "-private\n"
 	   "  -a=<arch>               set architecture to <arch> (i386, x86_64, arm, "
@@ -1729,6 +2009,8 @@ int main(int argc, char *argv[])
 		gbImportLib = 1;
 	} else if (strcasecmp(argv[i], "--forward-resolution") == 0) {
 	    gbForwardResolution = 1;
+	} else if (strcasecmp(argv[i], "--check-forwarders") == 0) {
+	    gbCheckForwarders = 1;
 	    } else if (strcasecmp(argv[i], "--ms") == 0) {
 		gbMSComp = 1;
 	} else if (strcasecmp(argv[i], "--dbg") == 0) {
@@ -1776,6 +2058,15 @@ int main(int argc, char *argv[])
 	pszArchString2 = "win64";
     } else
 	pszArchString2 = "win32";
+
+    if (gbCheckForwarders) {
+	if (i >= (unsigned)argc) {
+	    fprintf(stderr,
+		    "error: --check-forwarders requires at least one spec file\n");
+	    return -1;
+	}
+	return CheckForwarders(argc - (int)i, &argv[i]);
+    }
 
     /* Set a default dll name */
     if (!pszDllName) {

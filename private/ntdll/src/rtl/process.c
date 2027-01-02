@@ -365,3 +365,10 @@ NTAPI ULONG RtlGetCurrentProcessorNumber(VOID)
     /* Forward to kernel */
     return NtGetCurrentProcessorNumber();
 }
+
+NTAPI VOID RtlGetCurrentProcessorNumberEx(OUT PPROCESSOR_NUMBER ProcessorNumber)
+{
+    ProcessorNumber->Group = 0;
+    ProcessorNumber->Number = (UCHAR)RtlGetCurrentProcessorNumber();
+    ProcessorNumber->Reserved = 0;
+}
