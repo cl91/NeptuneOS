@@ -3,56 +3,80 @@
  * PURPOSE:         Client-side IRP processing
  * NOTES:
  *
- * This file implements driver IRP processing. There are several cases that we need
- * to handle here. In the following diagrams, IncomingIoPacket refers to an IO request
- * packet sent by the server, in the IopIncomingIoPacketBuffer. OutgoingIoPacket refers
- * to an outgoing IO packet buffer sent by a client driver, in IopOutgoingIoPacketBuffer.
- * Arrow means we are detaching the IRP from the source list and adding it to the
- * destination list.
+ * This file implements driver IRP processing. There are several cases that we
+ * need to handle here. In the following diagrams, IncomingIoPacket refers to
+ * an IO request packet sent by the server, in the IopIncomingIoPacketBuffer.
+ * OutgoingIoPacket refers to an outgoing IO packet buffer sent by a client
+ * driver, in IopOutgoingIoPacketBuffer. Arrow means we are detaching the IRP
+ * from the source list and adding it to the destination list.
+ *
+ * Every IRP managed by the IRP processing framework is tracked according to
+ * ownership, regardless of whether it originated from a server request or was
+ * generated locally. Once dequeued, an IRP is placed in IopDriverOwnedIrpList
+ * before dispatch and remains there for as long as the driver owns or retains
+ * it. This includes the period during dispatch, after dispatch returns
+ * STATUS_PENDING, and after a completion routine returns StopCompletion. When
+ * the framework completes the IRP, it moves to IopReplyIrpList and eventually
+ * to IopCleanupIrpList.
+ *
+ * A master IRP that has been completed by its driver but is still waiting for
+ * associated IRPs is instead moved from IopDriverOwnedIrpList to
+ * IopDeferredMasterIrpList. It returns to IopDriverOwnedIrpList when the last
+ * associated IRP completes, at which point the framework completes the master
+ * normally.
+ *
+ * Cancellation messages search IopIrpQueue, IopPendingIrpList, and
+ * IopDriverOwnedIrpList, in that order. Locally generated IRPs are present in
+ * these lists when appropriate, but their OriginalRequestor is zero and they
+ * are not cancellable through server messages. A deferred master is no longer
+ * owned by its driver and cannot be freed until its associated IRPs complete,
+ * so a late cancellation message for it is ignored.
  *
  * Case 0 (processing a server-originated IRP, returning non-PENDING status):
  *
  * |----------|
- * | Incoming | Copy |----------| Dispatch fcn. returns   |--------------|
- * | IoPacket | ---> | IrpQueue | --------------------->  | ReplyIrpList |
- * |----------|      |----------| immed. w. non-PENDING   |--------------|
- *                                                          |
- *                                                          | Copy |----------|
- *                                                          |----> | Outgoing |
- *                                                          |      | IoPacket |
- *                                                          |      |----------|
- *                                                         \|/
- *                                                  |----------------|
- *                 (Deleted once replied to server) | CleanupIrpList |
- *                                                  |----------------|
+ * | Incoming | Copy |----------|      |--------------------|      |--------------|
+ * | IoPacket | ---> | IrpQueue | ---> | DriverOwnedIrpList | ---> | ReplyIrpList |
+ * |----------|      |----------|      |--------------------|      |--------------|
+ *                                       ( Dispatch fcn. returns    |
+ *                                         immed. w. non-PENDING )  | Copy |----------|
+ *                                                                  |----> | Outgoing |
+ *                                                                  |      | IoPacket |
+ *                                                                  |      |----------|
+ *                                                                 \|/
+ *                                                             |----------------|
+ *                            (Deleted once replied to server) | CleanupIrpList |
+ *                                                             |----------------|
  *
  * Case 1 (processing a server-originated IRP, saving the IRP to a driver-defined
  * queue, and returning PENDING status in the dispatch function):
  *
  * |----------|
- * | Incoming | Copy |----------| Dispatch func.
- * | IoPacket | ---> | IrpQueue | --------------> IRP is not in any list!
- * |----------|      |----------| returns PENDING
+ * | Incoming | Copy |----------|       |--------------------|
+ * | IoPacket | ---> | IrpQueue | ----> | DriverOwnedIrpList |
+ * |----------|      |----------|       |--------------------|
+ *                                      ( Dispatch func. returns PENDING )
  *
- * Driver must call IoMarkIrpPending before returning. Driver must manually call
- * IoCompleteRequest later to move the IRP to the cleanup list.
+ * Driver must call IoMarkIrpPending before returning. The IRP remains in
+ * IopDriverOwnedIrpList until the driver calls IoCompleteRequest later or the
+ * server cancels it.
  *
  * Case 2 (processing a server-originated IRP, invoking IoCallDriver on it asynchronously,
  * not expecting a reply):
  *
  * |----------|
- * | Incoming | Copy |----------| Dispatch returns PENDING      |--------------|
- * | IoPacket | ---> | IrpQueue | ----------------------------> | ReplyIrpList |
- * |----------|      |----------| IRP not marked pending and    |--------------|
- *                                has no IO completion routine    |
- *                                nor any associated IRP          |Forward  |----------|
- *                                                                |-------> | Outgoing |
- *                                                                |         | IoPacket |
- *                                                                |         |----------|
- *                                                               \|/
- *                                                         |----------------|
- *                                (Deleted once forwarded) | CleanupIrpList |
- *                                                         |----------------|
+ * | Incoming | Copy |----------|      |--------------------|      |--------------|
+ * | IoPacket | ---> | IrpQueue | ---> | DriverOwnedIrpList | ---> | ReplyIrpList |
+ * |----------|      |----------|      |--------------------|      |--------------|
+ *                                    ( Dispatch returns PENDING.    |
+ *                                     IRP not marked pending and    |Forward  |---------|
+ *                                     has no IO completion routine  |-------> | Outgoing|
+ *                                     nor any associated IRP. )     |         | IoPacket|
+ *                                                                   |         |---------|
+ *                                                                  \|/
+ *                                                              |----------------|
+ *                                   (Deleted once forwarded)   | CleanupIrpList |
+ *                                                              |----------------|
  *
  * Note: on debug build we assert if dispatch routine returns STATUS_PENDING but does
  * not mark IRP pending, or set an IO completion routine, or set an associated IRP,
@@ -62,48 +86,56 @@
  * and expecting a reply):
  *
  * |----------|
- * | Incoming | Copy |----------| Dispatch returns PENDING   |--------------|
- * | IoPacket | ---> | IrpQueue | -------------------------> | ReplyIrpList |
- * |----------|      |----------| IRP has completion routine |--------------|
- *                                or associated IRP            |
- *                                                             |Forward  |----------|
- *                                                             |-------> | Outgoing |
- *                                                             |         | IoPacket |
- *                                                            \|/        |----------|
- *                                                    |----------------|
- *                                                    | PendingIrpList |
- *                                                    |----------------|
- *                                                             |
- *                                                             |
- *                              (IoCompleted message received) |
- *                                                             |
- *                                                            \|/
- *           (If completion routine returns Continue,  |----------------|
- *            IRP will be in cleanup list and deleted. | CleanupIrpList |
- *            Otherwise IRP is not in any list and     |----------------|
- *            driver must manually call IoCompleteRequest
- *            to clean it up.)
+ * | Incoming | Copy |----------|      |--------------------|      |--------------|
+ * | IoPacket | ---> | IrpQueue | ---> | DriverOwnedIrpList | ---> | ReplyIrpList |
+ * |----------|      |----------|      |--------------------|      |--------------|
+ *                                      ( Dispatch returns PENDING   |
+ *                                      IRP has completion routine   |Forward  |---------|
+ *                                      or associated IRP. )         |-------> | Outgoing|
+ *                                                                   |         | IoPacket|
+ *                                                                   |         |---------|
+ *                                                                  \|/
+ *                                                           |----------------|
+ *                                                           | PendingIrpList |
+ *                                                           |----------------|
+ *                                                                   |
+ *                                    (IoCompleted message received) |
+ *                                                                  \|/
+ *                                                         |--------------------|
+ *                                                         | DriverOwnedIrpList |
+ *                                                         |--------------------|
+ *                                                                  \|/
+ *                     Completion routine returns Continue => ReplyIrpList => CleanupIrpList
+ *                                                Stop     => remains in DriverOwnedIrpList
  *
- * Case 4 (processing a server-originated IRP, invoking IoCallDriver and wait synchronously):
+ * Case 4 (processing a server-originated IRP, invoking IoCallDriver and waiting
+ * synchronously):
  *
  * |----------|
- * | Incoming | Copy |----------| Dispatch ret.    |--------------|---------------------|
- * | IoPacket | ---> | IrpQueue | ---------------> | ReplyIrpList | Add KiGetCurrentEnv |
- * |----------|      |----------| ASYNC_PENDING    |              |  to KEVENT::EnvList |
- *                                                 |--------------|---------------------|
- *                                                         |
- *                                                         |Forward  |----------|
- *                                                         |-------> | Outgoing |
- *                                                         |         | IoPacket |
- *                                                        \|/        |----------|
- *                                                 |----------------|
- *                                                 | PendingIrpList |
- *                                                 |----------------|
- *                                                         |
- *                          (IoCompleted message received) |
- *                                                        \|/
- *                                                   Not in any list
- *                                                  Resumes coroutine
+ * | Incoming | Copy |----------|      |--------------------|      |--------------|
+ * | IoPacket | ---> | IrpQueue | ---> | DriverOwnedIrpList | ---> | ReplyIrpList |
+ * |----------|      |----------|      |--------------------|      |--------------|
+ *                                               ( Dispatch returns  |
+ *                                                 ASYNC_PENDING )   |Forward  |---------|
+ *                                                                   |-------> | Outgoing|
+ *                                                                   |         | IoPacket|
+ *                                                                   |         |---------|
+ *                                                                  \|/
+ *                                                           |----------------|
+ *                                                           | PendingIrpList |
+ *                                                           |----------------|
+ *                                                                   |
+ *                          (IoCompleted message received)           |
+ *                                                                  \|/
+ *                                                          |---------------------|
+ *                                                          | DriverOwnedIrpList  |
+ *                                                          | Complete and signal |
+ *                                                          |---------------------|
+ *                                                                  \|/
+ *                                                          |---------------------|
+ *                                                          |    ReplyIrpList     |
+ *                                                          |  Coroutine resumes  |
+ *                                                          |---------------------|
  *
  * In this case, the driver either sets the UserEvent member of the IRP or sets an IO
  * completion routine that will signal an event object when the IRP is completed. The
@@ -116,9 +148,9 @@
  * Case 5 (calling IoCallDriver on a locally generated IRP, asynchronously):
  *
  * NewIrp |--------------|        |----------------------|          |----------------|
- *        | ReplyIrpList | -----> |   PendingIrpList?    | -------> | CleanupIrpList |
- *        |--------------|        | (skip if not needed) |   |      |----------------|
- *           |                    |----------------------|   |
+ *  |---> | ReplyIrpList | -----> |   PendingIrpList?    | -------> | CleanupIrpList |
+ * IoCall |--------------|        | (skip if not needed) |   |      |----------------|
+ * Driver    |                    |----------------------|   |
  *           |---> Sent to server                 (IoCompleted message
  *                 for processing                  received and completion
  *                                                 routine returns Continue).
@@ -127,6 +159,19 @@
  * ReplyIrpList and returns STATUS_PENDING back to whoever called it. When processing
  * the ReplyIrpList the IRP will be either inserted into PendingIrpList if a completion
  * notification from the server is needed, and CleanupIrpList if not.
+ *
+ * In other words, if no completion notification is needed:
+ *
+ *     ReplyIrpList -> CleanupIrpList
+ *
+ * Otherwise:
+ *
+ *     ReplyIrpList -> PendingIrpList -> (IoCompleted message received) ->
+ *            DriverOwnedIrpList -> Completion routine returns Continue ->
+ *            ReplyIrpList -> CleanupIrpList
+ *
+ * If a completion routine returns StopCompletion, the IRP remains in
+ * IopDriverOwnedIrpList until the driver completes it later.
  *
  * Case 6 (calling IoCallDriver on a locally generated IRP, synchronously):
  *
@@ -139,16 +184,28 @@
  *  |----------------------|       for processing      received and completion
  *                                                     routine returns Continue).
  *
+ * NewIrp -> IoCallDriver -> ReplyIrpList -> PendingIrpList ->
+ *    (IoCompleted message received) -> DriverOwnedIrpList  ->
+ *    complete and signal the event -> ReplyIrpList -> CleanupIrpList
+ *
  * Just like Case 4, the IRP will be added to the ReplyIrpList by IoCallDriver and
- * eventualy moved to the PendingIrpList. The current execution environment will be
+ * eventually moved to the PendingIrpList. The current execution environment will be
  * suspended due to the synchronous wait.
  *
- * In all cases, for associated IRPs, if its master IRP has NotifyCompletion set, then
+ * Master IRP case (a master completes with associated IRPs pending):
+ *
+ * DriverOwnedIrpList --[driver completes master]--> DeferredMasterIrpList
+ * DeferredMasterIrpList --[last associated IRP completes]--> DriverOwnedIrpList
+ * DriverOwnedIrpList --[framework completes master]--> ReplyIrpList
+ *
+ * In all cases, for associated IRPs, if its master IRP has NotifyCompletion set,
  * the associated IRP's NotifyCompletion state is implicitly set to TRUE, regardless
  * of whether the associated IRP itself requires completion notification. The master
- * IRP is completed only when all its associated IRPs are completed. If the master
- * IRP has NotifyCompletion == FALSE, then the associated IRPs are forwarded normally
- * as if they do not have a master IRP.
+ * IRP is completed only when all its associated IRPs are completed. If a master
+ * IRP has been completed by its driver while associated IRPs are still pending, it
+ * is moved from IopDriverOwnedIrpList to IopDeferredMasterIrpList until the last
+ * associated IRP completes. If the master IRP has NotifyCompletion == FALSE, then
+ * the associated IRPs are forwarded normally as if they do not have a master IRP.
  *
  * Note a special situation in all of the cases above is that if the driver forwards
  * an IRP (whether it's the one being processed or a new IRP generated locally) to a
@@ -189,6 +246,10 @@ static LIST_ENTRY IopIrpQueue;
 static LIST_ENTRY IopReplyIrpList;
 /* List of all IRPs that are waiting for a server IoCompleted message */
 static LIST_ENTRY IopPendingIrpList;
+/* List of IRPs currently owned or retained by a driver */
+static LIST_ENTRY IopDriverOwnedIrpList;
+/* List of master IRPs whose completion is delayed by associated IRPs */
+static LIST_ENTRY IopDeferredMasterIrpList;
 /* List of all IRPs that are to be deleted */
 static LIST_ENTRY IopCleanupIrpList;
 
@@ -217,7 +278,37 @@ static inline BOOLEAN IrpIsInCleanupList(IN PIRP Irp)
 {
     return ListHasEntry(&IopCleanupIrpList, &Irp->Private.Link);
 }
+
+static inline BOOLEAN IrpIsInDriverOwnedList(IN PIRP Irp)
+{
+    return ListHasEntry(&IopDriverOwnedIrpList, &Irp->Private.Link);
+}
 #endif	/* DBG */
+
+static inline BOOLEAN IrpIsInDeferredMasterList(IN PIRP Irp)
+{
+    return ListHasEntry(&IopDeferredMasterIrpList, &Irp->Private.Link);
+}
+
+static inline VOID IopInsertDriverOwnedIrp(IN PIRP Irp)
+{
+    /* An IRP that is not on any of the IRP tracking lists must always
+     * have NULL Private.Link. */
+    assert(Irp->Private.Link.Flink == NULL);
+    assert(Irp->Private.Link.Blink == NULL);
+    InsertTailList(&IopDriverOwnedIrpList, &Irp->Private.Link);
+}
+
+static inline VOID IopDetachDriverOwnedIrp(IN PIRP Irp)
+{
+    /* Either the IRP is unlinked (in which case Private.Link is NULL), or it
+     * must currently be on the driver-owned list. */
+    assert((!Irp->Private.Link.Flink && !Irp->Private.Link.Blink) ||
+	   IrpIsInDriverOwnedList(Irp));
+    if (Irp->Private.Link.Flink != NULL || Irp->Private.Link.Blink != NULL) {
+	RemoveEntryList(&Irp->Private.Link);
+    }
+}
 
 FORCEINLINE BOOLEAN IopIrpNeedsCompletionNotification(IN PIRP Irp)
 {
@@ -363,10 +454,12 @@ static NTSTATUS IopMarshalIoctlBuffers(OUT PIRP Irp,
  */
 static VOID IopUnmarshalIoctlBuffers(IN PIRP Irp,
 				     IN ULONG Ioctl,
-				     IN ULONG OutputBufferLength)
+				     IN ULONG OutputBufferLength,
+				     IN BOOLEAN CopyOutput)
 {
     /* Copy the system buffer back to the user output buffer if needed. */
-    if (METHOD_FROM_CTL_CODE(Ioctl) == METHOD_BUFFERED && OutputBufferLength) {
+    if (CopyOutput && METHOD_FROM_CTL_CODE(Ioctl) == METHOD_BUFFERED &&
+	OutputBufferLength) {
 	assert(Irp->Private.OutputBuffer != NULL);
 	memcpy(Irp->Private.OutputBuffer, Irp->SystemBuffer,
 	       OutputBufferLength);
@@ -385,7 +478,8 @@ static VOID IopUnmarshalIoctlBuffers(IN PIRP Irp,
     }
 }
 
-static inline VOID IopUnmarshalIoBuffer(IN PIRP Irp)
+static inline VOID IopUnmarshalIoBuffer(IN PIRP Irp,
+					IN BOOLEAN CopyOutput)
 {
     assert(Irp->CurrentLocation == Irp->StackCount + 1);
     PIO_STACK_LOCATION IoStack = IoGetNextIrpStackLocation(Irp);
@@ -394,14 +488,16 @@ static inline VOID IopUnmarshalIoBuffer(IN PIRP Irp)
     case IRP_MJ_INTERNAL_DEVICE_CONTROL:
     {
 	IopUnmarshalIoctlBuffers(Irp, IoStack->Parameters.DeviceIoControl.IoControlCode,
-				 IoStack->Parameters.DeviceIoControl.OutputBufferLength);
+				 IoStack->Parameters.DeviceIoControl.OutputBufferLength,
+				 CopyOutput);
 	break;
     }
     case IRP_MJ_FILE_SYSTEM_CONTROL:
     {
 	if (IoStack->MinorFunction == IRP_MN_USER_FS_REQUEST) {
 	    IopUnmarshalIoctlBuffers(Irp, IoStack->Parameters.FileSystemControl.FsControlCode,
-				     IoStack->Parameters.FileSystemControl.OutputBufferLength);
+				     IoStack->Parameters.FileSystemControl.OutputBufferLength,
+				     CopyOutput);
 	}
 	break;
     }
@@ -939,6 +1035,8 @@ NTAPI VOID IoReuseIrp(IN OUT PIRP Irp,
     assert(!IrpIsInCleanupList(Irp));
     assert(!IrpIsInPendingList(Irp));
     assert(!IrpIsInReplyList(Irp));
+    assert(!IrpIsInDeferredMasterList(Irp));
+    IopDetachDriverOwnedIrp(Irp);
 
     /* Reinitialize the IRP */
     assert(Irp->Size == IoSizeOfIrp(Irp->StackCount));
@@ -954,6 +1052,8 @@ NTAPI VOID IoReuseIrp(IN OUT PIRP Irp,
 NTAPI VOID IoFreeIrp(IN PIRP Irp)
 {
     assert(Irp->Size);
+    assert(!IrpIsInDeferredMasterList(Irp));
+    IopDetachDriverOwnedIrp(Irp);
     if (Irp->MasterIrp && ListHasEntry(&Irp->MasterIrp->Private.MasterPendingList,
 				       &Irp->Private.AssociatedIrpLink)) {
 	/* The IRP is an associated IRP of a master IRP. This can happen if the driver
@@ -2045,14 +2145,23 @@ static NTSTATUS IopCallDispatchRoutine(IN PVOID Context)
 static VOID IopDispatchFcnExecEnvFinalizer(PIOP_EXEC_ENV Env, NTSTATUS Status);
 
 /*
- * If the IRP has already been completed, do nothing. Otherwise complete the IRP.
+ * If the IRP has already been completed or is deferred waiting for associated
+ * IRPs, do nothing. Otherwise complete the IRP.
  */
 static VOID IopCompleteIrp(IN PIRP Irp)
 {
     if (Irp->Completed) {
 	return;
     }
+    if (IrpIsInDeferredMasterList(Irp)) {
+	/* A dispatch routine may complete a master IRP and then return a status
+	 * that causes the execution environment finalizer to call us again. */
+	assert(Irp->Private.MasterCompleted);
+	assert(!IsListEmpty(&Irp->Private.MasterPendingList));
+	return;
+    }
 
+    assert(IrpIsInDriverOwnedList(Irp));
     assert(!IrpIsInIrpQueue(Irp));
     assert(!IrpIsInCleanupList(Irp));
     assert(!IrpIsInPendingList(Irp));
@@ -2063,6 +2172,8 @@ static VOID IopCompleteIrp(IN PIRP Irp)
      * completed, we can complete the master IRP. */
     if (!Irp->MasterIrp && !IsListEmpty(&Irp->Private.MasterPendingList)) {
 	Irp->Private.MasterCompleted = TRUE;
+	RemoveEntryList(&Irp->Private.Link);
+	InsertTailList(&IopDeferredMasterIrpList, &Irp->Private.Link);
 	return;
     }
 
@@ -2112,17 +2223,20 @@ static VOID IopCompleteIrp(IN PIRP Irp)
 		    Env->Context = NULL;
 		}
 	    }
+	    /* The completion routine may have forwarded or freed the IRP, so
+	     * do not touch the IRP after it returns StopCompletion. */
 	    return;
 	}
     }
 
+    assert(IrpIsInDriverOwnedList(Irp));
     Irp->Completed = TRUE;
+    IopDetachDriverOwnedIrp(Irp);
     /* Move the IRP into the ReplyIrp list which will be processed at
      * the end of IopProcessIoPackets. Note in the case where the
-     * completion routine returned StopCompletion, the IRP is NOT
-     * moved back to the pending IRP list. It will in fact not be in
-     * any of the IRP lists. The driver is responsible for storing it
-     * and remembering to call IoCompleteRequest on it later. */
+     * completion routine returned StopCompletion, the IRP remains
+     * driver-owned. The driver is responsible for storing it and
+     * remembering to call IoCompleteRequest on it later. */
     InsertTailList(&IopReplyIrpList, &Irp->Private.Link);
 
     /* For buffered IO, we need to copy whatever data the driver
@@ -2130,7 +2244,7 @@ static VOID IopCompleteIrp(IN PIRP Irp)
      * back to the requestor's buffer. This only applies to IRPs
      * originated from the server (not to locally generated IRPs). */
     if (Irp->Private.OriginalRequestor) {
-	IopUnmarshalIoBuffer(Irp);
+	IopUnmarshalIoBuffer(Irp, TRUE);
     }
 
     /* If the IRP is an associated IRP of a master IRP, detach it from
@@ -2144,6 +2258,9 @@ static VOID IopCompleteIrp(IN PIRP Irp)
 	RemoveEntryList(&Irp->Private.AssociatedIrpLink);
 	if (MasterIrp->Private.MasterCompleted &&
 	    IsListEmpty(&MasterIrp->Private.MasterPendingList)) {
+	    assert(IrpIsInDeferredMasterList(MasterIrp));
+	    RemoveEntryList(&MasterIrp->Private.Link);
+	    IopInsertDriverOwnedIrp(MasterIrp);
 	    IopCompleteIrp(MasterIrp);
 	}
     }
@@ -2168,6 +2285,7 @@ static VOID IopHandleIoCompleteServerMessage(PIO_PACKET SrvMsg)
 	    IopPopulateLocalIrpFromServerIoResponse(Irp, &SrvMsg->ServerMsg.IoCompleted);
 	    /* Detach the IRP from the pending IRP list. */
 	    RemoveEntryList(&Irp->Private.Link);
+	    IopInsertDriverOwnedIrp(Irp);
 	    /* Complete the IRP. This will signal the KEVENT and wake up the execution
 	     * environment suspended on it. */
 	    IopCompleteIrp(Irp);
@@ -2255,16 +2373,10 @@ static VOID IopHandleFrameBufferDamagedServerMessage(PIO_PACKET SrvMsg)
 			       SrvMsg->ServerMsg.FrameBufferDamaged.EndHeight);
 }
 
-static VOID IopCancelPendingIrp(IN PIRP Irp)
+static VOID IopCallCancelRoutine(PIRP Irp)
 {
-    assert(Irp != NULL);
     assert(!Irp->Completed);
     Irp->Cancel = TRUE;
-    /* This IRP is waiting for the server, not on its way to the server.
-     * Clear the original requestor so completing it does not generate an
-     * IoCompleted client message. */
-    Irp->Private.OriginalRequestor = 0;
-
     PDRIVER_CANCEL CancelRoutine = Irp->CancelRoutine;
     if (CancelRoutine != NULL) {
 	Irp->CancelRoutine = NULL;
@@ -2285,16 +2397,33 @@ static VOID IopHandleCancelIrpServerMessage(PIO_PACKET SrvMsg)
     assert(SrvMsg->ServerMsg.Type == IoSrvMsgCancelIrp);
     GLOBAL_HANDLE OriginalRequestor = SrvMsg->ServerMsg.CancelIrp.OriginalRequestor;
     HANDLE Identifier = SrvMsg->ServerMsg.CancelIrp.Identifier;
+
+    /* Check the driver owned IRP list first. This list needs to be checked first
+     * because we will add IRPs to it in the other list checkings below. For driver
+     * owned IRPs we will call the cancel routine if the driver has provided one,
+     * or simply complete the IRP with cancel status if no cancel routine is supplied.
+     * Note the completion here will generally produce a reply message to the server. */
+    LoopOverList(Irp, &IopDriverOwnedIrpList, IRP, Private.Link) {
+	if (Irp->Private.OriginalRequestor == OriginalRequestor &&
+	    Irp->Private.Identifier == Identifier) {
+	    DbgTrace("Canceling driver-owned local IRP %p (%p:%p)\n", Irp,
+		     (PVOID)OriginalRequestor, Identifier);
+	    IopCallCancelRoutine(Irp);
+	    return;
+	}
+    }
+
+    /* Now check the IRP queue. If an IRP is in the IRP queue, it means that the IRP
+     * has been sent to this driver, but its dispatch routine has not been called
+     * yet. We will simply complete it with cancel status without invoking the driver
+     * cancel routine, so NTOS can clean up its server-side IO_PACKET. */
     LoopOverList(Irp, &IopIrpQueue, IRP, Private.Link) {
 	if (Irp->Private.OriginalRequestor == OriginalRequestor &&
 	    Irp->Private.Identifier == Identifier) {
-	    DbgTrace("Canceling local IRP %p (%p:%p)\n", Irp,
-		     (PVOID)OriginalRequestor, Identifier);
-	    /* The IRP has been sent to this driver, but its dispatch routine
-	     * has not been called yet. Complete it here without invoking a
-	     * driver cancel routine. */
+	    DbgTrace("Canceling queued (but unprocessed) IRP %p (0x%zx:%p)\n",
+		     Irp, OriginalRequestor, Identifier);
 	    RemoveEntryList(&Irp->Private.Link);
-	    InitializeListHead(&Irp->Private.Link);
+	    IopInsertDriverOwnedIrp(Irp);
 	    Irp->Cancel = TRUE;
 	    Irp->IoStatus.Status = STATUS_CANCELLED;
 	    Irp->IoStatus.Information = 0;
@@ -2303,19 +2432,44 @@ static VOID IopHandleCancelIrpServerMessage(PIO_PACKET SrvMsg)
 	}
     }
 
+    /* Finally check the PendingIrpList. This list contains those IRPs that are
+     * waiting for an IoCompleted message from the server. A matching IRP here is
+     * at an intermediate level in the forwarding chain; the server has already
+     * unmapped its buffers and does not expect a reply. Discard local buffer
+     * info of the IRP and invoke the driver completion routine. Note the driver
+     * completion routine must be able to handle this case where the IRP is canceled
+     * and its buffers are freed under the table. */
     LoopOverList(Irp, &IopPendingIrpList, IRP, Private.Link) {
 	if (Irp->Private.OriginalRequestor == OriginalRequestor &&
 	    Irp->Private.Identifier == Identifier) {
-	    DbgTrace("Canceling pending local IRP %p (%p:%p)\n", Irp,
+	    DbgTrace("Discarding intermediate local IRP %p (%p:%p)\n", Irp,
 		     (PVOID)OriginalRequestor, Identifier);
 	    RemoveEntryList(&Irp->Private.Link);
-	    InitializeListHead(&Irp->Private.Link);
-	    IopCancelPendingIrp(Irp);
+	    IopInsertDriverOwnedIrp(Irp);
+	    /* Note since client driver initiated IRP cancellation is not yet
+	     * implemented, we do not expect any locally-generated IRPs here. */
+	    assert(Irp->Private.OriginalRequestor != 0);
+	    if (Irp->Private.OriginalRequestor) {
+		/* We need to clear the requestor-identifier pair so we will not
+		 * reply to the driver below when completing the IRP. */
+		Irp->Private.OriginalRequestor = 0;
+		Irp->Private.Identifier = NULL;
+	    }
+	    assert(!Irp->Completed);
+	    assert(Irp->CurrentLocation <= Irp->StackCount);
+	    assert(Irp->Private.TopMostFileObject == NULL);
+
+	    /* Free local allocations without copying data back to the unmapped
+	     * requestor buffers. */
+	    IopUnmarshalIoBuffer(Irp, FALSE);
+
+	    /* Invoke the cancel routine like the case above. */
+	    IopCallCancelRoutine(Irp);
 	    return;
 	}
     }
 
-    DbgTrace("Ignoring cancellation for executing or completed IRP (%p:%p)\n",
+    DbgTrace("Ignoring cancellation for deferred or completed IRP (%p:%p)\n",
 	     (PVOID)OriginalRequestor, Identifier);
 }
 
@@ -2332,9 +2486,9 @@ static VOID IopDispatchFcnExecEnvFinalizer(PIOP_EXEC_ENV Env, NTSTATUS Status)
     IoDbgDumpIrp(Irp);
     if (Status != STATUS_PENDING) {
 	Irp->IoStatus.Status = Status;
-	/* This will execute the completion routine of the IRP if registered,
-	 * and add the IRP to either the cleanup list or the pending list,
-	 * depending on the result of the completion routine. */
+	/* This will execute the completion routines, then move the IRP to
+	 * ReplyIrpList, IopDeferredMasterIrpList, or leave it driver-owned if
+	 * completion is stopped. */
 	IopCompleteIrp(Irp);
     }
 }
@@ -2347,16 +2501,18 @@ static VOID IopProcessIrpQueue()
     LoopOverList(Irp, &IopIrpQueue, IRP, Private.Link) {
 	DbgTrace("Processing IRP from IRP queue:\n");
 	IoDbgDumpIrp(Irp);
-	/* Detach the IRP from the queue. If at any point of its processing,
-	 * IoCallDriver is called on this IRP, IoCallDriver will add it to
-	 * either the CleanupIrp list or the PendingIrp list. */
-	RemoveEntryList(&Irp->Private.Link);
 	/* Allocate an execution environment for this IRP. If we run out of
 	 * memory here, not much can be done, so we just stop. */
 	PIOP_EXEC_ENV Env = KiAllocateExecEnv();
 	if (!Env) {
 	    break;
 	}
+	/* Detach the IRP from the queue. If at any point of its processing,
+	 * IoCallDriver is called on this IRP, IoCallDriver will add it to
+	 * ReplyIrpList. Otherwise the IRP remains in IopDriverOwnedIrpList
+	 * for as long as the driver owns or retains it. */
+	RemoveEntryList(&Irp->Private.Link);
+	IopInsertDriverOwnedIrp(Irp);
 	/* Initialize the execution environment and add it to the list */
 	Env->Context = Irp;
 	Env->EntryPoint = IopCallDispatchRoutine;
@@ -2500,6 +2656,8 @@ VOID IopInitIrpProcessing()
     InitializeListHead(&IopIrpQueue);
     InitializeListHead(&IopReplyIrpList);
     InitializeListHead(&IopPendingIrpList);
+    InitializeListHead(&IopDriverOwnedIrpList);
+    InitializeListHead(&IopDeferredMasterIrpList);
     InitializeListHead(&IopCleanupIrpList);
     InitializeListHead(&IopExecEnvList);
 }
@@ -2596,8 +2754,8 @@ VOID IopProcessIoPackets(VOID)
     WriteRelease((PVOID)&Ptrs->IncomingTail, IncomingTail);
 
 process:
-    /* Process all queued IRP now. Once processed, the IRPs may be moved to the
-     * ReplyIrpList or the CleanupIrpList, or not be part of any list. */
+    /* Process all queued IRPs now. Once processed, each IRP must be in one of
+     * ReplyIrpList, CleanupIrpList, DriverOwnedIrpList, or DeferredMasterIrpList. */
     IopProcessIrpQueue();
     /* The IRP queue should be empty after the queue is processed. We never leave
      * an IRP in the queue, unless we ran out of memory. */
@@ -2727,9 +2885,7 @@ reply:
 								max(InputLength, OutputLength));
 			    if (!SystemBuffer) {
 				Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
-				/* IopCompleteIrp will append this IRP to the end of the
-				 * reply IRP list. This is safe even if this IRP is the
-				 * last IRP in the list. */
+				IopInsertDriverOwnedIrp(Irp);
 				IopCompleteIrp(Irp);
 				RecheckReplyList = TRUE;
 				continue;
@@ -2750,6 +2906,7 @@ reply:
 			    if (!Irp->MdlAddress) {
 				assert(FALSE);
 				Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
+				IopInsertDriverOwnedIrp(Irp);
 				IopCompleteIrp(Irp);
 				RecheckReplyList = TRUE;
 				continue;
@@ -2764,6 +2921,7 @@ reply:
 		    if (!Irp->MdlAddress) {
 			assert(FALSE);
 			Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
+			IopInsertDriverOwnedIrp(Irp);
 			IopCompleteIrp(Irp);
 			RecheckReplyList = TRUE;
 			continue;
@@ -2904,7 +3062,10 @@ NTAPI VOID IoCompleteRequest(IN PIRP Irp,
 NTAPI VOID IoCancelIrp(IN PIRP Irp)
 {
     PAGED_CODE();
-    /* UNIMPLEMENTED */
+    /* UNIMPLEMENTED. Note this is strictly for the client driver initiating
+     * the cancel. Right now we don't have any real driver that does this.
+     * Server-initiated cancellation is fully implemented. */
+    assert(FALSE);
 }
 
 /*
@@ -2966,12 +3127,17 @@ NTAPI NTSTATUS IoCallDriver(IN PDEVICE_OBJECT DeviceObject,
     /* Add the IRP to the ReplyList which we will examine towards the end of
      * the IRP processing. If the IRP is forwarded to a foreign driver, it
      * will be sent to the server. If it is forwarded to a local device object,
-     * it will be moved to the IRP queue for local processing. The IRP must not
-     * already have been in any IRP list. */
+     * it will be moved to the IRP queue for local processing. Detach it from
+     * IopDriverOwnedIrpList first if the current driver owns it; it must not
+     * be in any other WDM processing list. */
     assert(!IrpIsInIrpQueue(Irp));
     assert(!IrpIsInCleanupList(Irp));
     assert(!IrpIsInPendingList(Irp));
     assert(!IrpIsInReplyList(Irp));
+    assert(!IrpIsInDeferredMasterList(Irp));
+    /* A server-originated IRP must already be in the driver-owned list. */
+    assert(Irp->Private.OriginalRequestor == 0 || IrpIsInDriverOwnedList(Irp));
+    IopDetachDriverOwnedIrp(Irp);
     InsertTailList(&IopReplyIrpList, &Irp->Private.Link);
 
     /* If we are forwarding the IRP synchronously, or if an IO completion routine

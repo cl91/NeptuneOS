@@ -562,7 +562,8 @@ typedef struct DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT) _IRP {
 					 * IRP, but need the file object in order to reply
 					 * to the server with file size information. */
 	LIST_ENTRY Link;    /* List entry for IrpQueue, PendingIrpList,
-			     * CleanupIrpList, and ReplyIrpList */
+			     * DriverOwnedIrpList, DeferredMasterIrpList,
+			     * ReplyIrpList, and CleanupIrpList */
 	LIST_ENTRY MasterPendingList; /* For master IRP, this is the list of
 				       * all pending assoicated IRPs. */
 	LIST_ENTRY AssociatedIrpLink;	/* For associated IRPs, this is the list link
