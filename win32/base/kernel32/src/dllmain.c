@@ -134,8 +134,10 @@ WINAPI BOOL DllMain(HANDLE hDll, DWORD dwReason, LPVOID lpReserved)
 
 	/* Construct the default path (using the static buffer) */
 	Status = RtlStringCbPrintfW(BaseDefaultPathBuffer, sizeof(BaseDefaultPathBuffer),
-				    L"%wZ;%wZ\\system;%wZ;", &BaseWindowsSystemDirectory,
-				    &BaseWindowsDirectory, &BaseWindowsDirectory);
+				    L"%wZ\\base;%wZ\\win32;%wZ;%wZ\\system;%wZ;",
+				    &BaseWindowsDirectory, &BaseWindowsDirectory,
+				    &BaseWindowsSystemDirectory, &BaseWindowsDirectory,
+				    &BaseWindowsDirectory);
 	if (!NT_SUCCESS(Status)) {
 	    DPRINT1("NLS Init failed\n");
 	    return FALSE;
