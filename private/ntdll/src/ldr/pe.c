@@ -364,17 +364,17 @@ PVOID LdrpFetchAddressOfEntryPoint(IN PVOID ImageBase)
     return (PVOID)EntryPoint;
 }
 
-static USHORT LdrpNameToOrdinal(IN PCSTR ImportName,
-				IN ULONG NumberOfNames,
-				IN PVOID ExportBase,
-				IN PULONG NameTable,
-				IN PUSHORT OrdinalTable)
+static LONG LdrpNameToOrdinal(IN PCSTR ImportName,
+			      IN ULONG NumberOfNames,
+			      IN PVOID ExportBase,
+			      IN PULONG NameTable,
+			      IN PUSHORT OrdinalTable)
 {
     LONG Start, End, Next, CmpResult;
 
     /* Use classical binary search to find the ordinal */
     Start = Next = 0;
-    End = NumberOfNames - 1;
+    End = (LONG)NumberOfNames - 1;
     while (End >= Start) {
 	/* Next will be exactly between Start and End */
 	Next = (Start + End) >> 1;
@@ -415,13 +415,13 @@ static NTSTATUS LdrpSnapThunk(IN PVOID ExportBase,
     PCSTR ImportName = NULL;
 
     /* Check if the snap is by ordinal */
-    USHORT Ordinal;
+    LONG Ordinal;
     ULONG OriginalOrdinal = 0;
     BOOLEAN IsOrdinal = IMAGE_SNAP_BY_ORDINAL(OriginalThunk->Ordinal);
     if (IsOrdinal) {
 	/* Get the ordinal number, and its normalized version */
 	OriginalOrdinal = IMAGE_ORDINAL(OriginalThunk->Ordinal);
-	Ordinal = (USHORT)(OriginalOrdinal - ExportDirectory->Base);
+	Ordinal = (LONG)(USHORT)(OriginalOrdinal - ExportDirectory->Base);
     } else {
 	/* First get the data VA */
 	PIMAGE_IMPORT_BY_NAME AddressOfData = (PIMAGE_IMPORT_BY_NAME)
@@ -451,77 +451,79 @@ static NTSTATUS LdrpSnapThunk(IN PVOID ExportBase,
     }
 
     /* Check if the ordinal is valid */
-    if ((ULONG)Ordinal < ExportDirectory->NumberOfFunctions) {
-	/* The ordinal seems correct, get the AddressOfFunctions VA */
-	PULONG AddressOfFunctions = (PULONG)((ULONG_PTR)ExportBase +
-					     ExportDirectory->AddressOfFunctions);
+    if ((ULONG)Ordinal >= ExportDirectory->NumberOfFunctions) {
+	goto FailurePath;
+    }
 
-	/* Write the function pointer */
-	Thunk->Function = (ULONG_PTR)ExportBase + AddressOfFunctions[Ordinal];
+    /* The ordinal seems correct, get the AddressOfFunctions VA */
+    PULONG AddressOfFunctions = (PULONG)((ULONG_PTR)ExportBase +
+					 ExportDirectory->AddressOfFunctions);
 
-	/* Make sure it's within the exports */
-	if ((Thunk->Function > (ULONG_PTR)ExportDirectory) &&
-	    (Thunk->Function < ((ULONG_PTR)ExportDirectory + ExportSize))) {
-	    /* Get the Import and Forwarder Names */
-	    ImportName = (PCSTR)Thunk->Function;
-	    PCSTR DotPosition = strchr(ImportName, '.');
-	    ASSERT(DotPosition != NULL);
-	    if (!DotPosition) {
-		goto FailurePath;
-	    }
+    /* Write the function pointer */
+    Thunk->Function = (ULONG_PTR)ExportBase + AddressOfFunctions[(ULONG)Ordinal];
 
-	    /* Load the forwarder DLL. The module name is the portion of the
-	     * forwarder string before the first dot. */
-	    SIZE_T ForwarderDllNameLength = DotPosition - ImportName;
-	    PCHAR ForwarderDllName = RtlAllocateHeap(RtlGetProcessHeap(), 0,
-						     ForwarderDllNameLength + sizeof(CHAR));
-	    if (!ForwarderDllName) {
-		goto FailurePath;
-	    }
-	    RtlCopyMemory(ForwarderDllName, ImportName, ForwarderDllNameLength);
-	    ForwarderDllName[ForwarderDllNameLength] = ANSI_NULL;
-	    PVOID ForwarderHandle;
-	    NTSTATUS Status = LdrpLoadDll(DllPath, ForwarderDllName, &ForwarderHandle);
-	    RtlFreeHeap(RtlGetProcessHeap(), 0, ForwarderDllName);
-	    /* If the load failed, use the failure path */
-	    if (!NT_SUCCESS(Status))
-		goto FailurePath;
+    /* Make sure it's within the exports */
+    if ((Thunk->Function > (ULONG_PTR)ExportDirectory) &&
+	(Thunk->Function < ((ULONG_PTR)ExportDirectory + ExportSize))) {
+	/* Get the Import and Forwarder Names */
+	ImportName = (PCSTR)Thunk->Function;
+	PCSTR DotPosition = strchr(ImportName, '.');
+	ASSERT(DotPosition != NULL);
+	if (!DotPosition) {
+	    goto FailurePath;
+	}
 
-	    /* Now set up a name for the actual forwarder dll */
-	    ANSI_STRING ForwarderName;
-	    RtlInitAnsiString(&ForwarderName, DotPosition + sizeof(CHAR));
+	/* Load the forwarder DLL. The module name is the portion of the
+	 * forwarder string before the first dot. */
+	SIZE_T ForwarderDllNameLength = DotPosition - ImportName;
+	PCHAR ForwarderDllName = RtlAllocateHeap(RtlGetProcessHeap(), 0,
+						 ForwarderDllNameLength + sizeof(CHAR));
+	if (!ForwarderDllName) {
+	    goto FailurePath;
+	}
+	RtlCopyMemory(ForwarderDllName, ImportName, ForwarderDllNameLength);
+	ForwarderDllName[ForwarderDllNameLength] = ANSI_NULL;
+	PVOID ForwarderHandle;
+	NTSTATUS Status = LdrpLoadDll(DllPath, ForwarderDllName, &ForwarderHandle);
+	RtlFreeHeap(RtlGetProcessHeap(), 0, ForwarderDllName);
+	/* If the load failed, use the failure path */
+	if (!NT_SUCCESS(Status))
+	    goto FailurePath;
 
-	    /* Check if it's an ordinal forward */
-	    ULONG ForwardOrdinal;
-	    PANSI_STRING ForwardName;
-	    if ((ForwarderName.Length > 1) && (*ForwarderName.Buffer == '#')) {
-		/* We don't have an actual function name */
-		ForwardName = NULL;
+	/* Now set up a name for the actual forwarder dll */
+	ANSI_STRING ForwarderName;
+	RtlInitAnsiString(&ForwarderName, DotPosition + sizeof(CHAR));
 
-		/* Convert the string into an ordinal */
-		Status = RtlCharToInteger(ForwarderName.Buffer + sizeof(CHAR),
-					  0, &ForwardOrdinal);
+	/* Check if it's an ordinal forward */
+	ULONG ForwardOrdinal;
+	PANSI_STRING ForwardName;
+	if ((ForwarderName.Length > 1) && (*ForwarderName.Buffer == '#')) {
+	    /* We don't have an actual function name */
+	    ForwardName = NULL;
 
-		/* If this fails, then error out */
-		if (!NT_SUCCESS(Status))
-		    goto FailurePath;
-	    } else {
-		/* Import by name */
-		ForwardName = &ForwarderName;
-		ForwardOrdinal = 0;
-	    }
+	    /* Convert the string into an ordinal */
+	    Status = RtlCharToInteger(ForwarderName.Buffer + sizeof(CHAR),
+				      0, &ForwardOrdinal);
 
-	    /* Get the pointer */
-	    Status = LdrGetProcedureAddress(ForwarderHandle, ForwardName, ForwardOrdinal,
-					    (PVOID *)(&Thunk->Function));
 	    /* If this fails, then error out */
 	    if (!NT_SUCCESS(Status))
 		goto FailurePath;
 	} else {
-	    /* It's not within the exports, let's hope it's valid */
-	    if (!AddressOfFunctions[Ordinal])
-		goto FailurePath;
+	    /* Import by name */
+	    ForwardName = &ForwarderName;
+	    ForwardOrdinal = 0;
 	}
+
+	/* Get the pointer */
+	Status = LdrGetProcedureAddress(ForwarderHandle, ForwardName, ForwardOrdinal,
+					(PVOID *)(&Thunk->Function));
+	/* If this fails, then error out */
+	if (!NT_SUCCESS(Status))
+	    goto FailurePath;
+    } else {
+	/* It's not within the exports, let's hope it's valid */
+	if (!AddressOfFunctions[(ULONG)Ordinal])
+	    goto FailurePath;
     }
 
     /* If we got here, then it's success */
