@@ -933,9 +933,8 @@ err:
 
 /*
  * Map one page of physical memory at specified physical address into the specified
- * virtual address. If *UseLargePage is TRUE, then we will attempt to map one large
- * page will be mapped. If unsuccessful, a 4K page will be mapped, and *UseLargePage
- * is set to FALSE on return.
+ * virtual address. If *LargePage is TRUE, then we will attempt to map one large page.
+ * If unsuccessful, a 4K page will be mapped, and *LargePage is set to FALSE on return.
  */
 static NTSTATUS MiMapIoPage(IN PVIRT_ADDR_SPACE VSpace,
 			    IN MWORD PhyAddr,
@@ -957,10 +956,19 @@ static NTSTATUS MiMapIoPage(IN PVIRT_ADDR_SPACE VSpace,
     }
 
     PUNTYPED Untyped;
+    NTSTATUS Status;
 retry:
-    RET_ERR(MiGetUntypedAtPhyAddr(&MiPhyMemDescriptor, PhyAddr,
-				  *LargePage ? LARGE_PAGE_LOG2SIZE : PAGE_LOG2SIZE,
-				  &Untyped));
+    Status = MiGetUntypedAtPhyAddr(&MiPhyMemDescriptor, PhyAddr,
+				   *LargePage ? LARGE_PAGE_LOG2SIZE : PAGE_LOG2SIZE,
+				   &Untyped);
+    if (!NT_SUCCESS(Status)) {
+	if (*LargePage && Status == STATUS_INVALID_PARAMETER) {
+	    /* The physical region may be backed by several smaller device untypeds. */
+	    *LargePage = FALSE;
+	    goto retry;
+	}
+	return Status;
+    }
     /* We need to make sure that if the untyped has cap tree descendants, they can
      * only be page caps. In particular, untyped caps with untyped descendants cannot
      * be retyped into page caps so the mapping below will fail. */
