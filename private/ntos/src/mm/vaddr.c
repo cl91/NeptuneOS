@@ -1664,6 +1664,10 @@ NTSTATUS MmMapIoSpaceEx(IN PVIRT_ADDR_SPACE VSpace,
 			OUT OPTIONAL PMMVAD *pVad)
 {
     assert(WindowSize);
+    *pVirtAddr = 0;
+    if (pVad) {
+	*pVad = NULL;
+    }
     MWORD PageOffset = PhyAddr - PAGE_ALIGN(PhyAddr);
     PhyAddr = PAGE_ALIGN(PhyAddr);
     WindowSize = PAGE_ALIGN_UP(WindowSize + PageOffset);
@@ -1693,6 +1697,7 @@ retry:
 				    Attributes, UseLargePage);
     if (!NT_SUCCESS(Status)) {
 	MmDeleteVad(Vad);
+	Vad = NULL;
 	/* If we failed to map the IO page due to the physical region having already
 	 * been mapped using large pages, retry with a larger region size. */
 	if (Status == STATUS_RESOURCE_IN_USE && Retry) {
@@ -1704,6 +1709,7 @@ retry:
 	    assert(IS_LARGE_PAGE_ALIGNED(WindowEnd));
 	    goto retry;
 	}
+	return Status;
     }
     *pVirtAddr = VirtAddr + PageOffset;
     if (pVad) {
